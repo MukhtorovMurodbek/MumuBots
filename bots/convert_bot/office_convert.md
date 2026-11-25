@@ -60,6 +60,9 @@ Whether this conversion is LibreOffice's to do.
 
 ### `convert()`
 
+- At `if family == "pdf" and target_ext == "xls":`:
+  A PDF's tables become an XLSX first (`doc_convert._to_xlsx`), and Calc saves that as XLS: no
+  second table reader, and the old format comes out the way Calc writes it.
 - At `import doc_convert`:
   Pictures, text and HTML of a deck or a document come from its PDF.
 

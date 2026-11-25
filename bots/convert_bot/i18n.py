@@ -290,7 +290,7 @@ STRINGS = {
             "{sources} formats in, {targets} out. Send a file to see what it can become, or tap a category below."
         ),
         "formats_highlights": (
-            "Some of the less obvious ones:\n• iPhone photo (HEIC) → JPG or PNG\n• Any picture — or a whole album at once — into one PDF\n• PDF or EPUB → PNG, JPG or plain text\n• PowerPoint: PPT ↔ PPTX ↔ PDF, a PDF as editable slides, or the slides as pictures\n• Word: DOC ↔ DOCX ↔ ODT ↔ PDF, or HTML and Markdown\n• Excel: XLS ↔ XLSX ↔ ODS, or CSV, JSON and PDF\n• CSV, JSON or XML → an XLSX spreadsheet\n• Camera raw (CR3, NEF, ARW, DNG…) → JPG, PNG or a 16-bit TIFF\n• A RAR or 7z a phone cannot open → ZIP\n• Subtitles: SRT, VTT and ASS between each other, or just the transcript"
+            "Some of the less obvious ones:\n• iPhone photo (HEIC) → JPG or PNG\n• Any picture — or a whole album at once — into one PDF\n• PDF or EPUB → PNG, JPG or plain text\n• PowerPoint: PPT ↔ PPTX ↔ PDF, a PDF as editable slides, or the slides as pictures\n• Word: DOC ↔ DOCX ↔ ODT ↔ PDF, or HTML and Markdown\n• Excel: XLS ↔ XLSX ↔ ODS, or CSV, JSON and PDF\n• A PDF's tables → an Excel sheet (XLSX or XLS)\n• CSV, JSON or XML → an XLSX spreadsheet\n• Camera raw (CR3, NEF, ARW, DNG…) → JPG, PNG or a 16-bit TIFF\n• A RAR or 7z a phone cannot open → ZIP\n• Subtitles: SRT, VTT and ASS between each other, or just the transcript"
         ),
         "formats_reads": "Reads",
         "formats_writes": "Writes",
@@ -582,7 +582,7 @@ STRINGS = {
         "category_archive": "arxiv",
         "formats_title": "📁 O'giriladigan formatlar",
         "formats_intro": "{sources} ta formatdan {targets} ta formatga. Fayl nimaga aylanishini ko'rish uchun uni yuboring yoki quyidan turkumni tanlang.",
-        "formats_highlights": "Ko'pchilik bilmaydigan imkoniyatlar:\n• iPhone rasmi (HEIC) → JPG yoki PNG\n• Istalgan rasm — yoki butun albom — bitta PDF\n• PDF yoki EPUB → PNG, JPG yoki oddiy matn\n• PowerPoint: PPT ↔ PPTX ↔ PDF, PDF'ni tahrirlanadigan slaydlarga yoki slaydlarni rasmlarga\n• Word: DOC ↔ DOCX ↔ ODT ↔ PDF, yoki HTML va Markdown\n• Excel: XLS ↔ XLSX ↔ ODS, yoki CSV, JSON va PDF\n• CSV, JSON yoki XML → XLSX jadval\n• Kamera raw (CR3, NEF, ARW, DNG…) → JPG, PNG yoki 16 bitli TIFF\n• Telefon ocha olmaydigan RAR yoki 7z → ZIP\n• Subtitrlar: SRT, VTT va ASS bir-biriga, yoki faqat matn",
+        "formats_highlights": "Ko'pchilik bilmaydigan imkoniyatlar:\n• iPhone rasmi (HEIC) → JPG yoki PNG\n• Istalgan rasm — yoki butun albom — bitta PDF\n• PDF yoki EPUB → PNG, JPG yoki oddiy matn\n• PowerPoint: PPT ↔ PPTX ↔ PDF, PDF'ni tahrirlanadigan slaydlarga yoki slaydlarni rasmlarga\n• Word: DOC ↔ DOCX ↔ ODT ↔ PDF, yoki HTML va Markdown\n• Excel: XLS ↔ XLSX ↔ ODS, yoki CSV, JSON va PDF\n• PDF'dagi jadvallar → Excel varag'i (XLSX yoki XLS)\n• CSV, JSON yoki XML → XLSX jadval\n• Kamera raw (CR3, NEF, ARW, DNG…) → JPG, PNG yoki 16 bitli TIFF\n• Telefon ocha olmaydigan RAR yoki 7z → ZIP\n• Subtitrlar: SRT, VTT va ASS bir-biriga, yoki faqat matn",
         "formats_reads": "O'qiydi",
         "formats_writes": "Yozadi",
         "formats_category_title": "📁 {category} fayllari",
@@ -884,7 +884,7 @@ STRINGS = {
             "{sources} форматов на вход, {targets} на выход. Пришлите файл, чтобы увидеть, во что его можно превратить, или выберите категорию ниже."
         ),
         "formats_highlights": (
-            "Из менее очевидного:\n• Фото с iPhone (HEIC) → JPG или PNG\n• Любая картинка — или целый альбом сразу — в один PDF\n• PDF или EPUB → PNG, JPG или обычный текст\n• PowerPoint: PPT ↔ PPTX ↔ PDF, PDF — в редактируемые слайды, слайды — в картинки\n• Word: DOC ↔ DOCX ↔ ODT ↔ PDF, или HTML и Markdown\n• Excel: XLS ↔ XLSX ↔ ODS, или CSV, JSON и PDF\n• CSV, JSON или XML → таблица XLSX\n• Субтитры: SRT, VTT и ASS между собой или просто их текст"
+            "Из менее очевидного:\n• Фото с iPhone (HEIC) → JPG или PNG\n• Любая картинка — или целый альбом сразу — в один PDF\n• PDF или EPUB → PNG, JPG или обычный текст\n• PowerPoint: PPT ↔ PPTX ↔ PDF, PDF — в редактируемые слайды, слайды — в картинки\n• Word: DOC ↔ DOCX ↔ ODT ↔ PDF, или HTML и Markdown\n• Excel: XLS ↔ XLSX ↔ ODS, или CSV, JSON и PDF\n• Таблицы из PDF → лист Excel (XLSX или XLS)\n• CSV, JSON или XML → таблица XLSX\n• Субтитры: SRT, VTT и ASS между собой или просто их текст"
         ),
         "formats_reads": "Читает",
         "formats_writes": "Пишет",

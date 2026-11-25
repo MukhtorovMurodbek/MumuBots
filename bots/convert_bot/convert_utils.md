@@ -322,6 +322,11 @@ _At `(formats.DOCUMENT, "odt"): 1.6, (formats.DOCUMENT, "doc"): 1.6, (formats.DO
 
 LibreOffice starts afresh for every conversion, which costs a few seconds whatever the size.
 
+_At `(formats.DOCUMENT, "xlsx"): 1.6, (formats.DOCUMENT, "xls"): 2.0,`:_
+
+Finding tables reads every page's layout, slower than taking its text; XLS adds a LibreOffice start.
+The sizes (`("pdf", "xlsx")` 0.1, `("pdf", "xls")` 0.2) are small because only the tables come out.
+
 ### `work_factor()`
 
 How much hardware this pair costs for its size, as a multiplier.

@@ -164,6 +164,18 @@ def convert(in_path, src_ext: str, target_ext: str, work_dir, stem: str = "conve
         report(2, 2)
         return Result(out_path)
 
+    if family == "pdf" and target_ext == "xls":
+        import doc_convert
+        xlsx = doc_convert.convert(in_path, "pdf", "xlsx", work_dir, f"{stem}-tables").path
+        report(1, 2)
+        try:
+            written = soffice(xlsx, "xlsx", target_ext, work_dir)
+        finally:
+            xlsx.unlink(missing_ok=True)
+        written.replace(out_path)
+        report(2, 2)
+        return Result(out_path)
+
     if family in ("impress", "writer"):
         import doc_convert
         pdf = soffice(in_path, src_ext, "pdf", work_dir)

@@ -99,7 +99,10 @@ ignores the rest rather than failing on it.
 A PDF of the source, in memory. Only used as a stepping stone -- when
 the PDF is the answer, `_to_pdf` writes it straight to disk instead.
 
-- `_fitz()` — a clear refusal now rather than an ImportError later
+- `_fitz()` — a clear refusal now rather than an ImportError later. It also turns off PyMuPDF's
+  one-time hint about its layout package (newer versions only, hence getattr): the hint goes to standard output, which is the
+  worker's answer channel. Harmless today, because the answer is the last line, but noise there
+  is never worth having.
 
 _At `def _render_pages(in_path, src_ext: str, target_ext: str, work_dir, stem: str) -> list[P …`:_
 
@@ -211,3 +214,76 @@ having and an exception instead of a document is not.
 - At `picture = PILImage.open(io.BytesIO(raw))`:
   Through Pillow, because python-docx only takes the handful of
   formats Word understands and a PDF can hold any of a dozen.
+
+## PDF tables to a spreadsheet
+
+Asked for in 3.0.0: PDF to XLS and XLSX.
+
+Only tables are read. A PDF holds positioned text, not cells, so the tables are found by PyMuPDF's
+`find_tables()` (1.23+), and everything that is not a table stays out: the result is a spreadsheet
+of the PDF's tables, not a picture of its pages in cells. A PDF with no table at all is refused with
+a pointer to DOCX or TXT, and a PDF with no text (scanned pages) with a pointer to text recognition,
+rather than handing over an empty workbook.
+
+One sheet per page that has a table, named "Page N", with the page's tables one under the other and
+an empty row between them. That keeps a 200-page report navigable and makes it plain where each
+table came from. XLS is the same workbook saved again by LibreOffice Calc (`office_convert.convert`).
+
+### `_table_value()`
+
+A cell's text, or a number when the text is plainly one: digits with an optional minus and decimal
+point, no leading zero, at most 15 digits before the point. A score or a price becomes a number that
+sums; a phone number, an ID with leading zeros, a 16-digit card-like number or "1,234" (whose meaning
+depends on the country) stays the text it was. Excel keeps 15 significant digits, so a longer number
+would come back changed.
+
+### `_page_tables()`
+
+The tables on one page. The default strategy looks for ruled lines, which is what most made tables
+have. Without lines (a spreadsheet printed without its grid) the "text" strategy lines words up by
+position instead; it also finds "tables" in ordinary paragraphs, so from it only something with at
+least two rows and two columns is kept. Its default wants three words lined up in a column, so a
+table without lines needs a header and at least three rows (measured on Calc's own PDF export: two
+data rows are not found). Loosening that to two finds pairs of aligned words in plain prose, and a
+refusal that points to DOCX is better than a workbook of sentence fragments.
+
+### `_splits_words()`
+
+Whether a "table" from the text strategy cuts words in half. On plain prose that strategy finds
+columns anyway (measured: a page of paragraphs came back as a 63 by 16 table, cells like "Lorem i"
+and "psum dolo"), while a real table keeps every word inside one cell. More than 15% of the words
+crossing a column edge means it is prose. Measured: pages of prose 28 to 40% (one wide column, two
+columns, a numbered list); real tables 0 to 7%. A table is not always 0: PyMuPDF reads a word up to
+the next space, so a cell ending in Korean followed by a Latin cell came back as one word,
+"김민준Kim", across a column edge (1 of 15 words in a small Calc printout). 5% refused that table.
+
+### `_tables_by_page()` (the text pass)
+
+- At `if misses >= _TEXT_PASS_GIVES_UP:`:
+  The text strategy costs about three times the ruled one per page (measured: 120 against 40 ms on a
+  page of prose). Twenty pages of text without a table, and nothing found before them, means a
+  document of prose: the pass stops there instead of reading 200 pages to refuse anyway. A 200-page
+  essay is now refused in about 11 s on the laptop, against the free tier's 60 s; it took 40 s, and
+  came back as nonsense, before this. Once a gridless table has been found, the pass reads to the end. A page PyMuPDF trips over gives no tables rather than
+failing the whole file.
+
+### `_tables_by_page()`
+
+Every page's tables, with the same row and cell limits as any other spreadsheet conversion
+(`CONVERT_MAX_ROWS`, `CONVERT_MAX_CELLS`), counted as the pages are read so a huge PDF stops early.
+
+### `_text_cell()`
+
+Text written as text, always. openpyxl stores a string that starts with "=" as a formula, so a cell
+reading `=HYPERLINK(...)` in a stranger's PDF would become a live formula in the spreadsheet handed
+back. Characters a spreadsheet cannot hold (control characters) are dropped, and a cell is cut at
+Excel's 32,767 characters.
+
+### `_write_tables()`
+
+Write-only mode: rows go straight to the file, so a big table does not sit in memory twice.
+
+### `_to_xlsx()`
+
+Ruled tables first; only when the whole file has none is it read again with the text strategy, so a
+document with real tables does not also get every aligned paragraph as a "table".

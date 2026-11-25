@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html as html_module
 import io
+import re
 from pathlib import Path
 
 import formats
@@ -9,7 +10,7 @@ from convert_utils import Result, ConversionError, PAGE_DPI, convert_image, repo
 
 _MUPDF_NATIVE = ("pdf", "epub", "mobi", "fb2", "cbz", "xps", "svg", "html", "txt")
 
-WRITES = frozenset({"pdf", "png", "jpg", "webp", "tiff", "svg", "txt", "html", "md", "docx"})
+WRITES = frozenset({"pdf", "png", "jpg", "webp", "tiff", "svg", "txt", "html", "md", "docx", "xlsx"})
 
 _PAGE = "a4"
 _MARGIN = 40
@@ -18,12 +19,15 @@ _MARGIN = 40
 def _fitz():
     try:
         import pymupdf
-        return pymupdf
     except ImportError as exc:      # pragma: no cover - formats.py gates this
         raise ConversionError(
             "The document engine isn't installed on this host, so PDF and "
             "e-book conversion isn't available."
         ) from exc
+    quiet = getattr(pymupdf, "no_recommend_layout", None)
+    if quiet is not None:
+        quiet()
+    return pymupdf
 
 
 def _open(in_path, src_ext: str):
@@ -359,6 +363,119 @@ def _add_page_images(document, doc, page, pymupdf, work_dir) -> None:
             continue
 
 
+
+_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,10})?")
+_CELL_CHARS = 32_767
+
+
+def _table_value(value):
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if _NUMBER.fullmatch(text):
+        return float(text) if "." in text else int(text)
+    return text
+
+
+_SPLIT_WORDS_SHARE = 0.15
+_TEXT_PASS_GIVES_UP = 20
+
+
+def _splits_words(page, table) -> bool:
+    x0, x1 = table.bbox[0], table.bbox[2]
+    edges = {round(edge, 1) for cell in table.cells if cell for edge in (cell[0], cell[2])}
+    edges = [edge for edge in edges if x0 + 1 < edge < x1 - 1]
+    words = page.get_text("words", clip=table.bbox)
+    if not words or not edges:
+        return False
+    cut = sum(1 for word in words if any(word[0] + 0.5 < edge < word[2] - 0.5 for edge in edges))
+    return cut > _SPLIT_WORDS_SHARE * len(words)
+
+
+def _page_tables(page, strategy: "str | None") -> list:
+    try:
+        found = page.find_tables(strategy=strategy) if strategy else page.find_tables()
+    except Exception:
+        return []
+    tables = []
+    for table in found.tables:
+        rows = [[_table_value(cell) for cell in row] for row in table.extract()]
+        rows = [row for row in rows if any(cell != "" for cell in row)]
+        if not rows:
+            continue
+        if strategy == "text" and (len(rows) < 2 or max(len(row) for row in rows) < 2
+                                   or _splits_words(page, table)):
+            continue
+        tables.append(rows)
+    return tables
+
+
+def _tables_by_page(doc, pages: int, strategy: "str | None") -> list:
+    found = []
+    rows = cells = misses = 0
+    for index in range(pages):
+        report(index, pages)
+        tables = _page_tables(doc[index], strategy)
+        if not tables:
+            if strategy == "text" and not found and doc[index].get_text().strip():
+                misses += 1
+                if misses >= _TEXT_PASS_GIVES_UP:
+                    break
+            continue
+        for table in tables:
+            rows += len(table) + 1
+            cells += sum(len(row) for row in table)
+        if rows > formats.MAX_ROWS:
+            raise ConversionError(
+                f"The tables in that PDF are over the {formats.MAX_ROWS:,}-row limit for one conversion.")
+        if cells > formats.MAX_CELLS:
+            raise ConversionError(
+                f"The tables in that PDF are over the {formats.MAX_CELLS:,}-cell limit for one conversion.")
+        found.append((f"Page {index + 1}", tables))
+    return found
+
+
+def _text_cell(sheet, value):
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    if not isinstance(value, str):
+        return value
+    cell = WriteOnlyCell(sheet, value=ILLEGAL_CHARACTERS_RE.sub("", value)[:_CELL_CHARS])
+    cell.data_type = "s"
+    return cell
+
+
+def _write_tables(sheets: list, out_path) -> None:
+    try:
+        import openpyxl
+    except ImportError as exc:      # pragma: no cover - formats.py gates this
+        raise ConversionError("Spreadsheets aren't supported on this host.") from exc
+    book = openpyxl.Workbook(write_only=True)
+    for name, tables in sheets:
+        sheet = book.create_sheet(title=name)
+        for index, rows in enumerate(tables):
+            if index:
+                sheet.append([])
+            for row in rows:
+                sheet.append([_text_cell(sheet, value) for value in row])
+    book.save(str(out_path))
+
+
+def _to_xlsx(in_path, src_ext: str, out_path) -> int:
+    with _open(in_path, src_ext) as doc:
+        pages = _page_count(doc)
+        sheets = _tables_by_page(doc, pages, None) or _tables_by_page(doc, pages, "text")
+        if not sheets:
+            if any(doc[index].get_text().strip() for index in range(pages)):
+                raise ConversionError(
+                    "No tables were found in that PDF. Converting it to DOCX or TXT gives its text.")
+            raise ConversionError(
+                "There is no text in that PDF -- it looks like scanned pages, and tables are read "
+                "only from text. Converting it to TXT or a searchable PDF reads the text from the pictures.")
+    report(pages, pages)
+    _write_tables(sheets, out_path)
+    return len(sheets)
+
 def convert(in_path, src_ext: str, target_ext: str, work_dir, stem: str = "converted") -> Result:
     src_ext = formats.normalise(src_ext)
     target_ext = formats.normalise(target_ext)
@@ -371,6 +488,12 @@ def convert(in_path, src_ext: str, target_ext: str, work_dir, stem: str = "conve
 
     if target_ext == "docx":
         _to_docx(in_path, src_ext, out_path, work_dir)
+        return Result(out_path)
+
+    if target_ext == "xlsx":
+        if src_ext != "pdf":
+            raise ConversionError(f"Nothing here turns a .{src_ext} into a spreadsheet.")
+        _to_xlsx(in_path, src_ext, out_path)
         return Result(out_path)
 
     if target_ext in ("png", "jpg", "webp", "tiff"):

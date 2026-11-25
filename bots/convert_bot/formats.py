@@ -113,7 +113,7 @@ TARGETS_BY_CATEGORY = {
 }
 
 TARGETS_BY_FORMAT = {
-    "pdf": ("docx", "pptx", "png", "jpg", "txt", "ocrpdf", "html", "webp", "svg", "tiff", "odp"),
+    "pdf": ("docx", "pptx", "xlsx", "png", "jpg", "txt", "ocrpdf", "html", "webp", "svg", "tiff", "odp", "xls"),
     "epub": ("pdf", "docx", "txt", "html", "png", "jpg"),
     "mobi": ("pdf", "docx", "txt", "html", "png", "jpg"),
     "fb2": ("pdf", "docx", "txt", "html", "png", "jpg"),
@@ -168,6 +168,8 @@ TARGET_NEEDS = {
 
     (DOCUMENT, "pptx"): ("office", "pdfimport"),
     (DOCUMENT, "odp"): ("office", "pdfimport"),
+    (DOCUMENT, "xlsx"): ("mupdf", "openpyxl"),
+    (DOCUMENT, "xls"): ("mupdf", "openpyxl", "office"),
 }
 
 ENCODERS = {

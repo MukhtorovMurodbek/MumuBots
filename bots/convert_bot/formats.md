@@ -140,9 +140,12 @@ EPUB are both documents and share almost no targets: one is a finished
 page, the other is reflowable text, and the arrow between them only points
 one way.
 
-_At `"pdf": ("docx", "pptx", "png", "jpg", "txt", "ocrpdf", "html", "webp", "svg", "tiff", "o …`:_
+_At `"pdf": ("docx", "pptx", "xlsx", "png", "jpg", "txt", "ocrpdf", "html", "webp", "svg", "t …`:_
 
 pptx/odp: editable slides through LibreOffice's PDF import (FORMAT_NEEDS / TARGET_NEEDS).
+xlsx/xls (3.0.0): the PDF's tables as a spreadsheet (doc_convert.md, "PDF tables to a spreadsheet").
+XLSX is third, so it is among the first six buttons; searchable PDF (ocrpdf) moved to "More formats"
+with it, as PDF to Excel is asked for far more often. XLS, the old format, is last.
 
 _At `"docx": ("pdf", "odt", "doc", "html", "md", "txt", "rtf", "png", "jpg"),`:_
 
