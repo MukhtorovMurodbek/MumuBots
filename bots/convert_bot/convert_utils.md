@@ -730,6 +730,16 @@ is).
 How long the file plays, in seconds, from ffprobe -- or None, and the
 progress bar simply does not appear.
 
+### `_last_packet_end()`
+
+The length when the file does not state one. A WebM recorded in a browser (MediaRecorder, most
+screen recorders) has no duration in its header, so ffprobe's `format=duration` is "N/A"; found on
+TestBot on 2026-11-30, where a 3-second clip was refused GIF as "over 80 seconds", while 2.2.2
+converted it. The end of the last packet (its timestamp plus its length) of the first video stream,
+or of the first audio stream, is the length. Packets are only read, not decoded, under the same
+20-second limit; a file too big to read in that time stays unknown, and an unknown length still
+keeps GIF, WebP and APNG back.
+
 ### `_ffmpeg_with_progress()`
 
 The same ffmpeg run, reading its -progress output as it goes. stderr goes

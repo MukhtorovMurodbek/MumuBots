@@ -755,8 +755,34 @@ def _media_duration(in_path) -> "float | None":
             capture_output=True, text=True, timeout=20)
         seconds = float((probe.stdout or "").strip().splitlines()[0])
     except Exception:
-        return None
-    return seconds if seconds > 0 else None
+        return _last_packet_end(in_path)
+    return seconds if seconds > 0 else _last_packet_end(in_path)
+
+
+def _last_packet_end(in_path) -> "float | None":
+    for stream in ("v:0", "a:0"):
+        try:
+            probe = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries",
+                 "packet=pts_time,duration_time", "-of", "csv=p=0", str(in_path)],
+                capture_output=True, text=True, timeout=20)
+        except Exception:
+            return None
+        end = 0.0
+        for line in (probe.stdout or "").splitlines():
+            parts = line.split(",")
+            try:
+                start = float(parts[0])
+            except (ValueError, IndexError):
+                continue
+            try:
+                length = float(parts[1])
+            except (ValueError, IndexError):
+                length = 0.0
+            end = max(end, start + length)
+        if end > 0:
+            return end
+    return None
 
 
 def _ffmpeg_with_progress(in_path, args, out_path, duration: float) -> None:

@@ -71,3 +71,34 @@ def test_hdr_tonemapping_still_lands_between_the_scale_and_the_palette():
 
 def test_the_quote_expects_a_smaller_gif():
     assert convert_utils.estimate_output_bytes("mp4", "gif", 2_000_000) == 6_000_000
+
+
+def _live_webm(path, seconds):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=360x640:rate=30",
+                    "-t", str(seconds), "-c:v", "libvpx-vp9", "-b:v", "300k", "-deadline", "realtime",
+                    "-f", "webm", "-live", "1", str(path)], check=True)
+    return path
+
+
+@pytest.mark.skipif(shutil.which("ffprobe") is None, reason="ffprobe is not installed here")
+def test_a_webm_without_a_stated_length_is_measured(tmp_path):
+    """A browser's recording (MediaRecorder) states no duration; 2.2.2 still made a GIF of it."""
+    clip = _live_webm(tmp_path / "recorded.webm", 3)
+    stated = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                             str(clip)], capture_output=True, text=True).stdout.strip()
+    assert stated == "N/A"
+    assert 2.9 <= convert_utils.animation_seconds([clip]) <= 3.1
+    work = tmp_path / "gif"
+    work.mkdir()
+    gif = convert_utils.convert([clip], "webm", "gif", work, "converted").path
+    assert _size(gif) == (270, 480)
+
+
+@pytest.mark.skipif(shutil.which("ffprobe") is None, reason="ffprobe is not installed here")
+def test_a_long_webm_without_a_stated_length_is_still_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(convert_utils, "ANIMATION_MAX_SECONDS", 2.0)
+    clip = _live_webm(tmp_path / "recorded.webm", 3)
+    work = tmp_path / "gif"
+    work.mkdir()
+    with pytest.raises(convert_utils.ConversionError, match="too long to become an animation"):
+        convert_utils.convert([clip], "webm", "gif", work, "converted")
