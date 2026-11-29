@@ -194,7 +194,7 @@ _RATIO_BY_PAIR = {
 _RAW_RATIO = {"jpg": 0.25, "png": 3.0, "webp": 0.2, "avif": 0.15, "heic": 0.2, "tiff": 4.0}
 
 _RATIO_BY_CATEGORY = {
-    (formats.VIDEO, "gif"): 6.0, (formats.VIDEO, "apng"): 9.0, (formats.VIDEO, "webp"): 2.0,
+    (formats.VIDEO, "gif"): 3.0, (formats.VIDEO, "apng"): 9.0, (formats.VIDEO, "webp"): 2.0,
     (formats.VIDEO, "mp4"): 0.9, (formats.VIDEO, "webm"): 0.7, (formats.VIDEO, "mkv"): 1.02,
     (formats.VIDEO, "mov"): 1.05, (formats.VIDEO, "avi"): 1.3,
     (formats.VIDEO, "mp3"): 0.10, (formats.VIDEO, "m4a"): 0.09, (formats.VIDEO, "aac"): 0.09,
@@ -536,6 +536,10 @@ _EVEN = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
 _H264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
          "-pix_fmt", "yuv420p", "-vf", _EVEN, "-c:a", "aac"]
 
+_ANIMATED_SCALE = "fps=15,scale='min(480,iw)':'min(480,ih)':force_original_aspect_ratio=decrease:flags=lanczos"
+_GIF_PALETTE = ("split[a][b];[a]palettegen=stats_mode=diff[p];"
+                "[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle")
+
 _FFMPEG_ARGS = {
     "mp4":  _H264 + ["-movflags", "+faststart"],
     "mov":  _H264,
@@ -543,9 +547,9 @@ _FFMPEG_ARGS = {
     "avi":  ["-c:v", "mpeg4", "-qscale:v", "5", "-vf", _EVEN, "-c:a", "libmp3lame", "-q:a", "4"],
     "webm": ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1",
              "-pix_fmt", "yuv420p", "-vf", _EVEN, "-c:a", "libopus"],
-    "gif":  ["-vf", "fps=15,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse", "-loop", "0"],
-    "webp": ["-c:v", "libwebp", "-vf", "fps=15,scale=480:-1:flags=lanczos", "-loop", "0", "-q:v", "70", "-an"],
-    "apng": ["-c:v", "apng", "-vf", "fps=15,scale=480:-1:flags=lanczos", "-plays", "0", "-an"],
+    "gif":  ["-vf", _ANIMATED_SCALE + "," + _GIF_PALETTE, "-loop", "0"],
+    "webp": ["-c:v", "libwebp", "-vf", _ANIMATED_SCALE, "-loop", "0", "-q:v", "70", "-an"],
+    "apng": ["-c:v", "apng", "-vf", _ANIMATED_SCALE, "-plays", "0", "-an"],
     "mp3":  ["-vn", "-c:a", "libmp3lame", "-q:a", "2"],
     "wav":  ["-vn", "-c:a", "pcm_s16le"],
     "aiff": ["-vn", "-c:a", "pcm_s16be"],
@@ -573,7 +577,6 @@ _TONEMAP = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
             "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
 _SDR_VIDEO = {"mp4", "mov", "mkv", "avi", "webm"}
 _SDR_TARGETS = _SDR_VIDEO | {"gif", "webp", "apng", "png", "jpg"}
-_ANIMATED_SCALE = "fps=15,scale=480:-1:flags=lanczos"
 _filters_seen: "dict[str, bool]" = {}
 
 

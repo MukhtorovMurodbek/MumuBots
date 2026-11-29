@@ -322,6 +322,12 @@ _At `(formats.DOCUMENT, "odt"): 1.6, (formats.DOCUMENT, "doc"): 1.6, (formats.DO
 
 LibreOffice starts afresh for every conversion, which costs a few seconds whatever the size.
 
+_At `(formats.VIDEO, "gif"): 3.0, (formats.VIDEO, "apng"): 9.0, (formats.VIDEO, "webp"): 2.0,`:_
+
+GIF was 6.0 until the 480 by 480 box (3.0.0). Measured since: about 1.1 times the source on both
+test clips; 3.0 stays on the safe side for clips with more motion. The quote is based on it, so a
+GIF is now quoted at about half of what it was.
+
 _At `(formats.DOCUMENT, "xlsx"): 1.6, (formats.DOCUMENT, "xls"): 2.0,`:_
 
 Finding tables reads every page's layout, slower than taking its text; XLS adds a LibreOffice start.
@@ -571,12 +577,29 @@ _At `"webm": ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1",`:
 -row-mt lets VP9 use the threads it is given; without it the -threads
 cap above mostly serialises the encode instead.
 
-_At `"gif":  ["-vf", "fps=15,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]pa …`:_
+_At `_ANIMATED_SCALE = "fps=15,scale='min(480,iw)':'min(480,ih)':force_original_aspect_ratio=decre …`:_
+
+GIF, WebP and APNG: 15 frames a second, inside a 480 by 480 box, never enlarged. Until 3.0.0 it
+was "480 wide", which a phone's upright video turned into 480 by 853, over three times the pixels of
+the same clip filmed sideways (480 by 270), and a small clip was blown up to 480 wide. Reported
+2026-11-30: a 2 MB video came back as a 14 MB GIF, a 2-3 second one as 12 MB. Measured on a
+3-second 1080x1920 clip with camera-like grain (2.4 MB): 9.3 MB as a GIF before, 2.7 MB now; WebP
+1.3 MB to 0.55 MB; APNG 25 MB to 8.7 MB. A clip filmed sideways comes out exactly as before.
+
+_At `_GIF_PALETTE = ("split[a][b];[a]palettegen=stats_mode=diff[p];"`:_
 
 A GIF built from the default 256-colour web palette bands badly on
 anything filmed. palettegen/paletteuse spends one extra pass working out
 the palette this particular clip needs, and it is the difference between
 a usable GIF and a poster for why nobody uses GIFs.
+
+How it is spent matters as much as the palette. The default dither (sierra2_4a) spreads every
+frame's error as fine noise that changes from frame to frame, and noise is what a GIF's LZW
+compression cannot shrink. Ordered (bayer, scale 5) dithering is a fixed pattern that compresses;
+`stats_mode=diff` builds the palette from what moves, and `diff_mode=rectangle` redraws only the
+part of each frame that changed. Measured on the clip above, all at 270x480: 3.15 MB with the old
+palette settings, 2.67 MB with these. SSIM against the clip scaled the same way was 0.953 against
+0.952: no visible loss. Filmed sideways (1280x720 with grain): 1.44 to 1.28 MB, SSIM 0.961 to 0.957.
 
 _At `"mp3":  ["-vn", "-c:a", "libmp3lame", "-q:a", "2"],`:_
 
