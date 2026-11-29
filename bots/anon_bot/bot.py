@@ -64,6 +64,10 @@ from db import (
     get_conversation,
     get_conversation_for_relay,
     get_edit_route,
+    get_topic_conversation,
+    get_topic_thread,
+    set_topic_thread,
+    forget_topic,
     forget_anon_relays,
     get_reaction_route,
     get_relay_row,
@@ -381,11 +385,16 @@ async def start_follow_link(update: Update, context: ContextTypes.DEFAULT_TYPE, 
         return
 
     conv = await asyncio.to_thread(start_new_anon_conversation, owner_id, follower.id)
-    opening = await context.bot.send_message(
-        chat_id=update.effective_chat.id,
-        text=i18n.t(lang, "follow_link_started"),
-        reply_markup=_follow_cancel_keyboard(conv["id"], lang),
-    )
+
+    def send(thread):
+        return context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text=i18n.t(lang, "follow_link_started_topic" if thread else "follow_link_started"),
+            reply_markup=_follow_cancel_keyboard(conv["id"], lang),
+            message_thread_id=thread,
+        )
+    opening = await _into_topic(context.bot, update.effective_chat.id, conv["id"],
+                                i18n.t(lang, "topic_name_writer", date=_day_of(conv.get("started_at"))), send)
     live_message.bump(opening.chat_id, opening.message_id)
     await asyncio.to_thread(
         record_anon_relays, follower.id, [opening.message_id], conv["id"]
@@ -744,6 +753,8 @@ async def archive_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     lang = await i18n.get_lang(user_id, context)
     target = message.reply_to_message
+    if _starts_a_topic(target):
+        target = None
     if target is None:
         await message.reply_text(i18n.t(lang, "archive_needs_reply"))
         return
@@ -839,6 +850,8 @@ async def which_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     lang = await i18n.get_lang(user_id, context)
     target = message.reply_to_message
+    if _starts_a_topic(target):
+        target = None
     if target is None:
         await message.reply_text(i18n.t(lang, "which_needs_reply"))
         return
@@ -977,6 +990,147 @@ async def _refuse_unaddressed(update, context, lang: str, routing: dict) -> None
     await update.message.reply_text(text, do_quote=True)
 
 
+TOPICS_SETTING = "anon:topics_since"
+TOPICS_CHECK_SECONDS = float(os.environ.get("ABOT_TOPICS_CHECK_SECONDS") or 60)
+TOPICS_NOTE_KEY = "_topics_note"
+_topics = {"on": False, "since": ""}
+
+
+async def _read_topic_mode(bot) -> "bool | None":
+    try:
+        me = await bot.get_me()
+    except Exception:
+        logger.debug("Could not ask whether topic mode is on", exc_info=True)
+        return None
+    return bool(getattr(me, "has_topics_enabled", False))
+
+
+async def _apply_topic_mode(on: bool) -> None:
+    was = _topics["on"]
+    _topics["on"] = on
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    try:
+        since = await asyncio.to_thread(family_link.get_setting, TOPICS_SETTING, "") or ""
+        if on and not since:
+            since = today
+            await asyncio.to_thread(family_link.set_setting, TOPICS_SETTING, since)
+        elif not on and since:
+            await asyncio.to_thread(family_link.set_setting, TOPICS_SETTING, "")
+    except Exception:
+        logger.debug("Could not read or write when topic view started", exc_info=True)
+        since = _topics["since"] or today
+    _topics["since"] = since if on else ""
+    if on != was:
+        logger.info("Topic view: %s (topic mode in @BotFather)", "on" if on else "off")
+
+
+async def _check_topic_mode(context) -> None:
+    on = await _read_topic_mode(context.bot)
+    if on is not None and on != _topics["on"]:
+        await _apply_topic_mode(on)
+
+
+def _topic_of(message) -> "int | None":
+    if message is not None and getattr(message, "is_topic_message", False) and message.message_thread_id:
+        return message.message_thread_id
+    return None
+
+
+def _starts_a_topic(message) -> bool:
+    return message is not None and getattr(message, "forum_topic_created", None) is not None
+
+
+_TOPIC_SERVICE = ("forum_topic_created", "forum_topic_edited", "forum_topic_closed", "forum_topic_reopened",
+                  "general_forum_topic_hidden", "general_forum_topic_unhidden")
+
+
+def _is_topic_service(message) -> bool:
+    return any(getattr(message, field, None) is not None for field in _TOPIC_SERVICE)
+
+
+def _day_of(when: "str | None") -> str:
+    try:
+        moment = datetime.fromisoformat(when) if when else datetime.now(timezone.utc)
+    except ValueError:
+        moment = datetime.now(timezone.utc)
+    return moment.strftime("%d.%m")
+
+
+async def _topic_for(bot, chat_id: int, conversation_id: int, name: str) -> "int | None":
+    thread = await asyncio.to_thread(get_topic_thread, chat_id, conversation_id)
+    if thread is not None:
+        return thread
+    try:
+        topic = await bot.create_forum_topic(chat_id=chat_id, name=name[:128])
+    except Exception as exc:
+        logger.info("No topic for a conversation (%s); the plain chat is used", type(exc).__name__)
+        return None
+    await asyncio.to_thread(set_topic_thread, chat_id, conversation_id, topic.message_thread_id)
+    return topic.message_thread_id
+
+
+def _topic_trouble(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "thread" in text or "topic" in text
+
+
+async def _into_topic(bot, chat_id: int, conversation_id: int, name: str, send):
+    if not _topics["on"]:
+        return await send(None)
+    thread = await _topic_for(bot, chat_id, conversation_id, name)
+    if thread is None:
+        return await send(None)
+    try:
+        return await send(thread)
+    except BadRequest as exc:
+        if not _topic_trouble(exc):
+            raise
+        logger.info("A conversation's topic refused a message (%s)", exc)
+    on = await _read_topic_mode(bot)
+    if on is False:
+        await _apply_topic_mode(False)
+        return await send(None)
+    await asyncio.to_thread(forget_topic, chat_id, conversation_id)
+    fresh = await _topic_for(bot, chat_id, conversation_id, name)
+    if fresh is not None:
+        try:
+            return await send(fresh)
+        except BadRequest as exc:
+            if not _topic_trouble(exc):
+                raise
+    return await send(None)
+
+
+async def topics_note(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message, user, chat = update.message, update.effective_user, update.effective_chat
+    if not _topics["on"] or not _topics["since"]:
+        return
+    if message is None or user is None or chat is None or chat.type != "private":
+        return
+    if getattr(user, "is_bot", False) or FORCE_REPLY_KEY in context.user_data or _no_ad_after(message):
+        return
+    key = f"topics:{_topics['since']}"
+    if context.user_data.get(TOPICS_NOTE_KEY) == key:
+        return
+    if context.user_data.get(NOTE_UPDATE_KEY) == update.update_id:
+        return
+    try:
+        shown_now = await asyncio.to_thread(claim_promo_seen, user.id, key)
+    except Exception:
+        logger.debug("Could not record the topic view note", exc_info=True)
+        return
+    context.user_data[TOPICS_NOTE_KEY] = key
+    if not shown_now:
+        return
+    lang = await i18n.get_lang(user.id, context)
+    try:
+        await message.reply_text(i18n.t(lang, "topics_note"), do_quote=False)
+    except Exception:
+        logger.debug("Could not send the topic view note", exc_info=True)
+        return
+    context.user_data[NOTE_UPDATE_KEY] = update.update_id
+
+
 _ALBUM_WINDOW = 20
 _albums: "dict[str, tuple[int, float]]" = {}
 
@@ -1055,12 +1209,15 @@ async def _deliver_follower_message(update: Update, context: ContextTypes.DEFAUL
     header = None if quiet else i18n.t(owner_lang, "incoming_header", conv_number=active["conv_number"])
     kb = None if quiet else _incoming_keyboard(active["id"], owner_lang)
 
-    try:
-        sent = await relay_content(
+    def send(thread):
+        return relay_content(
             context.bot, message, owner_id,
-            reply_to_message_id=_anchor_for(peer_anchor, active, "last_owner_msg_id"),
-            reply_markup=kb, header=header,
+            reply_to_message_id=peer_anchor if thread else _anchor_for(peer_anchor, active, "last_owner_msg_id"),
+            reply_markup=kb, header=header, message_thread_id=thread,
         )
+    try:
+        sent = await _into_topic(context.bot, owner_id, active["id"],
+                                 i18n.t(owner_lang, "topic_name_holder", n=active["conv_number"]), send)
     except Forbidden:
         await message.reply_text(i18n.t(follower_lang, "delivery_forbidden"))
         return
@@ -1111,13 +1268,18 @@ async def _deliver_owner_reply(update: Update, context: ContextTypes.DEFAULT_TYP
 
     follower_id = conv["follower_user_id"]
     follower_lang = await asyncio.to_thread(get_user_language, follower_id) or "en"
-    try:
-        sent = await relay_content(
+    def send(thread):
+        return relay_content(
             context.bot, message, follower_id,
-            reply_to_message_id=_anchor_for(peer_anchor, conv, "last_follower_msg_id"),
+            reply_to_message_id=peer_anchor if thread else _anchor_for(peer_anchor, conv, "last_follower_msg_id"),
             header=None if quiet else i18n.t(follower_lang, "incoming_header_follower"),
             reply_markup=None if quiet else _follower_keyboard(conversation_id, follower_lang),
+            message_thread_id=thread,
         )
+    try:
+        sent = await _into_topic(context.bot, follower_id, conversation_id,
+                                 i18n.t(follower_lang, "topic_name_writer", date=_day_of(conv.get("started_at"))),
+                                 send)
     except Forbidden:
         await message.reply_text(i18n.t(owner_lang, "reply_forbidden"))
         return
@@ -1277,6 +1439,8 @@ async def delete_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return await _deny(update, context)
     lang = await i18n.get_lang(user.id, context)
     target = message.reply_to_message
+    if _starts_a_topic(target):
+        target = None
     if target is None:
         await message.reply_text(i18n.t(lang, "delete_how"))
         return
@@ -1544,12 +1708,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     chat_id = message.chat_id
 
+    if _is_topic_service(message):
+        return
+
     album = _album_route(message)
     if album is not None:
         return await _route_into(update, context, album)
 
-    if message.reply_to_message:
-        anchor_id = message.reply_to_message.message_id
+    replied = message.reply_to_message
+    if _starts_a_topic(replied):
+        replied = None
+    if replied:
+        anchor_id = replied.message_id
         relay = await asyncio.to_thread(get_relay_row, chat_id, anchor_id)
         conversation_id = relay["conversation_id"] if relay else None
         if conversation_id:
@@ -1559,6 +1729,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                          peer_anchor=relay["peer_message_id"])
         lang = await i18n.get_lang(user.id, context)
         await message.reply_text(i18n.t(lang, "reply_stale"))
+        return
+
+    thread = _topic_of(message)
+    if thread is not None:
+        conversation_id = await asyncio.to_thread(get_topic_conversation, chat_id, thread)
+        if conversation_id is not None:
+            return await _route_into(update, context, conversation_id)
+        lang = await i18n.get_lang(user.id, context)
+        await message.reply_text(i18n.t(lang, "topic_not_a_conversation"))
         return
 
     routing = await asyncio.to_thread(get_routing_context, user.id, chat_id)
@@ -1583,6 +1762,13 @@ async def unknown_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def _post_init(application):
     await tune_runtime(application)
+    on = await _read_topic_mode(application.bot)
+    if on is not None:
+        await _apply_topic_mode(on)
+    logger.info("Topic view: %s", "on" if _topics["on"] else "off")
+    if application.job_queue is not None:
+        application.job_queue.run_repeating(_check_topic_mode, interval=TOPICS_CHECK_SECONDS,
+                                            first=TOPICS_CHECK_SECONDS, name="topic-mode")
     await lifecycle.on_start(BOT_NAME)
     public, admin_only = _menus(await asyncio.to_thread(_edits_mode, True))
     await lifecycle.optional("command menu", publish_commands(application, public, admin_only, ADMIN_IDS))
@@ -1719,6 +1905,7 @@ def main():
 
     app.add_handler(TypeHandler(Update, reactions_update_note), group=1)
     app.add_handler(TypeHandler(Update, promo_ad_note), group=2)
+    app.add_handler(TypeHandler(Update, topics_note), group=3)
 
     family_link.attach(app, BOT_NAME, "AnonBot", START_TIME)
     attach_maintenance(app)

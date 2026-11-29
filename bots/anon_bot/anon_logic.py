@@ -181,6 +181,7 @@ async def edit_relayed(bot, message, to_chat_id, twin_id, header=None, reply_mar
 async def relay_content(
     bot, message, to_chat_id,
     reply_to_message_id=None, reply_markup=None, header=None, italic=True,
+    message_thread_id=None,
 ):
     def _compose(body: str | None) -> str:
         return compose(header, body, italic)
@@ -189,13 +190,13 @@ async def relay_content(
         try:
             return await bot.send_message(
                 chat_id=to_chat_id, text=text, reply_to_message_id=reply_to,
-                reply_markup=markup, parse_mode=ParseMode.HTML,
+                reply_markup=markup, parse_mode=ParseMode.HTML, message_thread_id=message_thread_id,
             )
         except BadRequest as exc:
             if reply_to and "repl" in str(exc).lower():
                 return await bot.send_message(
                     chat_id=to_chat_id, text=text, reply_markup=markup,
-                    parse_mode=ParseMode.HTML,
+                    parse_mode=ParseMode.HTML, message_thread_id=message_thread_id,
                 )
             raise
 
@@ -210,13 +211,15 @@ async def relay_content(
                 message_id=message.message_id,
                 reply_to_message_id=reply_to,
                 reply_markup=markup,
+                message_thread_id=message_thread_id,
                 **kwargs,
             )
         except BadRequest as exc:
             if reply_to and "repl" in str(exc).lower():
                 return await bot.copy_message(
                     chat_id=to_chat_id, from_chat_id=message.chat_id,
-                    message_id=message.message_id, reply_markup=markup, **kwargs,
+                    message_id=message.message_id, reply_markup=markup,
+                    message_thread_id=message_thread_id, **kwargs,
                 )
             raise
 

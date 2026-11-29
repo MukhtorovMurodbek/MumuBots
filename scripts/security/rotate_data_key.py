@@ -30,6 +30,7 @@ PLAIN_ID_COLUMNS = ("user_id", "chat_id", "requested_by", "owner_user_id", "foll
 PSEUDONYM_ONLY = (
     ("anon_follower_state", ("follower_user_id", "owner_user_id")),
     ("anon_relay", ("chat_id",)),
+    ("anon_topics", ("chat_id",)),
     ("anon_blocks", ("owner_user_id", "follower_user_id")),
     ("donation_prompts", ("user_id",)),
     ("promo_seen", ("user_id",)),

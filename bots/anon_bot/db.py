@@ -302,6 +302,20 @@ def init_db(dsn: str = DATABASE_URL) -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS anon_topics (
+                chat_id BIGINT NOT NULL,
+                thread_id BIGINT NOT NULL,
+                conversation_id BIGINT NOT NULL,
+                PRIMARY KEY (chat_id, thread_id),
+                UNIQUE (chat_id, conversation_id)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_anon_topics_conversation ON anon_topics (conversation_id)"
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS anon_blocks (
                 owner_user_id BIGINT NOT NULL,
                 follower_user_id BIGINT NOT NULL,
@@ -898,6 +912,7 @@ def cancel_unopened_conversation(conversation_id: int, follower_user_id: int) ->
             conn.rollback()
             return False
         conn.execute("DELETE FROM anon_relay WHERE conversation_id = %s", (conversation_id,))
+        conn.execute("DELETE FROM anon_topics WHERE conversation_id = %s", (conversation_id,))
         conn.execute(
             "DELETE FROM anon_follower_state WHERE follower_user_id = %s AND conversation_id = %s",
             (vault.pseudonym(follower_user_id), conversation_id),
@@ -979,6 +994,44 @@ def get_relay_row(chat_id: int, message_id: int) -> "dict | None":
         if row is None:
             return None
         return {"conversation_id": row[0], "peer_message_id": row[1]}
+
+
+def get_topic_thread(chat_id: int, conversation_id: int) -> "int | None":
+    with pooled_read() as conn:
+        row = conn.execute(
+            "SELECT thread_id FROM anon_topics WHERE chat_id = %s AND conversation_id = %s",
+            (vault.pseudonym(chat_id), conversation_id),
+        ).fetchone()
+    return row[0] if row else None
+
+
+def get_topic_conversation(chat_id: int, thread_id: int) -> "int | None":
+    with pooled_read() as conn:
+        row = conn.execute(
+            "SELECT conversation_id FROM anon_topics WHERE chat_id = %s AND thread_id = %s",
+            (vault.pseudonym(chat_id), thread_id),
+        ).fetchone()
+    return row[0] if row else None
+
+
+def set_topic_thread(chat_id: int, conversation_id: int, thread_id: int) -> None:
+    person = vault.pseudonym(chat_id)
+    with pooled() as conn:
+        conn.execute("DELETE FROM anon_topics WHERE chat_id = %s AND conversation_id = %s",
+                     (person, conversation_id))
+        conn.execute(
+            "INSERT INTO anon_topics (chat_id, thread_id, conversation_id) VALUES (%s, %s, %s) "
+            "ON CONFLICT (chat_id, thread_id) DO UPDATE SET conversation_id = excluded.conversation_id",
+            (person, thread_id, conversation_id),
+        )
+        conn.commit()
+
+
+def forget_topic(chat_id: int, conversation_id: int) -> None:
+    with pooled() as conn:
+        conn.execute("DELETE FROM anon_topics WHERE chat_id = %s AND conversation_id = %s",
+                     (vault.pseudonym(chat_id), conversation_id))
+        conn.commit()
 
 
 def get_conversation_for_relay(chat_id: int, message_id: int) -> "int | None":
@@ -1152,6 +1205,18 @@ def prune_old_data() -> int:
         removed += cur.rowcount
         cur = conn.execute(
             """
+            DELETE FROM anon_topics WHERE conversation_id IN (
+                SELECT id FROM anon_conversations
+                WHERE last_activity_at < to_char(
+                    now() - make_interval(days => %s), 'YYYY-MM-DD"T"HH24:MI:SS'
+                )
+            )
+            """,
+            (RELAY_RETENTION_DAYS,),
+        )
+        removed += cur.rowcount
+        cur = conn.execute(
+            """
             UPDATE anon_conversations SET archived_at = %s
              WHERE archived_at IS NULL
                AND last_activity_at < to_char(
@@ -1180,6 +1245,10 @@ def erase_user(user_id: int) -> int:
         if conversations:
             cur = conn.execute(
                 "DELETE FROM anon_relay WHERE conversation_id = ANY(%s)", (conversations,)
+            )
+            removed += cur.rowcount or 0
+            cur = conn.execute(
+                "DELETE FROM anon_topics WHERE conversation_id = ANY(%s)", (conversations,)
             )
             removed += cur.rowcount or 0
             cur = conn.execute("DELETE FROM anon_conversations WHERE id = ANY(%s)", (conversations,))

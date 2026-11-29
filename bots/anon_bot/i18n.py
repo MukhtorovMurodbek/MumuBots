@@ -74,7 +74,7 @@ STRINGS = {
         "privacy_heading": "🔒 Privacy",
         "privacy_kept_heading": "What this bot keeps:",
         "privacy_stored": (
-            "• the Telegram ID and language\n• the inbox link, if one was made\n• who talks to whom: each conversation as the pair of IDs behind it plus a number, so replies reach the right thread\n• which message belongs to which conversation, by message ID, and when it was relayed\n• who was blocked\n• that a one-time announcement was shown, so it shows only once\n• a timestamp each time the bot is used, to count users\n• daily button-tap counts for the whole bot, not per person\n• daily counts of messages relayed, for the whole bot, not per person\n• donations: the amount and Telegram's payment ID\n\nMessages and reactions are never stored: they pass straight through and live only in the two Telegram chats, where each side can delete their copy. The one exception is /feedback, below.\n\nAnonymous means anonymous to the other side of the conversation: they never see the writer's name, username or ID. The bot itself knows who is paired — that is how replies work."
+            "• the Telegram ID and language\n• the inbox link, if one was made\n• who talks to whom: each conversation as the pair of IDs behind it plus a number, so replies reach the right thread\n• which message belongs to which conversation, by message ID, and when it was relayed\n• who was blocked\n• in topic view: which topic of the chat holds which conversation, by topic ID\n• that a one-time announcement was shown, so it shows only once\n• a timestamp each time the bot is used, to count users\n• daily button-tap counts for the whole bot, not per person\n• daily counts of messages relayed, for the whole bot, not per person\n• donations: the amount and Telegram's payment ID\n\nMessages and reactions are never stored: they pass straight through and live only in the two Telegram chats, where each side can delete their copy. The one exception is /feedback, below.\n\nAnonymous means anonymous to the other side of the conversation: they never see the writer's name, username or ID. The bot itself knows who is paired — that is how replies work."
         ),
         "privacy_problems_heading": "When something goes wrong:",
         "privacy_problems": (
@@ -171,6 +171,11 @@ STRINGS = {
             "This chat is anonymous — the other side won't see who is writing.\n\nType the first message below. After that, reply to (swipe) the message being answered."
         ),
         "follow_cancel_button": "✖️ Cancel",
+        "follow_link_started_topic": "This chat is anonymous — the other side won't see who is writing.\n\nWrite in this topic: everything sent here reaches the other side, and the answers arrive here. Replying to a particular message isn't needed.",
+        "topic_not_a_conversation": "Not sent — this topic isn't an anonymous conversation. Write inside a conversation's topic, or reply to a message the bot delivered.",
+        "topic_name_holder": "💬 Anonymous #{n}",
+        "topic_name_writer": "✉️ Anonymous chat · {date}",
+        "topics_note": "🗂 Topic view is on for now: each anonymous conversation has its own topic in this chat. A message written inside a topic goes to that conversation, and its answers arrive there. Outside the topics everything works as before. Opinions: /feedback",
         "follow_link_cancelled": "Cancelled.",
         "link_status_paused": "paused — not accepting new conversations",
         "link_status_active": "accepting messages",
@@ -370,7 +375,7 @@ STRINGS = {
         "bot_description": "Havola oling, uni istalgan joyga joylang — istalgan odam unga anonim yoza oladi. Javoblar alohida suhbatlarda, bir nechtasida birdaniga beriladi.\n\nBot javoblar to'g'ri suhbatga borishi uchun kim kim bilan gaplashayotganini biladi, lekin yozilgan narsani hech qachon saqlamaydi. /privacy\n\nO'zbek, ingliz va rus tillarida.",
         "privacy_heading": "🔒 Maxfiylik",
         "privacy_kept_heading": "Bu bot nimalarni saqlaydi:",
-        "privacy_stored": "• Telegram ID raqami va til\n• quti havolasi, agar yaratilgan bo'lsa\n• kim kim bilan gaplashayotgani: har bir suhbat ortidagi ikki ID va raqam sifatida — javoblar to'g'ri suhbatga borishi uchun\n• qaysi xabar qaysi suhbatga tegishli (xabar ID si bo'yicha) va qachon yetkazilgani\n• kimlar bloklangani\n• bir martalik e'lon ko'rsatilgani — u faqat bir marta ko'rsatilishi uchun\n• botdan har safar foydalanilgan vaqt — foydalanuvchilarni sanash uchun\n• butun bot bo'yicha kunlik tugma bosishlar soni, odamlar bo'yicha emas\n• butun bot bo'yicha kunlik yetkazilgan xabarlar soni, odamlar bo'yicha emas\n• xayriyalar: miqdor va Telegram to'lov ID si\n\nXabarlar va reaksiyalar hech qachon saqlanmaydi: ular to'g'ridan-to'g'ri o'tadi va faqat ikki Telegram chatida qoladi, har kim o'z nusxasini o'chira oladi. Yagona istisno — /feedback, quyida.\n\nAnonim — suhbatning ikkinchi tomoni uchun anonim degani: u yozuvchining ismi, username yoki ID raqamini hech qachon ko'rmaydi. Botning o'zi esa kim kim bilan bog'langanini biladi — javoblar shunday ishlaydi.",
+        "privacy_stored": "• Telegram ID raqami va til\n• quti havolasi, agar yaratilgan bo'lsa\n• kim kim bilan gaplashayotgani: har bir suhbat ortidagi ikki ID va raqam sifatida — javoblar to'g'ri suhbatga borishi uchun\n• qaysi xabar qaysi suhbatga tegishli (xabar ID si bo'yicha) va qachon yetkazilgani\n• kimlar bloklangani\n• mavzular ko'rinishida: chatdagi qaysi mavzu qaysi suhbatga tegishli (mavzu ID si bo'yicha)\n• bir martalik e'lon ko'rsatilgani — u faqat bir marta ko'rsatilishi uchun\n• botdan har safar foydalanilgan vaqt — foydalanuvchilarni sanash uchun\n• butun bot bo'yicha kunlik tugma bosishlar soni, odamlar bo'yicha emas\n• butun bot bo'yicha kunlik yetkazilgan xabarlar soni, odamlar bo'yicha emas\n• xayriyalar: miqdor va Telegram to'lov ID si\n\nXabarlar va reaksiyalar hech qachon saqlanmaydi: ular to'g'ridan-to'g'ri o'tadi va faqat ikki Telegram chatida qoladi, har kim o'z nusxasini o'chira oladi. Yagona istisno — /feedback, quyida.\n\nAnonim — suhbatning ikkinchi tomoni uchun anonim degani: u yozuvchining ismi, username yoki ID raqamini hech qachon ko'rmaydi. Botning o'zi esa kim kim bilan bog'langanini biladi — javoblar shunday ishlaydi.",
         "privacy_problems_heading": "Nimadir noto'g'ri ketganda:",
         "privacy_problems": "Har bir xato hech kimning ma'lumotisiz yoziladi: kodi, hodisa raqami, vaqti va bot versiyasi.\n\nIshdan chiqish, bajarilmagan /deletemydata yoki /feedback, yoki bitta chatda takror-takror yuz berayotgan xato ostidagi «Qo'shimcha ma'lumot yuborish» o'sha hodisaga Telegram ID, @username, til va chat turini (shaxsiy yoki guruh) qo'shadi — faqat «Yuborish» bosilgandan keyin. Xabarlar va fayllar hech qachon qo'shilmaydi. Ular 30 kundan keyin yoki /deletemydata bilan darhol o'chiriladi. Xato yozuvlari 180 kundan keyin o'chiriladi.",
         "privacy_seen_by_heading": "Yana kim ko'ra oladi:",
@@ -446,6 +451,11 @@ STRINGS = {
         "follow_link_paused": "Bu odam hozircha yangi anonim xabarlar qabul qilmayapti — keyinroq urinib ko'ring.",
         "follow_link_started": "Bu suhbat anonim — ikkinchi tomon kim yozayotganini ko'rmaydi.\n\nBirinchi xabarni pastga yozing. Keyin javob berilayotgan xabarga javob qiling (o'ngga suring).",
         "follow_cancel_button": "✖️ Bekor qilish",
+        "follow_link_started_topic": "Bu suhbat anonim — ikkinchi tomon kim yozayotganini ko'rmaydi.\n\nShu mavzu ichida yozing: bu yerga yuborilgan hamma narsa ikkinchi tomonga boradi, javoblar ham shu yerga keladi. Biror xabarga javob qilish shart emas.",
+        "topic_not_a_conversation": "Yuborilmadi — bu mavzu anonim suhbat emas. Suhbat mavzusi ichida yozing yoki bot yetkazgan xabarga javob qiling.",
+        "topic_name_holder": "💬 Anonim #{n}",
+        "topic_name_writer": "✉️ Anonim suhbat · {date}",
+        "topics_note": "🗂 Hozircha mavzular ko'rinishi yoqilgan: har bir anonim suhbatning shu chatda o'z mavzusi bor. Mavzu ichida yozilgan xabar o'sha suhbatga boradi, javoblari ham o'sha yerga keladi. Mavzulardan tashqarida hammasi avvalgidek ishlaydi. Fikrlar uchun: /feedback",
         "follow_link_cancelled": "Bekor qilindi.",
         "link_status_paused": "to'xtatilgan — yangi suhbatlar qabul qilinmaydi",
         "link_status_active": 'xabarlar qabul qilinmoqda',
@@ -626,7 +636,7 @@ STRINGS = {
         "privacy_heading": "🔒 Конфиденциальность",
         "privacy_kept_heading": "Что бот хранит:",
         "privacy_stored": (
-            "• Telegram ID и язык\n• ссылка на ящик, если она создана\n• кто с кем общается: каждая беседа — пара ID и номер, чтобы ответы попадали в нужную беседу\n• какое сообщение к какой беседе относится (по ID сообщения) и когда оно передано\n• кто заблокирован\n• что разовое объявление уже показано — чтобы оно показывалось один раз\n• время каждого использования бота — чтобы считать пользователей\n• дневное число нажатий кнопок по всему боту, не по людям\n• дневное число пересланных сообщений по всему боту, не по людям\n• пожертвования: сумма и ID платежа в Telegram\n\nСообщения и реакции никогда не хранятся: они проходят насквозь и остаются только в двух чатах Telegram, где каждый может удалить свою копию. Единственное исключение — /feedback, ниже.\n\nАнонимно — значит анонимно для другой стороны беседы: она никогда не видит имя, username или ID пишущего. Сам бот знает, кто с кем связан, — так работают ответы."
+            "• Telegram ID и язык\n• ссылка на ящик, если она создана\n• кто с кем общается: каждая беседа — пара ID и номер, чтобы ответы попадали в нужную беседу\n• какое сообщение к какой беседе относится (по ID сообщения) и когда оно передано\n• кто заблокирован\n• в режиме тем: какая тема чата относится к какой беседе (по ID темы)\n• что разовое объявление уже показано — чтобы оно показывалось один раз\n• время каждого использования бота — чтобы считать пользователей\n• дневное число нажатий кнопок по всему боту, не по людям\n• дневное число пересланных сообщений по всему боту, не по людям\n• пожертвования: сумма и ID платежа в Telegram\n\nСообщения и реакции никогда не хранятся: они проходят насквозь и остаются только в двух чатах Telegram, где каждый может удалить свою копию. Единственное исключение — /feedback, ниже.\n\nАнонимно — значит анонимно для другой стороны беседы: она никогда не видит имя, username или ID пишущего. Сам бот знает, кто с кем связан, — так работают ответы."
         ),
         "privacy_problems_heading": "Когда что-то ломается:",
         "privacy_problems": "Каждая ошибка записывается без чьих-либо данных: код, номер инцидента, время и версия бота.\n\nПод сбоем, неудавшимся /deletemydata или /feedback, или ошибкой, которая повторяется в одном чате снова и снова, «Отправить подробности» прикрепляет к этому инциденту Telegram ID, @username, язык и тип чата (личный или группа) — только после нажатия «Отправить». Сообщения и файлы — никогда. Это стирается через 30 дней или сразу через /deletemydata. Записи об ошибках удаляются через 180 дней.",
@@ -721,6 +731,11 @@ STRINGS = {
             "Эта переписка анонимна — собеседник не увидит, кто пишет.\n\nНапишите первое сообщение ниже. Дальше отвечайте на то сообщение, на которое нужен ответ (смахните его)."
         ),
         "follow_cancel_button": "✖️ Отмена",
+        "follow_link_started_topic": "Эта переписка анонимна — собеседник не увидит, кто пишет.\n\nПишите в этой теме: всё, что отправлено сюда, уходит собеседнику, а ответы приходят сюда же. Отвечать на конкретное сообщение не нужно.",
+        "topic_not_a_conversation": "Не отправлено — эта тема не анонимная беседа. Пишите внутри темы беседы или ответьте на сообщение, которое доставил бот.",
+        "topic_name_holder": "💬 Аноним #{n}",
+        "topic_name_writer": "✉️ Анонимный чат · {date}",
+        "topics_note": "🗂 Сейчас включён режим тем: у каждой анонимной беседы своя тема в этом чате. Сообщение, написанное внутри темы, уходит в эту беседу, и ответы приходят туда же. Вне тем всё работает как раньше. Мнения: /feedback",
         "follow_link_cancelled": "Отменено.",
         "link_status_paused": "на паузе — новые беседы не принимаются",
         "link_status_active": "принимает сообщения",

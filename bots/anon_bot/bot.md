@@ -642,6 +642,66 @@ three "Sent" confirmations. The first part of a group says all of that; the
 rest ride in quietly underneath it. Kept in memory and only for a moment,
 because that is exactly how long the parts take to arrive.
 
+## Topic view (3.0.1)
+
+Asked for on 2026-11-26: a topic per conversation, to be tried by everybody on days the operator
+chooses, then judged in a poll. Telegram has no per-person switch for this: topic mode in private
+chats is one setting per bot, in @BotFather (or `setMySettings`), and it changes every chat with the
+bot at once. So AnonBot follows that switch, and does nothing else differently:
+
+- **Off:** exactly as before. No topic is looked up and no extra call is made, so the code costs
+  nothing between trials.
+- **On:** each conversation gets one topic on each side: "💬 Anonymous #N" in the inbox holder's chat,
+  and "✉️ Anonymous chat · dd.mm" in the writer's. The writer's topic is named by day, not by
+  number: the inbox's numbering would tell the writer how many conversations the inbox holds.
+  Anything typed inside a topic goes to its conversation, with no reply needed. A reply still works
+  anywhere, and the plain chat keeps its old rules.
+
+Measured on TestBot (2026-11-26): a plain message typed inside a private-chat topic arrives as a
+**reply** to the topic's "topic created" service message (`forum_topic_created`). Taken at face
+value, that is a reply to something AnonBot never relayed, and the person would be told "not sent".
+`_starts_a_topic` drops it before the reply route is asked. A real reply inside a topic is to a
+relayed message and keeps its anchor.
+
+In @BotFather, the operator also switches off "users can create and delete topics" for AnonBot, so
+every topic is a conversation. A topic the person made anyway gets `topic_not_a_conversation`.
+
+### `_apply_topic_mode()`
+
+The switch, as seen. The day topic view was first seen on is kept in the family setting
+`anon:topics_since`, so a restart in the middle of a trial does not start a new one (the note below
+is keyed by it). Cleared when the switch is seen off.
+
+### `_check_topic_mode()`
+
+`getMe` every `ABOT_TOPICS_CHECK_SECONDS` (60): switching topic mode on or off in @BotFather takes
+effect within a minute, with no restart and no deploy.
+
+### `_topic_for()`
+
+The topic of this chat that holds this conversation, made on first use. When Telegram refuses (topic
+mode off a moment ago, a full chat), the answer is None and the plain chat is used: a message is
+never lost to a topic.
+
+### `_into_topic()`
+
+`send(thread)` into the conversation's topic.
+
+- At `return await send(None)`, the first one:
+  The off path. It is the same call the bot made before topic view existed.
+- At `if not _topic_trouble(exc):`:
+  Only an error about the topic is handled here; anything else (a blocked bot, a bad file) goes to
+  the caller as before. When the person deleted the topic, a new one is made once. When topic mode
+  was switched off since the last check, the message goes to the plain chat and the mapping is kept
+  for the next trial.
+
+### `topics_note()`
+
+One short note per person per trial, in the topic or chat where the person just wrote (after the
+answer to that message). Stored like the gift announcement, in `promo_seen`, keyed `topics:<day>`;
+LEGAL.md covers it under "Announcements shown". Opinions go to /feedback; the operator runs the poll
+in the channel.
+
 - `_ALBUM_WINDOW = 20` — seconds
 
 _At `_albums: "dict[str, tuple[int, float]]" = {}`:_
@@ -999,6 +1059,11 @@ exists in one chat only.
 
 ### `handle_message()`
 
+- At `if _starts_a_topic(replied):`:
+  A message typed inside a topic is a reply to the topic's own first message; see "Topic view".
+- At `thread = _topic_of(message)`:
+  Inside a topic: its conversation, whatever the person was last writing to. Asked after a real
+  reply, which names a message and is more precise than its topic.
 - At `album = _album_route(message)`:
   ```text
   0. A later part of an album goes exactly where the first part went,
@@ -1087,6 +1152,10 @@ exists in one chat only.
   3. Neither -- generic nudge instead of silently swallowing the message.
 
 ### `_post_init()`
+
+- At `on = await _read_topic_mode(application.bot)`:
+  Topic view as Telegram reports it at start, then checked every minute. If Telegram cannot be asked
+  at start, nothing is decided until the first check: a trial's day is not reset by a hiccup.
 
 - At `await lifecycle.on_start(BOT_NAME)`:
   Before the first getUpdates -- see lifecycle.py: two containers polling

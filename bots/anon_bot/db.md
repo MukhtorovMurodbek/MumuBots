@@ -736,6 +736,18 @@ The `is_prompt` column stays where it is. Nothing writes True to it now,
 so it is uniformly False, and dropping a column from a live table to
 reclaim one bit per row is not a trade worth making.
 
+### `get_topic_thread()`
+
+Topic view (3.0.1, bot.md "Topic view"): table `anon_topics`, one row per (chat, topic) and per
+(chat, conversation), the chat as a pseudonym like `anon_relay`'s. Its rows go where the message-id
+map's go: with a cancelled conversation, after `RELAY_RETENTION_DAYS` of silence, and with
+`/deletemydata`. Key rotation re-keys them (`rotate_data_key.py`, PSEUDONYM_ONLY). `db_merge` does not
+carry them: a missing row only means a new topic is made the next time.
+
+### `set_topic_thread()`
+
+One topic per conversation per chat: a topic made again (the old one deleted) replaces the old row.
+
 ### `get_conversation_for_relay()`
 
 Which conversation this message in this chat belongs to, if any.

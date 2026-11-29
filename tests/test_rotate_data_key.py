@@ -40,6 +40,7 @@ def world():
     anon.set_anon_blocked(1001, 1003, True)
     conversation = anon.start_new_anon_conversation(1001, 1002)
     anon.record_relay_and_touch(conversation["id"], 1001, [501], 1002, [601], 501, 601)
+    anon.set_topic_thread(1001, conversation["id"], 77)
     anon.set_user_language(1002, "uz")
     anon.record_activity_batch([1001, 1002])
     assert anon.claim_promo_seen(1002, "gift220")
@@ -88,6 +89,8 @@ def _reads(world, vault_file):
     assert active["id"] == world["conversation"] and active["owner_user_id"] == 1001
     relay = anon.get_relay_row(1001, 501)
     assert relay["conversation_id"] == world["conversation"] and relay["peer_message_id"] == 601
+    assert anon.get_topic_thread(1001, world["conversation"]) == 77, "the topic followed the chat"
+    assert anon.get_topic_conversation(1001, 77) == world["conversation"]
     assert {1001, 1002} <= set(anon.list_all_users())
     assert anon.get_user_language(1002) == "uz"
     assert anon.claim_promo_seen(1002, "gift220") is False, "the announcement stays seen"

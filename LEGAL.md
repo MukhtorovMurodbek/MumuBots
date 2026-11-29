@@ -365,6 +365,10 @@ applies. Also held:
   nothing about when or by whom. This is what lets a reply be matched to what it
   answers. Deleted 30 days after a conversation's last message, which closes
   that conversation.
+- **Topics**, only while topic view is on (the operator switches it on in
+  Telegram for chosen days) — which topic of a person's chat with the bot holds
+  which conversation, by topic id. Deleted with the message-id map, 30 days
+  after a conversation's last message, or at once with `/deletemydata`.
 - **A block list** — who an inbox holder has blocked.
 - **Announcements shown** — that this bot showed a person a one-time
   announcement (the 220 ⚡ gift), so that it is shown to them only once. Kept
