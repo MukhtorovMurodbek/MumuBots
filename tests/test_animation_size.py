@@ -5,6 +5,7 @@ import shutil
 import subprocess
 
 import pytest
+from PIL import Image
 
 from conftest import load
 
@@ -12,8 +13,7 @@ formats = load("convert_bot", "formats")
 formats.probe()
 convert_utils = load("convert_bot", "convert_utils")
 
-pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
-                                reason="ffmpeg is not installed here")
+pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed here")
 
 OLD_GIF = "fps=15,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse"
 
@@ -26,10 +26,8 @@ def _clip(path, size, seconds=2, grain=10):
 
 
 def _size(path):
-    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                          "stream=width,height", "-of", "csv=p=0", str(path)], capture_output=True, text=True)
-    width, height = out.stdout.strip().split(",")[:2]
-    return int(width), int(height)
+    with Image.open(path) as picture:
+        return picture.size
 
 
 def _convert(src, target, folder):
