@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import sys
 import traceback
@@ -125,6 +126,25 @@ def _describe_pdf(job: dict) -> int:
     return 0
 
 
+def _seed_lengths(convert_utils, job: dict) -> None:
+    lengths = job.get("lengths")
+    paths = job.get("in_paths") or ()
+    if not isinstance(lengths, list) or len(lengths) != len(paths):
+        return
+    for path, entry in zip(paths, lengths):
+        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+            continue
+        seconds, picture = entry
+        if isinstance(seconds, bool) or not (seconds is None or isinstance(seconds, (int, float))):
+            continue
+        if seconds is not None and not (math.isfinite(seconds) and seconds > 0):
+            continue
+        if not (picture is None or isinstance(picture, bool)):
+            continue
+        convert_utils.remember_length(path, convert_utils.Length(
+            None if seconds is None else float(seconds), picture))
+
+
 def main(argv) -> int:
     if len(argv) < 2:
         _emit(False, kind="crash", message="no job was given to the worker")
@@ -164,6 +184,7 @@ def main(argv) -> int:
             sys.stdout.flush()
 
     convert_utils.PROGRESS = progress
+    _seed_lengths(convert_utils, job)
 
     try:
         from PIL import Image

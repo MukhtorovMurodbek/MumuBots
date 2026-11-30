@@ -296,6 +296,10 @@ them in the right order, but the sentence telling people so was wrong.
   language is the person's choice then ("eng", "rus", "uzb"; "" for a job
   that reads no text); ocr_pages is the number of pages the menu counted
   and the price was made for, which the worker will not read past.
+- At `lengths: list | None = None`:
+  What the format menu measured of each file, [seconds, has a picture], in the order of `paths`
+  (convert_utils.animation_lengths); None when the menu measured nothing. The worker takes it as
+  it is rather than reading the files again.
 - `state: str = "queued"` — queued | running | done
 
 _At `_reserved: dict[object, tuple[int, int]] = {}`:_

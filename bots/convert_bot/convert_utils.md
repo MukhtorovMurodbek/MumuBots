@@ -725,26 +725,78 @@ What to tell somebody about a video before they pay: None, or
 bigger than 4K: every video target is brought down) or "big" (only WEBM
 is).
 
-### `_media_duration()`
+### `Length`
 
-How long the file plays, in seconds, from ffprobe -- or None, and the
-progress bar simply does not appear.
+What is known of a media file before converting it: how long it plays, in seconds, and whether it
+has a picture (a video stream) at all. Either can be None, "not known": ffprobe missing, refusing
+the file or out of time.
 
-### `_last_packet_end()`
+### `remember_length()`
+
+Keeps a measurement, so that one file is read once. The key is the file itself (device, inode,
+size, modification time), not its name, because upload names come back. Only the last 256 files
+are kept, because the bot runs for weeks. The worker is seeded with what the bot already measured
+(convert_worker.py, `_seed_lengths`), including "not known", so a file that cost the menu its whole
+time is not read again for the conversion.
+
+### `media_length()`
+
+The measurement for one file, from memory or from `_measure`. The deadline is shared when a caller
+measures several files (an album, `animation_lengths`); alone, a file has MEASURE_TIMEOUT_S
+(20 seconds), and that is the most it can cost.
+
+### `_measure()`
+
+One ffprobe call reads the header: the stated duration and the kind of every stream. When the
+header states no duration, the packets are read instead (`_packet_span`), of the first video
+stream, or of the first audio stream when there is no picture.
+
+A header read that runs out of time is the end of it: the length is not known, and the packets
+are not read, because a file whose header took 20 seconds would take longer still (until
+2026-12-01 it then read the packets twice, up to a minute for one file, a free job's whole time).
+A header that ffprobe refuses is not known either, with no picture claimed either way.
+
+### `_packet_span()`
 
 The length when the file does not state one. A WebM recorded in a browser (MediaRecorder, most
 screen recorders) has no duration in its header, so ffprobe's `format=duration` is "N/A"; found on
 TestBot on 2026-11-30, where a 3-second clip was refused GIF as "over 80 seconds", while 2.2.2
-converted it. The end of the last packet (its timestamp plus its length) of the first video stream,
-or of the first audio stream, is the length. Packets are only read, not decoded, under the same
-20-second limit; a file too big to read in that time stays unknown, and an unknown length still
-keeps GIF, WebP and APNG back.
+converted it. Packets are only read, not decoded.
+
+- The span runs from the earliest packet's timestamp to the latest packet's end (timestamp plus
+  length). The earliest is taken over all packets, not the first line, because B-frames come out
+  of order; and the length is end minus start, not the end alone, because a clip cut from a
+  recording or copied with its timestamps starts at 1000 seconds (measured: a 3-second clip came
+  out as 1003 seconds, refused as too long, and the progress bar's total made a conversion that
+  would have finished look too slow, so it was stopped).
+- ffprobe's output is read line by line and only the two numbers are kept. Kept whole, a one-hour
+  audio WebM is 1.44 million lines (30 MB, measured), about 150 MB of Python strings, in the bot's
+  own process.
+- ffprobe is killed at the deadline from a timer, since a file can keep it busy without it writing
+  a line; stderr goes nowhere, so it can never fill a pipe nobody reads. A span cut short by the
+  deadline is not a length, and counts as not known.
+
+### `_media_duration()`
+
+How long the file plays, for the progress bar -- or None, and the bar simply does not appear.
+The same measurement as the animation check's, so a video turned into a GIF is not read again.
 
 ### `_ffmpeg_with_progress()`
 
 The same ffmpeg run, reading its -progress output as it goes. stderr goes
 to a file rather than a pipe, so a chatty encoder can never fill a pipe
 nobody is reading and stall; the time limit is the same one.
+
+### `animation_lengths()`
+
+What the format menu needs to know before offering GIF, WebP and APNG for a video: each file's
+`Length`, under one shared deadline for the whole album, so twenty files cost the menu at most
+MEASURE_TIMEOUT_S together rather than twenty times that. The bot keeps the answers with the
+pending conversion and hands them to the worker.
+
+### `animation_seconds()`
+
+The album's total length, or None as soon as one file's length is not known.
 
 ### `_reject_overlong_animation()`
 
@@ -804,6 +856,18 @@ says so, so the caption can.
   price counted: ocr_convert refuses a file that now has more.
 - At `import office_convert`:
   Office files, and the targets only LibreOffice writes, go through LibreOffice (office_convert).
+- At `length = media_length(in_path)`:
+  A video becomes GIF, WebP or APNG only if it has a picture and is not known to be over
+  ANIMATION_MAX_SECONDS. A file with sound only (a browser's voice recording sent as .webm) would
+  fail in ffmpeg after being paid for, so it is refused here and not offered by the menu. A length
+  that cannot be read is no reason to refuse, because 2.2.2 converted those videos: they go
+  through, and `limit_seconds` stops reading the video at ANIMATION_MAX_SECONDS, so a long one
+  becomes its first 80 seconds instead of a job that runs out of memory or time.
+  The limit is `-t` placed before `-i`, on what is read, not on what is written. The GIF's palette
+  (`palettegen`) is made only once the input ends, and every frame waits for it, so a limit on the
+  output would still decode and hold the whole video. Real videos only: an animated GIF, WebP or
+  APNG source is held to MAX_FRAMES instead (`_reject_overlong_animation`) and may play longer
+  than 80 seconds at a slow frame rate.
 - At `convert_media_ffmpeg(in_path, target_ext, out_path)`:
   A still frame asked for a moving target -- mp4 from a one-frame
   GIF. ffmpeg is the one who can, and it is a legitimate request.

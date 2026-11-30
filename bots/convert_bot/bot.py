@@ -964,7 +964,8 @@ def _offered_targets(state: dict) -> list[str]:
     targets = formats.targets_for(state["src_ext"], state.get("animated"))
     if len(state["paths"]) > 1:
         targets = [target for target in targets if target != state["src_ext"]]
-    blocked = set(state.get("blocked") or ()) | set(state.get("too_long") or ()) | _ocr_withheld(state)
+    blocked = (set(state.get("blocked") or ()) | set(state.get("too_long") or ())
+               | set(state.get("no_picture") or ()) | _ocr_withheld(state))
     return [target for target in targets if target not in blocked]
 
 
@@ -1051,13 +1052,20 @@ async def _present_conversion_options(
                                             max=convert_utils.MAX_FRAMES))
             return
 
-    too_long = []
+    too_long, no_picture, unmeasured = [], [], []
+    lengths = None
     if (formats.category_of(src_ext, animated) == formats.VIDEO
             and src_ext not in formats.ANIMATED_CAPABLE):
-        seconds = await asyncio.to_thread(convert_utils.animation_seconds, paths)
-        if seconds is None or seconds > convert_utils.ANIMATION_MAX_SECONDS:
-            too_long = [target for target in convert_utils.ANIMATION_TARGETS
-                        if target in formats.targets_for(src_ext, animated)]
+        measured = await asyncio.to_thread(convert_utils.animation_lengths, paths)
+        lengths = [list(length) for length in measured]
+        animations = [target for target in convert_utils.ANIMATION_TARGETS
+                      if target in formats.targets_for(src_ext, animated)]
+        if any(length.picture is False for length in measured):
+            no_picture = animations
+        elif any(length.seconds is None for length in measured):
+            unmeasured = animations
+        elif sum(length.seconds for length in measured) > convert_utils.ANIMATION_MAX_SECONDS:
+            too_long = animations
 
     state = {
         "state": "awaiting_format",
@@ -1071,6 +1079,8 @@ async def _present_conversion_options(
         "pages": pages,
         "ocr_pages": ocr_pages,
         "too_long": too_long,
+        "no_picture": no_picture,
+        "lengths": lengths,
     }
     every_target = _offered_targets(state)
     blocked = jobs.unsendable_targets(megapixels, every_target, size, message.chat_id,
@@ -1084,6 +1094,13 @@ async def _present_conversion_options(
     if too_long:
         notes.append(i18n.t(lang, "animation_too_long_note",
                             formats=", ".join(target.upper() for target in too_long),
+                            seconds=round(convert_utils.ANIMATION_MAX_SECONDS)))
+    if no_picture:
+        notes.append(i18n.t(lang, "animation_no_picture_note",
+                            formats=", ".join(target.upper() for target in no_picture)))
+    if unmeasured:
+        notes.append(i18n.t(lang, "animation_length_unknown_note",
+                            formats=", ".join(target.upper() for target in unmeasured),
                             seconds=round(convert_utils.ANIMATION_MAX_SECONDS)))
     if raw_info is not None and raw_info.half:
         notes.append(i18n.t(lang, "raw_half_note", mp=f"{raw_info.megapixels:.0f}",
@@ -1255,6 +1272,7 @@ async def _enqueue(context: ContextTypes.DEFAULT_TYPE, message, user, lang: str,
                                        message.chat_id),
         time_limit=time_limit,
         ocr_lang=_ocr_choice(context, lang) if reading else "", ocr_pages=reading,
+        lengths=conv_state.get("lengths"),
     )
     ahead = jobs.ahead_of(job)
     if ahead:
@@ -1311,6 +1329,9 @@ async def convert_format_chosen(update: Update, context: ContextTypes.DEFAULT_TY
     if target_ext in (conv_state.get("too_long") or ()):
         await query.answer(i18n.t(lang, "animation_too_long_alert",
                                   seconds=round(convert_utils.ANIMATION_MAX_SECONDS)), show_alert=True)
+        return
+    if target_ext in (conv_state.get("no_picture") or ()):
+        await query.answer(i18n.t(lang, "animation_no_picture_alert"), show_alert=True)
         return
     if target_ext in (conv_state.get("blocked") or ()):
         await query.answer(i18n.t(lang, "too_big_to_send_alert",

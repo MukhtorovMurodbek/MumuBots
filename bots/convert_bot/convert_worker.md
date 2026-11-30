@@ -99,6 +99,14 @@ most one conversion reads.
 
 - `except convert_utils.ConversionError as exc:` — the ordinary "that is not a readable PDF"
 
+### `_seed_lengths()`
+
+What the format menu measured of each file (the job's "lengths", jobs.Job), handed to
+convert_utils before converting, so a file is read once, by the menu, and not again here for the
+animation check and the progress bar. "Not known" is handed over too: a file that used up the
+menu's time is not given another 20 seconds of the job's. Anything that is not a pair of a
+positive number or null and a true/false or null is left out, and that file is measured as before.
+
 ### `main()`
 
 - At `warnings.simplefilter("ignore")`:

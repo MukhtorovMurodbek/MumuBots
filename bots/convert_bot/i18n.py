@@ -15,6 +15,9 @@ STRINGS = {
     "en": {
         "animation_too_long_note": "🎞 {formats} aren't offered: the video is over {seconds} seconds. Trim it, or pick a video format.",
         "animation_too_long_alert": "This video is over {seconds} seconds — too long for an animation. Nothing was charged.",
+        "animation_no_picture_note": "🎞 {formats} aren't offered: the file has sound only, no picture.",
+        "animation_no_picture_alert": "This file has sound only, no picture — it can't become an animation. Nothing was charged.",
+        "animation_length_unknown_note": "🎞 The length of this video can't be read, so {formats} cover at most its first {seconds} seconds.",
         "animation_too_many_frames": "That animation has {frames} frames; at most {max} can be converted. Nothing was charged. Try a shorter one.",
         "transfer_waiting": "⏳ Another big file is being moved. This one starts right after.",
         "flood_wait": "Too fast — wait about {seconds} s and carry on.",
@@ -332,6 +335,9 @@ STRINGS = {
     "uz": {
         "animation_too_long_note": "🎞 {formats} taklif qilinmaydi: video {seconds} soniyadan uzun. Uni qisqartiring yoki video formatni tanlang.",
         "animation_too_long_alert": "Bu video {seconds} soniyadan uzun — animatsiya uchun juda uzun. Hech narsa yechilmadi.",
+        "animation_no_picture_note": "🎞 {formats} taklif qilinmaydi: faylda faqat ovoz bor, tasvir yo'q.",
+        "animation_no_picture_alert": "Bu faylda faqat ovoz bor, tasvir yo'q — undan animatsiya chiqmaydi. Hech narsa yechilmadi.",
+        "animation_length_unknown_note": "🎞 Bu videoning uzunligini aniqlab bo'lmadi, shuning uchun {formats} uning ko'pi bilan birinchi {seconds} soniyasini oladi.",
         "animation_too_many_frames": "Bu animatsiyada {frames} ta kadr bor; ko'pi bilan {max} tasini o'girish mumkin. Hech narsa yechilmadi. Qisqarog'ini yuboring.",
         "transfer_waiting": "⏳ Boshqa katta fayl ko'chirilmoqda. Bunisi undan keyin boshlanadi.",
         "flood_wait": "Juda tez — taxminan {seconds} soniya kutib, davom eting.",
@@ -611,6 +617,9 @@ STRINGS = {
     "ru": {
         "animation_too_long_note": "🎞 {formats} не предлагаются: видео длиннее {seconds} секунд. Обрежьте его или выберите видеоформат.",
         "animation_too_long_alert": "Это видео длиннее {seconds} секунд — слишком длинное для анимации. Ничего не списано.",
+        "animation_no_picture_note": "🎞 {formats} не предлагаются: в файле только звук, изображения нет.",
+        "animation_no_picture_alert": "В этом файле только звук, изображения нет — анимация из него не получится. Ничего не списано.",
+        "animation_length_unknown_note": "🎞 Длину этого видео определить не удалось, поэтому {formats} охватят не больше первых {seconds} секунд.",
         "animation_too_many_frames": "В этой анимации {frames} кадров, а преобразовать можно не больше {max}. Ничего не списано. Попробуйте покороче.",
         "transfer_waiting": "⏳ Сейчас переносится другой большой файл. Этот начнётся сразу после.",
         "flood_wait": "Слишком быстро — подождите около {seconds} с и продолжайте.",

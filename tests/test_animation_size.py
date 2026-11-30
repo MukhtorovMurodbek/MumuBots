@@ -73,6 +73,16 @@ def test_the_quote_expects_a_smaller_gif():
     assert convert_utils.estimate_output_bytes("mp4", "gif", 2_000_000) == 6_000_000
 
 
+def _has_vp9():
+    if shutil.which("ffprobe") is None:
+        return False
+    listing = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+    return any(line.split()[1:2] == ["libvpx-vp9"] for line in listing.splitlines())
+
+
+needs_vp9 = pytest.mark.skipif(not _has_vp9(), reason="ffprobe or ffmpeg's libvpx-vp9 is not installed here")
+
+
 def _live_webm(path, seconds):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=360x640:rate=30",
                     "-t", str(seconds), "-c:v", "libvpx-vp9", "-b:v", "300k", "-deadline", "realtime",
@@ -80,7 +90,7 @@ def _live_webm(path, seconds):
     return path
 
 
-@pytest.mark.skipif(shutil.which("ffprobe") is None, reason="ffprobe is not installed here")
+@needs_vp9
 def test_a_webm_without_a_stated_length_is_measured(tmp_path):
     """A browser's recording (MediaRecorder) states no duration; 2.2.2 still made a GIF of it."""
     clip = _live_webm(tmp_path / "recorded.webm", 3)
@@ -94,7 +104,7 @@ def test_a_webm_without_a_stated_length_is_measured(tmp_path):
     assert _size(gif) == (270, 480)
 
 
-@pytest.mark.skipif(shutil.which("ffprobe") is None, reason="ffprobe is not installed here")
+@needs_vp9
 def test_a_long_webm_without_a_stated_length_is_still_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(convert_utils, "ANIMATION_MAX_SECONDS", 2.0)
     clip = _live_webm(tmp_path / "recorded.webm", 3)

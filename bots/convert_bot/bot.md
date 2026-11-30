@@ -651,6 +651,13 @@ the row is there exactly when a conversion that reads text is.
   "scanned" is None when the pages could not be looked at in the
   few seconds the menu may wait (or the host cannot read text): the
   PDF is priced by its page count and its TXT is today's.
+- At `measured = await asyncio.to_thread(convert_utils.animation_lengths, paths)`:
+  GIF, WebP and APNG for a video. A file with sound only is not offered them (no_picture,
+  animation_no_picture_note): ffmpeg would fail after the price was taken. A video known to be
+  longer than ANIMATION_MAX_SECONDS is not offered them either (too_long). A length that cannot
+  be read keeps them on offer, as in 2.2.2, and says that the animation stops at that many
+  seconds (animation_length_unknown_note, convert_utils.convert). The measurements travel with
+  the pending conversion ("lengths") into the job, so the worker does not read the files again.
 - At `if len(paths) == 1 and formats.category_of(src_ext, animated) == formats.VIDEO:`:
   A video too big for this server's memory to convert at its own size is
   said so here, where the choice of format is, rather than after the fact.

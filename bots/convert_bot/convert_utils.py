@@ -8,6 +8,8 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
+import time
 import zipfile
 from pathlib import Path
 from typing import NamedTuple
@@ -701,7 +703,7 @@ def video_fit_note(in_path) -> "tuple[str, int, int, int, int] | None":
     return (which, width, height, fw, fh)
 
 
-def convert_media_ffmpeg(in_path, target_ext: str, out_path) -> None:
+def convert_media_ffmpeg(in_path, target_ext: str, out_path, limit_seconds: "float | None" = None) -> None:
     target_ext = formats.normalise(target_ext)
     args = _FFMPEG_ARGS.get(target_ext)
     if args is None:
@@ -721,12 +723,15 @@ def convert_media_ffmpeg(in_path, target_ext: str, out_path) -> None:
         if geometry and video_needs_fit(geometry[0], geometry[1], hdr or geometry[2], target_ext):
             args = _fitted(args)
 
+    before_input = ["-t", f"{limit_seconds:g}"] if limit_seconds else []
     duration = _media_duration(in_path) if PROGRESS is not None else None
+    if duration and limit_seconds:
+        duration = min(duration, limit_seconds)
     if duration:
-        _ffmpeg_with_progress(in_path, args, out_path, duration)
+        _ffmpeg_with_progress(in_path, args, out_path, duration, before_input)
         return
 
-    cmd = ["ffmpeg", "-nostdin", "-y", *FFMPEG_CAP_IN, "-i", str(in_path)]
+    cmd = ["ffmpeg", "-nostdin", "-y", *FFMPEG_CAP_IN, *before_input, "-i", str(in_path)]
     cmd += args + FFMPEG_CAP_OUT
     cmd.append(str(out_path))
 
@@ -745,51 +750,139 @@ def convert_media_ffmpeg(in_path, target_ext: str, out_path) -> None:
         raise ConversionError(f"Conversion failed: {note}")
 
 
-def _media_duration(in_path) -> "float | None":
-    if shutil.which("ffprobe") is None:
+MEASURE_TIMEOUT_S = 20
+
+
+class Length(NamedTuple):
+    seconds: "float | None"
+    picture: "bool | None"
+
+
+UNMEASURED = Length(None, None)
+_LENGTHS_KEPT = 256
+_lengths: "dict[tuple, Length]" = {}
+_lengths_lock = threading.Lock()
+
+
+def _file_key(path) -> "tuple | None":
+    try:
+        found = os.stat(path)
+    except OSError:
         return None
+    return (found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns)
+
+
+def remember_length(path, length: Length) -> None:
+    key = _file_key(path)
+    if key is None:
+        return
+    with _lengths_lock:
+        _lengths.pop(key, None)
+        _lengths[key] = length
+        while len(_lengths) > _LENGTHS_KEPT:
+            _lengths.pop(next(iter(_lengths)))
+
+
+def media_length(path, deadline: "float | None" = None) -> Length:
+    key = _file_key(path)
+    with _lengths_lock:
+        known = _lengths.get(key) if key is not None else None
+    if known is not None:
+        return known
+    if deadline is None:
+        deadline = time.monotonic() + MEASURE_TIMEOUT_S
+    length = _measure(path, deadline)
+    remember_length(path, length)
+    return length
+
+
+def _measure(path, deadline: float) -> Length:
+    if shutil.which("ffprobe") is None:
+        return UNMEASURED
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return UNMEASURED
     try:
         probe = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-             "-of", "default=noprint_wrappers=1:nokey=1", str(in_path)],
-            capture_output=True, text=True, timeout=20)
-        seconds = float((probe.stdout or "").strip().splitlines()[0])
-    except Exception:
-        return _last_packet_end(in_path)
-    return seconds if seconds > 0 else _last_packet_end(in_path)
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type",
+             "-of", "json", str(path)],
+            capture_output=True, text=True, timeout=left)
+    except (subprocess.TimeoutExpired, OSError):
+        return UNMEASURED
+    try:
+        found = json.loads(probe.stdout or "{}")
+    except ValueError:
+        found = {}
+    streams = found.get("streams") if isinstance(found, dict) else None
+    if probe.returncode != 0 or not isinstance(streams, list):
+        return UNMEASURED
+    picture = any(isinstance(stream, dict) and stream.get("codec_type") == "video" for stream in streams)
+    try:
+        seconds = float((found.get("format") or {}).get("duration"))
+    except (TypeError, ValueError, AttributeError):
+        seconds = 0.0
+    if math.isfinite(seconds) and seconds > 0:
+        return Length(seconds, picture)
+    return Length(_packet_span(path, "v:0" if picture else "a:0", deadline), picture)
 
 
-def _last_packet_end(in_path) -> "float | None":
-    for stream in ("v:0", "a:0"):
-        try:
-            probe = subprocess.run(
-                ["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries",
-                 "packet=pts_time,duration_time", "-of", "csv=p=0", str(in_path)],
-                capture_output=True, text=True, timeout=20)
-        except Exception:
-            return None
-        end = 0.0
-        for line in (probe.stdout or "").splitlines():
-            parts = line.split(",")
+def _packet_span(path, stream: str, deadline: float) -> "float | None":
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return None
+    try:
+        proc = subprocess.Popen(
+            ["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries",
+             "packet=pts_time,duration_time", "-of", "csv=p=0", str(path)],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    except OSError:
+        return None
+    expired = threading.Event()
+
+    def stop():
+        expired.set()
+        proc.kill()
+
+    timer = threading.Timer(left, stop)
+    timer.daemon = True
+    timer.start()
+    first = end = None
+    try:
+        for line in proc.stdout:
+            start, _, rest = line.strip().partition(",")
             try:
-                start = float(parts[0])
-            except (ValueError, IndexError):
+                start = float(start)
+            except ValueError:
+                continue
+            if not math.isfinite(start):
                 continue
             try:
-                length = float(parts[1])
-            except (ValueError, IndexError):
+                length = float(rest.partition(",")[0])
+            except ValueError:
                 length = 0.0
-            end = max(end, start + length)
-        if end > 0:
-            return end
-    return None
+            if not math.isfinite(length) or length < 0:
+                length = 0.0
+            first = start if first is None else min(first, start)
+            end = start + length if end is None else max(end, start + length)
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        proc.stdout.close()
+    if expired.is_set() or first is None or end is None or end <= first:
+        return None
+    return end - first
 
 
-def _ffmpeg_with_progress(in_path, args, out_path, duration: float) -> None:
+def _media_duration(in_path) -> "float | None":
+    return media_length(in_path).seconds
+
+
+def _ffmpeg_with_progress(in_path, args, out_path, duration: float, before_input=()) -> None:
     import tempfile
-    import time
     cmd = ["ffmpeg", "-nostdin", "-y", *FFMPEG_CAP_IN, "-progress", "pipe:1", "-nostats",
-           "-i", str(in_path)]
+           *before_input, "-i", str(in_path)]
     cmd += args + FFMPEG_CAP_OUT
     cmd.append(str(out_path))
     deadline = time.monotonic() + FFMPEG_TIMEOUT_S
@@ -826,13 +919,17 @@ ANIMATION_FPS = 15
 ANIMATION_MAX_SECONDS = float(os.environ.get("CONVERT_ANIMATION_MAX_SECONDS") or MAX_FRAMES / ANIMATION_FPS)
 
 
+def animation_lengths(paths) -> "list[Length]":
+    deadline = time.monotonic() + MEASURE_TIMEOUT_S
+    return [media_length(path, deadline) for path in paths]
+
+
 def animation_seconds(paths) -> "float | None":
     total = 0.0
-    for path in paths:
-        seconds = _media_duration(path)
-        if seconds is None:
+    for length in animation_lengths(paths):
+        if length.seconds is None:
             return None
-        total += seconds
+        total += length.seconds
     return total
 
 
@@ -925,18 +1022,24 @@ def convert(in_paths, src_ext: str, target_ext: str, work_dir, stem: str = "conv
 
     if category in (formats.VIDEO, formats.AUDIO, formats.SUBTITLE):
         _reject_overlong_animation(in_path, src_ext)
+        limit_seconds = None
         if (category == formats.VIDEO and target_ext in ANIMATION_TARGETS
                 and src_ext not in formats.ANIMATED_CAPABLE):
-            seconds = animation_seconds([in_path])
-            if seconds is None or seconds > ANIMATION_MAX_SECONDS:
+            length = media_length(in_path)
+            if length.picture is False:
+                raise ConversionError(
+                    "That file has sound only, no picture, so it can't become an animation. "
+                    "Choose a sound format.")
+            if length.seconds is not None and length.seconds > ANIMATION_MAX_SECONDS:
                 raise ConversionError(
                     f"That video is too long to become an animation (over "
                     f"{ANIMATION_MAX_SECONDS:.0f} seconds). Trim it, or choose a video format.")
+            limit_seconds = ANIMATION_MAX_SECONDS
         if category == formats.SUBTITLE and target_ext == "txt":
             import data_convert
             data_convert.subtitle_to_text(in_path, src_ext, out_path)
             return Result(out_path)
-        convert_media_ffmpeg(in_path, target_ext, out_path)
+        convert_media_ffmpeg(in_path, target_ext, out_path, limit_seconds)
         return Result(out_path)
 
     if category == formats.DOCUMENT or src_ext == "svg":

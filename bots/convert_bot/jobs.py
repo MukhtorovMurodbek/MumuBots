@@ -192,6 +192,7 @@ class Job:
     time_limit: int = 0
     ocr_lang: str = ""
     ocr_pages: int = 0
+    lengths: list | None = None
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:10])
     state: str = "queued"
     charged: bool = False
@@ -423,6 +424,7 @@ async def run_worker(job: Job, work_dir, stem: str, time_limit: int) -> Outcome:
         "max_memory_mb": WORKER_MAX_MEMORY_MB,
         "ocr_lang": job.ocr_lang,
         "ocr_pages": job.ocr_pages,
+        "lengths": job.lengths,
     }
     proc = await _start_worker(payload)
     job.proc = proc
