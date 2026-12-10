@@ -230,6 +230,10 @@ STRINGS = {
             "{error}\n\nNeed it as a normal file? Send it to @ConvertBot 👇"
         ),
         "video_convert_generic_failed": "Couldn't convert that: {error}",
+        "file_too_big_fetch": (
+            "Not added: the file is over {max_mb} MB, and Telegram lets bots receive nothing bigger. "
+            "Send a shorter clip or a smaller file."
+        ),
         "animated_not_supported": (
             "Animated (.tgs) stickers aren't supported — send a picture, GIF, video or video sticker."
         ),
@@ -583,6 +587,10 @@ STRINGS = {
         "converting_video": "Video stikerga aylantirilmoqda...",
         "video_convert_failed_redirect": "{error}\n\nOddiy fayl sifatida kerakmi? Uni @ConvertBot ga yuboring 👇",
         "video_convert_generic_failed": "Buni aylantirib bo'lmadi: {error}",
+        "file_too_big_fetch": (
+            "Qo'shilmadi: fayl {max_mb} MB dan katta, Telegram esa botlarga bundan kattasini qabul qilishga "
+            "ruxsat bermaydi. Qisqaroq klip yoki kichikroq fayl yuboring."
+        ),
         "animated_not_supported": (
             "Animatsiyali (.tgs) stikerlar qo'llab-quvvatlanmaydi — rasm, GIF, video yoki video stiker yuboring."
         ),
@@ -961,6 +969,10 @@ STRINGS = {
             "{error}\n\nНужен обычный файл? Отправьте его в @ConvertBot 👇"
         ),
         "video_convert_generic_failed": "Не удалось это преобразовать: {error}",
+        "file_too_big_fetch": (
+            "Не добавлено: файл больше {max_mb} МБ, а Telegram не даёт ботам получать файлы крупнее. "
+            "Пришлите клип покороче или файл поменьше."
+        ),
         "animated_not_supported": (
             "Анимированные (.tgs) стикеры не поддерживаются — отправьте картинку, GIF, видео или видеостикер."
         ),

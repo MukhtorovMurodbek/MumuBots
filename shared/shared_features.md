@@ -1865,6 +1865,9 @@ caches of people who have not been seen in a long while.
   serve), and they do not bury its live messages: a progress message
   in a group is edited where it is, as a group bot's are, instead of
   being sent again under every reply and left behind half done.
+  They are counted apart as group messages (note_usage_update's `group`), so a busy group
+  cannot raise the spike alarm: on 2026-12-01 and 12-08 DownloaderBot reported "62 updates
+  from 0 person(s) in 15 min" for a group's chatter, with nobody using the bot.
 - At `live_message.note_update(update)`:
   Which message is newest in this chat, so a live message knows whether
   it is still the last thing on screen. Before the user check on purpose:
@@ -2029,7 +2032,9 @@ _At `USAGE_SPIKE_FACTOR = float(os.environ.get("USAGE_SPIKE_FACTOR") or 6.0)`:_
 A window counts as a spike when it is this many times the median of the
 recent ones AND clears the floor. The floor is what stops "2 updates, then
 12" from being an incident on a quiet bot -- which, on a bot this quiet, is
-most of the time.
+most of the time. Both sides leave out messages read in groups (3.0.0): a
+bot in a group sees all of its chatter, which is no sign of a launch or a
+script, and a chatty group in the median would hide a real spike.
 
 _At `USAGE_MONTHLY_USERS_WARN = int(os.environ.get("USAGE_MONTHLY_USERS_WARN") or 400)`:_
 
@@ -2077,6 +2082,8 @@ and only the part of that inside this window.
 One update happened. Called from track_activity, so it is on the path
 of every update there is -- it adds an int to a set and increments a
 couple of counters, and must never do anything more expensive than that.
+`group` marks a message read in a group: still an update in the stored
+window (and a sign the host is awake), but kept out of the spike test.
 
 ### `note_job()`
 
@@ -2176,6 +2183,11 @@ Distinct people in the last thirty days, if this bot's db can say.
 ### `_check_usage_alarms()`
 
 Blocking; runs in the same thread as the sample write.
+
+- At `served = updates - group`:
+  The spike test compares what people sent the bot, not what it read in groups, against
+  the same measure of the recent windows (\_usage_recent_served). The stored window still
+  counts every update, as before, since the quiet check before a deploy reads it.
 
 - At `window = numbers.get("cpu_window")`:
   CPU, only where the reading is the service's own: the cgroup's counters, or this process

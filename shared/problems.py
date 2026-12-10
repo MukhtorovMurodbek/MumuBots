@@ -450,6 +450,12 @@ PROBLEMS = {
         "An unexpected error while converting a video.",
         "A bug, or an unusual file.",
         "The traceback in the log ('Video conversion failed')."),
+    "ST-TOO-BIG": Problem(
+        "StickerBot", "File larger than a bot may download",
+        "Telegram refused to hand the file over: it is past the cloud Bot API's 20 MB download limit. "
+        "Nothing was added, and the person was asked for a shorter clip or a smaller file.",
+        "A long or high-quality video, or a big picture or WhatsApp pack sent as a file.",
+        "Nothing; it is Telegram's limit. Until 3.0.0 it showed as a crash (production, 2026-12-06)."),
     "ST-ANIMATED": Problem(
         "StickerBot", "Animated (Lottie) sticker not supported",
         "A .tgs animated sticker was sent, which the bot cannot copy.",
@@ -715,6 +721,7 @@ KEYS = {
         "image_process_failed": "ST-IMAGE",
         "video_convert_failed_redirect": "ST-VIDEO-CONVERT",
         "video_convert_generic_failed": "ST-VIDEO-FAILED",
+        "file_too_big_fetch": "ST-TOO-BIG",
         "animated_not_supported": "ST-ANIMATED",
         "import_invalid_source": "ST-IMPORT-SOURCE",
         "unrecognized": "ST-UNRECOGNIZED",
@@ -848,6 +855,7 @@ BRIEF = {
     "ST-IMAGE": "a picture couldn't be made into a sticker",
     "ST-VIDEO-CONVERT": "a video couldn't be encoded into a sticker Telegram accepts",
     "ST-VIDEO-FAILED": "an unexpected error while converting a video",
+    "ST-TOO-BIG": "a file over Telegram's 20 MB bot download limit; nothing added",
     "ST-ANIMATED": "an animated (.tgs) sticker sent, which the bot can't copy",
     "ST-IMPORT-SOURCE": "/import given something that isn't a pack name or link",
     "ST-IMPORT": "an import found no pack, or a WhatsApp archive with no usable images",
@@ -915,7 +923,7 @@ SIMPLE = frozenset({
     "DL-BUTTON-EXPIRED", "DL-MERGE-TOO-BIG", "DL-MERGE-NO-PHOTOS",
     "ST-WHOMADE-UNKNOWN", "ST-COEDIT-LINK", "ST-COEDIT-GONE", "ST-OTHERS-PACK", "ST-CREATOR-ONLY",
     "ST-TITLE-EMPTY", "ST-ANIMATED", "ST-IMPORT-SOURCE", "ST-TG-PACK-FULL", "ST-UNRECOGNIZED",
-    "ST-NOTHING-ADDED", "ST-NO-STICKER",
+    "ST-NOTHING-ADDED", "ST-NO-STICKER", "ST-TOO-BIG",
     "AN-LINK-INVALID", "AN-LINK-BLOCKED", "AN-LINK-PAUSED", "AN-INBOX-GONE", "AN-SENDER-BLOCKED",
     "AN-NOT-STARTED", "AN-NEEDS-REPLY", "AN-OPENING-NEEDS-REPLY", "AN-AMBIGUOUS", "AN-REPLY-BLOCKED",
     "AN-REPLY-STALE", "AN-TOO-FAST", "AN-EDIT-NOT-RELAYED", "AN-CONV-GONE", "AN-OTHERS-CONV",
@@ -970,7 +978,7 @@ KINDS = {
         "DL-QUOTA-HOUR", "DL-QUOTA-DAY", "DL-QUEUE-FULL", "DL-TOO-BIG", "DL-LARGE-OFF",
         "DL-LARGE-PRIVATE", "DL-LARGE-NO-CREDIT", "DL-LARGE-TOO-BIG", "DL-LARGE-SHORT",
         "DL-MERGE-TOO-BIG",
-        "ST-ANIMATED", "ST-TG-PACK-FULL",
+        "ST-ANIMATED", "ST-TG-PACK-FULL", "ST-TOO-BIG",
         "AN-TOO-FAST", "AN-REACTION-NOT-PASSED",
     }),
     GONE: frozenset({

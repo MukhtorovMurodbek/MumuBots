@@ -1727,6 +1727,11 @@ async def _add_item(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: st
 async def _add_static_item(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str, item: dict) -> None:
     try:
         input_sticker = await sticker_ops.static_sticker(await sticker_ops.download(context.bot, item["file_id"]))
+    except sticker_ops.TooBigToFetch:
+        await _reply_to_item(context, item, _with_run(sticker_ops.too_big_note(lang),
+                                                      _run_line(context, update, lang, failed_now=True),
+                                                      failed=True))
+        return
     except Exception as exc:
         record_error(exc)
         await _reply_to_item(context, item, _with_run(i18n.t(lang, "image_process_failed", error=exc),
@@ -1744,6 +1749,11 @@ async def _add_video_item(update: Update, context: ContextTypes.DEFAULT_TYPE, la
         return
     try:
         raw = await sticker_ops.download(context.bot, item["file_id"])
+    except sticker_ops.TooBigToFetch:
+        await _reply_to_item(context, item, _with_run(sticker_ops.too_big_note(lang),
+                                                      _run_line(context, update, lang, failed_now=True),
+                                                      failed=True))
+        return
     except Exception as exc:
         logger.warning("Couldn't fetch a clip to make a sticker of", exc_info=True)
         record_error(exc)
@@ -1983,6 +1993,9 @@ async def video_fit_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE):
     answer = await _say(context, item, query.message, i18n.t(lang, "converting_video"))
     try:
         raw = await sticker_ops.download(context.bot, item["file_id"])
+    except sticker_ops.TooBigToFetch:
+        await _say(context, item, answer, sticker_ops.too_big_note(lang))
+        return EDITING
     except Exception as exc:
         logger.warning("Couldn't fetch a clip again to make a sticker of", exc_info=True)
         record_error(exc)
@@ -2085,6 +2098,9 @@ async def receive_whatsapp_import(update: Update, context: ContextTypes.DEFAULT_
 
     try:
         raw = await sticker_ops.download(context.bot, msg.document.file_id)
+    except sticker_ops.TooBigToFetch:
+        await _refresh_status(context, lang, sticker_ops.too_big_note(lang))
+        return EDITING
     except Exception as exc:
         logger.warning("Couldn't fetch a WhatsApp sticker pack", exc_info=True)
         record_error(exc)

@@ -92,6 +92,33 @@ after a timeout or a dropped connection.
 
 Telegram would not take a new pack's name: another one usually works.
 
+### `TooBigToFetch`
+
+The file is past the cloud Bot API's 20 MB download limit (big_files.BOT_API_DOWNLOAD_BYTES), so
+Telegram does not hand it to the bot at all. download() raises it in place of Telegram's "File is
+too big", so every caller answers with too_big_note() rather than the crash reply. It is still a
+BadRequest, for anything that catches those.
+
+Production, 2026-12-06: a video over 20 MB sent to StickerBot was answered "Couldn't convert that:
+File is too big" with a Report button (ST-VIDEO-FAILED), and ManagerBot raised a crash alert.
+Nothing had crashed; the person had met Telegram's limit. StickerBot has no MTProto route for big
+files (ConvertBot's, big_files.py), and a sticker never needs one: a video sticker is 3 seconds and
+256 KB at most.
+
+### `too_big_to_fetch()`
+
+Telegram's refusal of getFile for a file past the limit, told apart from other refusals by its text.
+
+### `download()`
+
+Only getFile meets the size limit. Timeouts and dropped connections are tried again as for any
+read (telegram_call).
+
+### `too_big_note()`
+
+The answer to a file past the limit: ST-TOO-BIG, a limit rather than a fault, so no Report button
+and no crash alert.
+
 ### `static_sticker()`
 
 - At `png = (await asyncio.to_thread(to_sticker_png, raw)).getvalue()`:

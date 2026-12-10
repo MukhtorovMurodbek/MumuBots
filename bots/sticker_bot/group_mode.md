@@ -107,6 +107,10 @@ Download, convert and add one picture, clip or sticker to `pack_name`, on its cr
 why not. It and the message the media came in (`source_id`) are remembered as standing
 for the new sticker. Returns the new sticker's file id, or None when it failed.
 
+- At `except sticker_ops.TooBigToFetch:`:
+  A file past Telegram's 20 MB limit for bots is a limit, not a failure of the add: it is said
+  plainly, with no crash report and no Telegram error (sticker_ops.TooBigToFetch).
+
 _At `DUP_PREFIX = "dup:"`:_
 
 ---------- a sticker that is already in the pack ----------

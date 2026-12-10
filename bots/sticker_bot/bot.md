@@ -896,6 +896,11 @@ One item into the pack being filled, answered as a reply to it.
 
 Static images / static stickers -> PNG sticker.
 
+- At `except sticker_ops.TooBigToFetch:`:
+  A file past Telegram's 20 MB limit for bots is told so plainly, with no crash report
+  (sticker_ops.TooBigToFetch). The same holds in \_add_video_item, video_fit_chosen and
+  receive_whatsapp_import.
+
 ### `_add_video_item()`
 
 GIFs / videos / video stickers -> WEBM video sticker (via ffmpeg).

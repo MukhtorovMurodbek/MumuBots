@@ -8,6 +8,7 @@ from datetime import timedelta
 from telegram import InputSticker
 from telegram.error import BadRequest, NetworkError, RetryAfter, TimedOut
 
+import big_files
 import i18n
 import problems
 from emoji_utils import DEFAULT_EMOJI
@@ -156,9 +157,26 @@ def name_refused(exc: Exception) -> bool:
         or "sticker_set_name_occupied" in lower)
 
 
+class TooBigToFetch(BadRequest):
+    pass
+
+
+def too_big_to_fetch(exc: Exception) -> bool:
+    return isinstance(exc, BadRequest) and "file is too big" in str(exc).lower()
+
+
 async def download(bot, file_id: str) -> bytes:
-    tg_file = await telegram_call(bot.get_file, file_id, read=True)
+    try:
+        tg_file = await telegram_call(bot.get_file, file_id, read=True)
+    except BadRequest as exc:
+        if too_big_to_fetch(exc):
+            raise TooBigToFetch(str(exc)) from exc
+        raise
     return bytes(await telegram_call(tg_file.download_as_bytearray, read=True))
+
+
+def too_big_note(lang: str) -> str:
+    return i18n.t(lang, "file_too_big_fetch", max_mb=big_files.BOT_API_DOWNLOAD_BYTES // (1024 * 1024))
 
 
 async def static_sticker(raw: bytes) -> InputSticker:

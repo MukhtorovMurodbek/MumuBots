@@ -12,6 +12,13 @@ STARTED = datetime(2026, 11, 17, tzinfo=timezone.utc)
 CLOSES = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
 
+class _DuringTheGift(datetime):
+    # The offer compares the window with the clock; without this the test failed from 1 Dec 2026 on.
+    @classmethod
+    def now(cls, tz=None):
+        return datetime(2026, 11, 25, 9, tzinfo=timezone.utc)
+
+
 class _Bot:
     def __init__(self):
         self.sent = []
@@ -29,6 +36,7 @@ def gift(monkeypatch):
     sf = load("convert_bot", "shared_features")
     link = load("convert_bot", "family_link")
     given = set()
+    monkeypatch.setattr(sf, "datetime", _DuringTheGift)
     monkeypatch.setattr(link, "promo_window", lambda fresh=False: (STARTED, CLOSES))
     monkeypatch.setattr(link, "promo_given_to", lambda uid: uid in given)
     monkeypatch.setattr(link, "_language_of", lambda uid: "en")

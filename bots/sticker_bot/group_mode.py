@@ -206,6 +206,9 @@ async def add_media(context, lang: str, chat_id: int, working, kind: str, file_i
         await working.edit_text(i18n.t(lang, "video_convert_failed_redirect", error=exc),
                                 reply_markup=_convert_keyboard())
         return None
+    except sticker_ops.TooBigToFetch:
+        await working.edit_text(sticker_ops.too_big_note(lang))
+        return None
     except Exception as exc:
         logger.exception("Adding a sticker failed")
         record_error(exc)

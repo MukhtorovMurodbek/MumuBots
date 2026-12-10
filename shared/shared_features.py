@@ -2073,7 +2073,7 @@ async def track_activity(update, context) -> None:
     user = update.effective_user
     if in_group_chat(update):
         if user:
-            note_usage_update(None)
+            note_usage_update(None, group=True)
         return
     live_message.note_update(update)
     if not user:
@@ -2273,8 +2273,10 @@ _ALARM_QUIET_SECONDS = {"memory": 3600, "spike": 3600, "monthly_users": 86400,
                         "failures": 1800, "cpu": 3600}
 
 _usage_updates = 0
+_usage_group_messages = 0
 _usage_users: set[int] = set()
 _usage_recent: "deque[int]" = deque(maxlen=_USAGE_WINDOW_MEMORY)
+_usage_recent_served: "deque[int]" = deque(maxlen=_USAGE_WINDOW_MEMORY)
 _usage_alarmed: dict[str, float] = {}
 _usage_last_update = time.monotonic()
 _usage_window_start = _usage_last_update
@@ -2288,11 +2290,13 @@ def _asleep_in_window(now: float) -> float:
     return max(0.0, now - max(_usage_last_update + SLEEP_AFTER_SECONDS, _usage_window_start))
 
 
-def note_usage_update(user_id: int | None) -> None:
-    global _usage_updates, _usage_last_update, _usage_sleepable, _usage_max_gap
+def note_usage_update(user_id: int | None, group: bool = False) -> None:
+    global _usage_updates, _usage_group_messages, _usage_last_update, _usage_sleepable, _usage_max_gap
     counted = not is_not_counted(user_id)
     if counted:
         _usage_updates += 1
+        if group:
+            _usage_group_messages += 1
     now = time.monotonic()
     gap = now - _usage_last_update
     _usage_sleepable += _asleep_in_window(now)
@@ -2489,7 +2493,7 @@ def _monthly_users() -> int | None:
 
 
 def _check_usage_alarms(numbers: dict, updates: int, users: int,
-                        jobs_ok: int = 0, jobs_failed: int = 0) -> None:
+                        jobs_ok: int = 0, jobs_failed: int = 0, group: int = 0) -> None:
     jobs = jobs_ok + jobs_failed
     if (jobs >= USAGE_FAILURE_FLOOR
             and jobs_failed / jobs >= USAGE_FAILURE_WARN_RATIO
@@ -2529,15 +2533,18 @@ def _check_usage_alarms(numbers: dict, updates: int, users: int,
                 "spinning, or this service has outgrown its plan.",
             )
 
-    baseline = _median(_usage_recent)
-    if (updates >= USAGE_SPIKE_FLOOR and baseline > 0
-            and updates >= baseline * USAGE_SPIKE_FACTOR and _alarm_due("spike")):
+    served = updates - group
+    baseline = _median(_usage_recent_served)
+    if (served >= USAGE_SPIKE_FLOOR and baseline > 0
+            and served >= baseline * USAGE_SPIKE_FACTOR and _alarm_due("spike")):
         family_link.report_event(
             "warning", "activity_spike",
-            f"{updates} updates from {users} person(s) in {USAGE_SAMPLE_MINUTES} min, "
-            f"against a recent median of {baseline:.0f}.",
+            f"{served} updates from {users} person(s) in {USAGE_SAMPLE_MINUTES} min, "
+            f"against a recent median of {baseline:.0f}."
+            + (f" Group messages read besides: {group}." if group else ""),
             "Could be a launch and could be one script. /status and the usage table "
-            "have the shape of it.",
+            "have the shape of it. Messages in groups are not counted here: the bot "
+            "reads every one of them, and they say nothing about how many people use it.",
         )
 
     monthly = _monthly_users()
@@ -2552,9 +2559,9 @@ def _check_usage_alarms(numbers: dict, updates: int, users: int,
 
 
 def _sample_usage_now(taps: "dict[str, int] | None" = None) -> None:
-    global _usage_updates, _usage_users
-    updates, users = _usage_updates, len(_usage_users)
-    _usage_updates, _usage_users = 0, set()
+    global _usage_updates, _usage_users, _usage_group_messages
+    updates, users, group = _usage_updates, len(_usage_users), _usage_group_messages
+    _usage_updates, _usage_users, _usage_group_messages = 0, set(), 0
     numbers = footprint_numbers()
     global _usage_sleepable, _usage_max_gap, _usage_jobs_ok, _usage_jobs_failed
     global _usage_window_start
@@ -2583,10 +2590,11 @@ def _sample_usage_now(taps: "dict[str, int] | None" = None) -> None:
         logging.getLogger(__name__).debug("Button taps not written (%s)", type(exc).__name__)
     _flush_stats_now()
     try:
-        _check_usage_alarms(numbers, updates, users, jobs_ok, jobs_failed)
+        _check_usage_alarms(numbers, updates, users, jobs_ok, jobs_failed, group)
     except Exception:
         logging.getLogger(__name__).debug("Usage alarm check failed", exc_info=True)
     _usage_recent.append(updates)
+    _usage_recent_served.append(updates - group)
     resources.reset_memory_peak()
 
 

@@ -1,7 +1,8 @@
 """StickerBot and Telegram's limits and hiccups (2.1.4, ported the same day). What production
 showed between 2026-10-29 and 11-04: an album met the flood limit ("Retry in 10 seconds") and the
 picture was lost; a new pack's first sticker failed with "Shortname_occupy_failed"; a picture's
-download timed out and the person got the crash reply."""
+download timed out and the person got the crash reply. And on 2026-12-06 a video over 20 MB, past
+what Telegram lets a bot download, was answered and reported as a crash (3.0.0 says it plainly)."""
 import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -114,6 +115,17 @@ def test_a_refused_download_is_not_tried_again(ops):
     with pytest.raises(BadRequest):
         asyncio.run(ops.download(fake, "f"))
     assert fake.count("get_file") == 1
+
+
+def test_a_file_past_the_bot_limit_is_its_own_refusal(ops):
+    fake = FakeBot(get_file=[BadRequest("File is too big")])
+    with pytest.raises(ops.TooBigToFetch):
+        asyncio.run(ops.download(fake, "f"))
+    assert fake.count("get_file") == 1
+    fake = FakeBot(get_file=[BadRequest("Wrong file_id specified")])
+    with pytest.raises(BadRequest) as raised:
+        asyncio.run(ops.download(fake, "f"))
+    assert not isinstance(raised.value, ops.TooBigToFetch)
 
 
 def test_a_pack_that_cannot_be_read_back_leaves_no_number(ops):
@@ -229,3 +241,66 @@ def test_a_whatsapp_pack_that_cannot_be_fetched_is_a_note_not_a_crash(bot, monke
     assert asyncio.run(bot.receive_whatsapp_import(update, context)) == bot.EDITING
     assert fake.count("get_file") == 3
     assert notes and notes[-1].startswith("Couldn't convert that: Timed out")
+
+
+def test_a_file_past_the_bot_limit_is_told_plainly_and_is_no_crash(bot, monkeypatch):
+    async def go_ahead(*_a, **_k):
+        return None
+
+    async def send_message(chat_id, text, **kwargs):
+        bot.replies.append(text)
+        return SimpleNamespace(chat_id=chat_id, message_id=99)
+
+    crashes = []
+    monkeypatch.setattr(bot, "refuse_new_work", go_ahead)
+    monkeypatch.setattr(bot, "record_error", crashes.append)
+    sent = ((bot._receive_video_media, Document(file_id="v", file_unique_id="w", mime_type="video/mp4",
+                                                file_name="a.mp4")),
+            (bot._receive_media, Document(file_id="p", file_unique_id="q", mime_type="image/png",
+                                          file_name="a.png")))
+    for number, (handler, document) in enumerate(sent, start=5):
+        fake = FakeBot(get_file=[BadRequest("File is too big")])
+        fake.send_message = send_message
+        context = SimpleNamespace(bot=fake, user_data={"status": None}, application=None)
+        assert asyncio.run(handler(_media_update(number, document=document), context)) == bot.EDITING
+        assert fake.count("get_file") == 1
+    assert len(bot.replies) == 2 and not crashes
+    for text in bot.replies:
+        assert text.startswith("Not added: the file is over 20 MB") and text.endswith("🆔 ST-TOO-BIG")
+
+
+def test_a_whatsapp_pack_past_the_bot_limit_is_told_plainly(bot, monkeypatch):
+    async def go_ahead(*_a, **_k):
+        return None
+
+    notes, crashes = [], []
+
+    async def refresh(context, lang, note="", **_):
+        notes.append(note)
+
+    monkeypatch.setattr(bot, "refuse_new_work", go_ahead)
+    monkeypatch.setattr(bot, "_refresh_status", refresh)
+    monkeypatch.setattr(bot, "record_error", crashes.append)
+    fake = FakeBot(get_file=[BadRequest("File is too big")])
+    context = SimpleNamespace(bot=fake, user_data={}, application=None)
+    update = _media_update(7, document=Document(file_id="z", file_unique_id="zz", mime_type="application/zip",
+                                                file_name="pack.wastickers"))
+    assert asyncio.run(bot.receive_whatsapp_import(update, context)) == bot.EDITING
+    assert notes[-1].startswith("Not added: the file is over 20 MB") and not crashes
+
+
+def test_a_group_add_past_the_bot_limit_is_told_plainly(monkeypatch):
+    group_mode = load(STICKER, "group_mode")
+    crashes, said = [], []
+
+    async def edit_text(text, **_):
+        said.append(text)
+
+    monkeypatch.setattr(group_mode, "record_error", crashes.append)
+    fake = FakeBot(get_file=[BadRequest("File is too big")])
+    working = SimpleNamespace(edit_text=edit_text, message_id=5)
+    result = asyncio.run(group_mode.add_media(SimpleNamespace(bot=fake), "uz", -100, working, "video", "f",
+                                              "p_by_b", 7, "Memes"))
+    assert result is None and not crashes and fake.count("add_sticker_to_set") == 0
+    assert said == [load(STICKER, "sticker_ops").too_big_note("uz")] and "20 MB" in said[0]
+    assert said[0].endswith("🆔 ST-TOO-BIG")
