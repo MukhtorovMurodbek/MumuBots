@@ -1,6 +1,7 @@
 """3.0.0, from production on 2026-12-01 and 12-08: DownloaderBot raised "62 updates from 0 person(s)
 in 15 min" for a group's chatter, with nobody using the bot. Messages read in groups are counted apart
-and kept out of the spike alarm, on both sides of its comparison; the stored window still counts them."""
+and kept out of the spike alarm, on both sides of its comparison; the stored window still counts them.
+On a quiet bot, whose usual window is empty, the floor alone decides."""
 from collections import deque
 
 import pytest
@@ -41,6 +42,17 @@ def test_a_chatty_group_in_the_recent_windows_does_not_hide_a_real_spike(events,
     monkeypatch.setattr(sf, "_usage_recent", deque([300] * 8, maxlen=24))
     sf._check_usage_alarms({}, updates=60, users=12)
     assert spikes(events)
+
+
+def test_on_a_quiet_bot_the_floor_alone_decides(events, monkeypatch):
+    # On a quiet bot most 15-minute windows are empty, so the median is 0; until 3.0.0 that meant
+    # no alarm at all.
+    monkeypatch.setattr(sf, "_usage_recent_served", deque([0] * 8, maxlen=24))
+    sf._check_usage_alarms({}, updates=59, users=9)
+    assert not spikes(events)
+    sf._check_usage_alarms({}, updates=68, users=9, group=3)
+    (spike,) = spikes(events)
+    assert spike[2].startswith("65 updates from 9 person(s) in 15 min, where most recent windows had none.")
 
 
 def test_group_messages_are_counted_apart_and_still_stored(monkeypatch):

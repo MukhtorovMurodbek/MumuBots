@@ -272,6 +272,10 @@ conversation it points at rather than back at the greeting.
   eventually points back at -- and a brand-new user who arrives on a deep
   link reaches here from a button tap, where \_reply would have rewritten
   the language picker into it instead of leaving something of its own.
+- At `except Forbidden:`:
+  The person blocked the bot between opening the link and this message (production, 2026-12-06).
+  Nothing can reach them, so the empty conversation is removed, as the Cancel button would, rather
+  than left open and reported as a crash.
 
   It used to carry a ForceReply, so that the guest's first message was a
   real reply to it without their having to know that. That made the

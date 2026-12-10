@@ -851,3 +851,29 @@ def test_mypacks_picks_up_titles_renamed_on_telegram(packs):
     assert packs.get_pack_title("renamed_by_bot") == "Custom"
     assert packs.get_pack_title("gone_by_bot") == "Gone"
     assert packs.get_pack_title("open_by_bot") == "Open"
+
+
+def test_a_link_opened_by_someone_who_blocked_the_bot_at_once_leaves_no_conversation(monkeypatch):
+    # Production, 2026-12-06: the opening line met "bot was blocked by the user", which was
+    # reported as a crash and left an empty conversation behind.
+    import asyncio
+    from telegram.error import Forbidden
+    bot = load(ANON, "bot")
+    db = load(ANON, "db")
+    db.init_db()
+    assert load(ANON, "family_link").check_data_key(fresh=True)["usable"]
+    guest = 4444
+
+    async def nothing_to_refuse(*_args, **_kwargs):
+        return None
+
+    async def blocked(*_args, **_kwargs):
+        raise Forbidden("Forbidden: bot was blocked by the user")
+
+    monkeypatch.setattr(bot, "get_link_view", lambda token, follower: (INBOX_OWNER, False, False))
+    monkeypatch.setattr(bot, "new_conversation_allowed", lambda user_id: 0)
+    monkeypatch.setattr(bot, "refuse_new_work", nothing_to_refuse)
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=guest), effective_chat=SimpleNamespace(id=guest))
+    context = SimpleNamespace(bot=SimpleNamespace(send_message=blocked), user_data={})
+    asyncio.run(bot.start_follow_link(update, context, "token", "en"))
+    assert db.get_routing_context(guest, guest)["active"] is None

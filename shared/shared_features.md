@@ -2034,7 +2034,10 @@ recent ones AND clears the floor. The floor is what stops "2 updates, then
 12" from being an incident on a quiet bot -- which, on a bot this quiet, is
 most of the time. Both sides leave out messages read in groups (3.0.0): a
 bot in a group sees all of its chatter, which is no sign of a launch or a
-script, and a chatty group in the median would hide a real spike.
+script, and a chatty group in the median would hide a real spike. A median
+of 0 is the usual case on a quiet bot, whose windows are mostly empty, so
+then the floor alone decides; until 3.0.0 a median of 0 meant no alarm at
+all, and only group chatter ever lifted DownloaderBot's above it.
 
 _At `USAGE_MONTHLY_USERS_WARN = int(os.environ.get("USAGE_MONTHLY_USERS_WARN") or 400)`:_
 

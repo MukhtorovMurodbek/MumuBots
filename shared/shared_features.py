@@ -2535,12 +2535,13 @@ def _check_usage_alarms(numbers: dict, updates: int, users: int,
 
     served = updates - group
     baseline = _median(_usage_recent_served)
-    if (served >= USAGE_SPIKE_FLOOR and baseline > 0
+    if (served >= USAGE_SPIKE_FLOOR
             and served >= baseline * USAGE_SPIKE_FACTOR and _alarm_due("spike")):
+        usual = (f"against a recent median of {baseline:.0f}" if baseline
+                 else "where most recent windows had none")
         family_link.report_event(
             "warning", "activity_spike",
-            f"{served} updates from {users} person(s) in {USAGE_SAMPLE_MINUTES} min, "
-            f"against a recent median of {baseline:.0f}."
+            f"{served} updates from {users} person(s) in {USAGE_SAMPLE_MINUTES} min, {usual}."
             + (f" Group messages read besides: {group}." if group else ""),
             "Could be a launch and could be one script. /status and the usage table "
             "have the shape of it. Messages in groups are not counted here: the bot "

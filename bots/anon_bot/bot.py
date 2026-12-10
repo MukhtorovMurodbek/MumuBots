@@ -381,11 +381,16 @@ async def start_follow_link(update: Update, context: ContextTypes.DEFAULT_TYPE, 
         return
 
     conv = await asyncio.to_thread(start_new_anon_conversation, owner_id, follower.id)
-    opening = await context.bot.send_message(
-        chat_id=update.effective_chat.id,
-        text=i18n.t(lang, "follow_link_started"),
-        reply_markup=_follow_cancel_keyboard(conv["id"], lang),
-    )
+    try:
+        opening = await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text=i18n.t(lang, "follow_link_started"),
+            reply_markup=_follow_cancel_keyboard(conv["id"], lang),
+        )
+    except Forbidden:
+        logger.info("A link was opened by someone who blocked the bot at once; its empty conversation was removed")
+        await asyncio.to_thread(cancel_unopened_conversation, conv["id"], follower.id)
+        return
     live_message.bump(opening.chat_id, opening.message_id)
     await asyncio.to_thread(
         record_anon_relays, follower.id, [opening.message_id], conv["id"]
