@@ -95,8 +95,9 @@ python main.py                     # runs every bot that has a token
 Run a single replica: two copies polling the same token split its updates between them.
 To split the bots across services, give each service the same image and its own `BOTS=` list.
 
-> Railway stops reading `railway.json` on 2026-12-01. `.railway/railway.ts` is the draft
-> replacement; read its header before applying it.
+> Railway reads `railway.json` only for services that already used it, and only until 2027-01-01
+> (its docs, read 2026-12-10). A new service may not read it at all, so set the same values in its
+> settings. `.railway/railway.ts` is the draft replacement; read its header before applying it.
 
 ## Working on the code
 

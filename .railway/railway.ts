@@ -1,5 +1,5 @@
-// Railway Infrastructure as Code: the replacement for railway.json, which Railway stops
-// reading on 2026-12-01.
+// Railway Infrastructure as Code: the replacement for railway.json, which Railway reads only
+// for services that already used it, and only until 2027-01-01 (its docs, read 2026-12-10).
 //
 // THIS FILE IS A DRAFT TO MERGE, NOT TO APPLY AS IT IS. It describes the whole project:
 // on `railway config apply`, any service, volume or variable that is not in it is deleted --
