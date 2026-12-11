@@ -40,10 +40,15 @@ SEALED_IDS = (
     ("anon_links", "owner_user_id", [("owner_user_id", "owner_sealed", "anon.link.owner")]),
     ("anon_conversations", "id", [("owner_user_id", "owner_sealed", "anon.conversation.owner"),
                                   ("follower_user_id", "follower_sealed", "anon.conversation.follower")]),
+    ("anon_reports", "id", [("reporter_user_id", "reporter_sealed", "anon.report.reporter"),
+                            ("reported_user_id", "reported_sealed", "anon.report.reported")]),
+    ("anon_report_counts", "user_id", [("user_id", "user_sealed", "anon.report.count")]),
+    ("anon_bans", "user_id", [("user_id", "user_sealed", "anon.ban.user")]),
 )
 SEALED_VALUES = (
     ("star_transactions", "username_sealed", "stars.username"),
     ("packs", "owner_sealed", "sticker.pack.owner"),
+    ("anon_reports", "content_sealed", "anon.report.content"),
 )
 
 
@@ -110,6 +115,8 @@ class Rotation:
         conn = self.conn
         for schema in anon_schemas:
             for table, _, columns in SEALED_IDS:
+                if schema not in _schemas_with(conn, table):
+                    continue
                 for pseudo_col, sealed_col, purpose in columns:
                     rows = conn.execute(sql.SQL("SELECT {}, {} FROM {} WHERE {} IS NOT NULL").format(
                         sql.Identifier(pseudo_col), sql.Identifier(sealed_col), _q(schema, table),

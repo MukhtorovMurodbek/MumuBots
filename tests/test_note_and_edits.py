@@ -312,7 +312,8 @@ def test_the_owner_s_edit_reaches_the_guest_with_the_guest_s_buttons(anon_env):
     bot = _AnonBot()
     run(anon._relay_edit(SimpleNamespace(bot=bot), _message(text="new", chat_id=OWNER), OWNER))
     args = bot.calls[0][1]
-    assert args["chat_id"] == GUEST and len(args["reply_markup"].inline_keyboard[0]) == 1
+    buttons = [b.callback_data.split(":")[0] for row in args["reply_markup"].inline_keyboard for b in row]
+    assert args["chat_id"] == GUEST and buttons == ["aq_reply", "aq_rep"]     # no Block on the guest's side
 
 
 def test_a_message_sent_in_parts_and_a_blocked_guest_are_not_edited(anon_env):

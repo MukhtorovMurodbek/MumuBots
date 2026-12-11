@@ -19,7 +19,7 @@ from telegram import (
 
 NO_PREVIEW = {"link_preview_options": LinkPreviewOptions(is_disabled=True)}
 from telegram.constants import ParseMode
-from telegram.error import BadRequest, Forbidden
+from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import (
     ApplicationBuilder,
     ApplicationHandlerStop,
@@ -38,6 +38,7 @@ import i18n
 import lifecycle
 import live_message
 import shared_features
+import vault
 from live_message import LiveMessage, edit_in_place
 from anon_logic import (
     REACTION_NOTE_SECONDS,
@@ -53,6 +54,15 @@ from anon_logic import (
 from db import (
     CONVERSATIONS_PER_PAGE,
     RELAY_RETENTION_DAYS,
+    REPORT_RETENTION_DAYS,
+    REPORTS_PER_DAY,
+    banned_pseudonyms,
+    conversation_message_ids,
+    get_report,
+    list_bans,
+    list_reports,
+    save_report,
+    set_banned,
     claim_promo_seen,
     claim_reactions_note,
     clear_follower_state,
@@ -203,6 +213,7 @@ BOT_COMMANDS = [
     BotCommand("conversations", "Conversations"),
     BotCommand("which", "Which conversation is this? — reply to a message"),
     BotCommand("blocked", "Blocked people"),
+    BotCommand("report", "Report a message to the operator — reply to it"),
     BotCommand("cancel", "Stop the current step"),
     BotCommand("help", "Everything this bot does"),
     BotCommand("feedback", "Suggest something, or report a problem"),
@@ -219,6 +230,10 @@ ADMIN_COMMANDS = [
     BotCommand("messageas", "🔒 messageas <user_id> <text> — DM as this bot"),
     BotCommand("dbdump", "🔒 This bot's tables as a zip of CSVs"),
     BotCommand("editing", "🔒 Who may edit and delete relayed messages"),
+    BotCommand("reports", "🔒 The latest reports"),
+    BotCommand("bans", "🔒 Accounts barred from the bot"),
+    BotCommand("ban", "🔒 ban <user_id> — bar an account from the bot"),
+    BotCommand("unban", "🔒 unban <user_id> — lift a bar"),
 ]
 
 
@@ -259,20 +274,26 @@ def _link_url(token: str) -> str:
     return f"https://t.me/{BOT_USERNAME}?start=q_{token}"
 
 
+def _report_button(conversation_id: int, lang: str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(i18n.t(lang, "msgreport_button"), callback_data=f"aq_rep:{conversation_id}")
+
+
 def _incoming_keyboard(conversation_id: int, lang: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [
                 InlineKeyboardButton(i18n.t(lang, "reply_button"), callback_data=f"aq_reply:{conversation_id}"),
                 InlineKeyboardButton(i18n.t(lang, "block_button"), callback_data=f"aq_block:{conversation_id}"),
-            ]
+            ],
+            [_report_button(conversation_id, lang)],
         ]
     )
 
 
 def _follower_keyboard(conversation_id: int, lang: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        [[InlineKeyboardButton(i18n.t(lang, "reply_button"), callback_data=f"aq_reply:{conversation_id}")]]
+        [[InlineKeyboardButton(i18n.t(lang, "reply_button"), callback_data=f"aq_reply:{conversation_id}"),
+          _report_button(conversation_id, lang)]]
     )
 
 
@@ -917,7 +938,7 @@ async def block_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [[InlineKeyboardButton(
             i18n.t(lang, "unblock_button_labelled", conv_number=conv["conv_number"]),
             callback_data=f"aq_unblockc:{conversation_id}",
-        )]]
+        )], [_report_button(conversation_id, lang)]]
     )
     try:
         await query.edit_message_reply_markup(reply_markup=kb)
@@ -957,6 +978,329 @@ async def unblock_from_list_callback(update: Update, context: ContextTypes.DEFAU
     await query.answer(i18n.t(lang, "unblocked_answer"))
     text, kb = await _blocked_list_text_and_kb(owner_id, lang)
     await edit_in_place(query.message, context.bot, text, reply_markup=kb)
+
+
+BAR_CACHE_SECONDS = 30.0
+_bars: dict = {"at": float("-inf"), "ids": frozenset()}
+OPEN_TO_BARRED = ("/privacy", "/terms", "/deletemydata")
+REPORT_FORWARD_BATCH = 100
+
+
+async def _barred_pseudonyms(fresh: bool = False) -> "frozenset[int]":
+    if fresh or time.monotonic() - _bars["at"] > BAR_CACHE_SECONDS:
+        _bars["ids"] = frozenset(await asyncio.to_thread(banned_pseudonyms))
+        _bars["at"] = time.monotonic()
+    return _bars["ids"]
+
+
+def _command_of(message) -> str:
+    words = (message.text or "").split(maxsplit=1)
+    return words[0].split("@", 1)[0].lower() if words else ""
+
+
+async def bar_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    if user is None or _is_admin(user.id) or update.pre_checkout_query is not None:
+        return
+    message, query = update.message, update.callback_query
+    if message is not None and (message.successful_payment is not None
+                                or _command_of(message) in OPEN_TO_BARRED):
+        return
+    if query is not None and (query.data or "").startswith(ERASE_PREFIX):
+        return
+    try:
+        barred = vault.pseudonym(user.id) in await _barred_pseudonyms()
+    except Exception:
+        logger.warning("The bar list could not be read; this update goes through", exc_info=True)
+        return
+    if not barred:
+        return
+    lang = await i18n.get_lang(user.id, context)
+    if message is not None:
+        await message.reply_text(i18n.t(lang, "banned_notice"))
+    elif query is not None:
+        await query.answer(i18n.t(lang, "banned_notice"), show_alert=True)
+    raise ApplicationHandlerStop
+
+
+def _report_target(user_id: int, chat_id: int, message_id: int) -> "tuple[dict, int] | str":
+    row = get_relay_row(chat_id, message_id) if chat_id == user_id else None
+    conversation = get_conversation(row["conversation_id"]) if row else None
+    if not conversation or user_id not in (conversation["owner_user_id"], conversation["follower_user_id"]):
+        return "msgreport_gone"
+    if user_id == conversation["owner_user_id"]:
+        other = conversation["follower_user_id"]
+    else:
+        other = conversation["owner_user_id"]
+    return "msgreport_own" if other == user_id else (conversation, other)
+
+
+REPORT_MEDIA = ("photo", "video", "animation", "voice", "video_note", "audio", "document", "sticker")
+
+
+def _report_content(message) -> dict:
+    content = {"kind": "text", "text": message.text or message.caption or ""}
+    for kind in REPORT_MEDIA:
+        media = getattr(message, kind, None)
+        if media:
+            content["kind"] = kind
+            content["file_id"] = (media[-1] if kind == "photo" else media).file_id
+            break
+    return content
+
+
+def _report_choice_keyboard(lang: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(i18n.t(lang, "msgreport_send_message"), callback_data="aq_repok:0")],
+        [InlineKeyboardButton(i18n.t(lang, "msgreport_send_conversation"), callback_data="aq_repok:1")],
+        [InlineKeyboardButton(i18n.t(lang, "msgreport_cancel_button"), callback_data="aq_repno")],
+    ])
+
+
+def _sent_by(message, user_id: int) -> bool:
+    sender = getattr(message, "from_user", None)
+    return sender is not None and sender.id == user_id
+
+
+async def _offer_report(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str, target) -> "str | None":
+    user_id = update.effective_user.id
+    if _sent_by(target, user_id):
+        return "msgreport_own"
+    found = await asyncio.to_thread(_report_target, user_id, target.chat.id, target.message_id)
+    if isinstance(found, str):
+        return found
+    await context.bot.send_message(
+        chat_id=target.chat.id, text=i18n.t(lang, "msgreport_notice", days=REPORT_RETENTION_DAYS),
+        reply_to_message_id=target.message_id, reply_markup=_report_choice_keyboard(lang),
+    )
+    return None
+
+
+async def report_button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    lang = await i18n.get_lang(update.effective_user.id, context)
+    refusal = await _offer_report(update, context, lang, query.message) if query.message else "msgreport_gone"
+    if refusal:
+        await query.answer(i18n.t(lang, refusal), show_alert=True)
+    else:
+        await query.answer()
+
+
+def _replied_to(message):
+    target = message.reply_to_message
+    if (target is not None and getattr(message, "is_topic_message", False)
+            and target.message_id == message.message_thread_id):
+        return None
+    return target
+
+
+async def report_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = update.message
+    lang = await i18n.get_lang(update.effective_user.id, context)
+    target = _replied_to(message)
+    if target is None:
+        await message.reply_text(i18n.t(lang, "msgreport_how"))
+        return
+    refusal = await _offer_report(update, context, lang, target)
+    if refusal:
+        await message.reply_text(i18n.t(lang, refusal))
+
+
+async def _settle_notice(query, text: str) -> None:
+    try:
+        await query.edit_message_text(text)
+    except BadRequest:
+        pass
+
+
+async def report_choice_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    user_id = update.effective_user.id
+    lang = await i18n.get_lang(user_id, context)
+    notice = query.message
+    target = notice.reply_to_message if notice is not None else None
+    if target is None:
+        await query.answer(i18n.t(lang, "msgreport_gone"), show_alert=True)
+        return
+    if _sent_by(target, user_id):
+        found = "msgreport_own"
+    else:
+        found = await asyncio.to_thread(_report_target, user_id, target.chat.id, target.message_id)
+    await query.answer()
+    if isinstance(found, str):
+        await _settle_notice(query, i18n.t(lang, found))
+        return
+    conversation, reported = found
+    whole = query.data == "aq_repok:1"
+    content = _report_content(target)
+    saved = await asyncio.to_thread(save_report, user_id, reported, conversation["id"], target.message_id,
+                                    content, whole)
+    if saved == "limit":
+        await _settle_notice(query, i18n.t(lang, "msgreport_limit", limit=REPORTS_PER_DAY))
+        return
+    if isinstance(saved, str):
+        await _settle_notice(query, i18n.t(lang, "msgreport_already"))
+        return
+    await _settle_notice(query, i18n.t(lang, "msgreport_sent"))
+    await _tell_operators(context, saved, conversation, user_id, reported, target, whole, content)
+
+
+async def report_cancel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    lang = await i18n.get_lang(update.effective_user.id, context)
+    await query.answer()
+    await _settle_notice(query, i18n.t(lang, "msgreport_cancelled"))
+
+
+def _account(user_id: int) -> str:
+    return f'<a href="tg://user?id={user_id}">{user_id}</a>'
+
+
+def _when(stamp: str) -> str:
+    return (stamp or "")[:16].replace("T", " ")
+
+
+def _report_card(saved: dict, conversation: dict, reporter: int, reported: int, content: dict,
+                 whole: bool, forwarded: int) -> str:
+    side = "the inbox holder" if reported == conversation["owner_user_id"] else "a guest"
+    text = (content.get("text") or "").strip()
+    kind = content.get("kind") or "text"
+    lines = [
+        f"⚠️ <b>AnonBot report #{saved['id']}</b> · {_when(saved['reported_at'])} UTC",
+        f"Reported: {_account(reported)}, {side} in conversation #{conversation['conv_number']}. "
+        f"Reported {saved['times_reported']} time(s) in all; by {saved['reporters']} account(s) "
+        f"in {REPORT_RETENTION_DAYS} days.",
+        f"Reporter: {_account(reporter)}. {saved['filed']} report(s) filed in {REPORT_RETENTION_DAYS} days, "
+        f"against {saved['filed_against']} account(s); reported {saved['reporter_times_reported']} time(s).",
+        f"Message ({kind}): {html.escape(text[:1500])}" if text else f"Message: a {kind} with no text.",
+        (f"The whole conversation follows: {forwarded} message(s), forwarded from the reporter's chat."
+         if whole else "Only this message was reported."),
+    ]
+    return "\n".join(lines)
+
+
+def _bar_keyboard(report_id: int, barred: "set[str]") -> InlineKeyboardMarkup:
+    rows = []
+    for who, label in (("d", "the reported account"), ("r", "the reporter")):
+        if who in barred:
+            rows.append([InlineKeyboardButton(f"↩️ Lift the bar on {label}",
+                                              callback_data=f"aq_unban:{report_id}:{who}")])
+        else:
+            rows.append([InlineKeyboardButton(f"🚫 Bar {label}", callback_data=f"aq_ban:{report_id}:{who}")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def _bar_state(reporter: int, reported: int, fresh: bool = False) -> "set[str]":
+    barred = await _barred_pseudonyms(fresh)
+    return {who for who, person in (("d", reported), ("r", reporter)) if vault.pseudonym(person) in barred}
+
+
+async def _tell_operators(context, saved: dict, conversation: dict, reporter: int, reported: int,
+                          target, whole: bool, content: dict) -> None:
+    family_link.report_event_soon(
+        "warning", "anon_report",
+        f"A message was reported in AnonBot (report #{saved['id']}; that account has now been reported "
+        f"{saved['times_reported']} time(s)). The report is in AnonBot's chat, and /reports there lists "
+        f"the latest.",
+        keep=True,
+    )
+    chat_id = target.chat.id
+    ids = (await asyncio.to_thread(conversation_message_ids, chat_id, conversation["id"])
+           if whole else [])
+    card = _report_card(saved, conversation, reporter, reported, content, whole, len(ids))
+    keyboard = _bar_keyboard(saved["id"], await _bar_state(reporter, reported))
+    for admin in ADMIN_IDS:
+        try:
+            await context.bot.send_message(admin, card, parse_mode=ParseMode.HTML, reply_markup=keyboard,
+                                           **NO_PREVIEW)
+            await context.bot.copy_message(admin, from_chat_id=chat_id, message_id=target.message_id)
+            for start in range(0, len(ids), REPORT_FORWARD_BATCH):
+                await context.bot.forward_messages(admin, from_chat_id=chat_id,
+                                                   message_ids=ids[start:start + REPORT_FORWARD_BATCH])
+        except TelegramError as exc:
+            logger.warning("Report #%s could not be shown in full to an operator: %s", saved["id"], exc)
+
+
+async def bar_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not _is_admin(update.effective_user.id):
+        await query.answer()
+        return
+    parts = (query.data or "").split(":")
+    if len(parts) != 3 or not parts[1].isdigit() or parts[2] not in ("d", "r"):
+        await query.answer()
+        return
+    barring = parts[0] == "aq_ban"
+    report = await asyncio.to_thread(get_report, int(parts[1]))
+    if report is None:
+        await query.answer(f"Report #{parts[1]} is gone: reports are kept {REPORT_RETENTION_DAYS} days, and "
+                           "erased with /deletemydata. /ban and /unban still work.", show_alert=True)
+        return
+    person = report["reported"] if parts[2] == "d" else report["reporter"]
+    await asyncio.to_thread(set_banned, person, barring, report["id"] if barring else None)
+    await query.answer(f"{'Barred' if barring else 'Bar lifted'}: {person}")
+    try:
+        await query.edit_message_reply_markup(
+            reply_markup=_bar_keyboard(report["id"], await _bar_state(report["reporter"], report["reported"], True)))
+    except BadRequest:
+        pass
+
+
+async def reports_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_admin(update.effective_user.id):
+        return await _deny(update, context)
+    reports = await asyncio.to_thread(list_reports, 10)
+    if not reports:
+        await update.message.reply_text(f"No reports in the last {REPORT_RETENTION_DAYS} days.")
+        return
+    lines = [f"The latest {len(reports)} report(s), newest first:"]
+    for report in reports:
+        content = report["content"]
+        text = " ".join((content.get("text") or "").split())
+        preview = html.escape(text[:80] + ("…" if len(text) > 80 else "")) if text else f"a {content.get('kind', 'message')}"
+        whole = " · whole conversation" if report["whole_conversation"] else ""
+        lines.append(f"#{report['id']} · {_when(report['reported_at'])} · {_account(report['reported'])} "
+                     f"reported by {_account(report['reporter'])}{whole}: {preview}")
+    await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML, **NO_PREVIEW)
+
+
+async def bans_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _is_admin(update.effective_user.id):
+        return await _deny(update, context)
+    bans = await asyncio.to_thread(list_bans)
+    if not bans:
+        await update.message.reply_text("No account is barred from AnonBot.")
+        return
+    lines = ["Barred from AnonBot:"]
+    for ban in bans:
+        source = f" · report #{ban['report_id']}" if ban["report_id"] else ""
+        lines.append(f"{_account(ban['user_id'])} · since {ban['banned_at'][:10]}{source}")
+    lines.append("/unban &lt;user_id&gt; lifts a bar.")
+    await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML, **NO_PREVIEW)
+
+
+async def _set_bar_command(update: Update, context: ContextTypes.DEFAULT_TYPE, barring: bool):
+    if not _is_admin(update.effective_user.id):
+        return await _deny(update, context)
+    command = "ban" if barring else "unban"
+    if len(context.args) != 1 or not context.args[0].isdigit():
+        await update.message.reply_text(f"Usage: /{command} <user_id>")
+        return
+    person = int(context.args[0])
+    changed = await asyncio.to_thread(set_banned, person, barring)
+    await _barred_pseudonyms(fresh=True)
+    if barring:
+        await update.message.reply_text(f"Barred from AnonBot: {person}." if changed else f"{person} was barred already.")
+    else:
+        await update.message.reply_text(f"Bar lifted: {person}." if changed else f"{person} was not barred.")
+
+
+async def ban_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await _set_bar_command(update, context, True)
+
+
+async def unban_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await _set_bar_command(update, context, False)
 
 
 async def _refuse_unaddressed(update, context, lang: str, routing: dict) -> None:
@@ -1652,8 +1996,9 @@ def main():
     lifecycle.install(app, BOT_NAME, ADMIN_IDS)
     app.add_error_handler(error_handler)
     attach_problem_reports(app)
-    app.add_handler(TypeHandler(Update, track_activity), group=-4)
-    attach_flood_gate(app, ADMIN_IDS)
+    app.add_handler(TypeHandler(Update, track_activity), group=-5)
+    attach_flood_gate(app, ADMIN_IDS, group=-4)
+    app.add_handler(TypeHandler(Update, bar_gate), group=-3)
     app.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE, edited_message), group=-2)
     app.add_handler(MessageHandler((filters.TEXT | filters.REPLY) & ~filters.COMMAND,
                                    awaited_text_received), group=-1)
@@ -1679,6 +2024,15 @@ def main():
     app.add_handler(CommandHandler("editing", editing_command))
     app.add_handler(CallbackQueryHandler(editing_callback, pattern=r"^aq_edits:"))
     app.add_handler(CommandHandler("delete", delete_command))
+    app.add_handler(CommandHandler("report", report_command))
+    app.add_handler(CommandHandler("reports", reports_command))
+    app.add_handler(CommandHandler("bans", bans_command))
+    app.add_handler(CommandHandler("ban", ban_command))
+    app.add_handler(CommandHandler("unban", unban_command))
+    app.add_handler(CallbackQueryHandler(report_button_callback, pattern=r"^aq_rep:"))
+    app.add_handler(CallbackQueryHandler(report_choice_callback, pattern=r"^aq_repok:[01]$"))
+    app.add_handler(CallbackQueryHandler(report_cancel_callback, pattern=r"^aq_repno$"))
+    app.add_handler(CallbackQueryHandler(bar_callback, pattern=r"^aq_(ban|unban):"))
 
     app.add_handler(CommandHandler("language", language_command))
     app.add_handler(CommandHandler("en", set_language_en))

@@ -17,6 +17,7 @@ The four tests of the keys and the walls are the exception: their notes are kept
 
 | File | What it checks |
 |---|---|
+| [test_anon_reports.py](test_anon_reports.py) | 2026-12-11: AnonBot's reports and bars: a message, or its whole conversation, reported to the operator with both accounts and sealed; a count per account; one report per message and 10 a day; reports kept 90 days and erased with either account; a bar that /deletemydata does not lift; own messages refused; the bar check in a handler group of its own. |
 | [test_animation_length.py](test_animation_length.py) | 2026-12-01: a video's length for GIF, WebP and APNG is the span of its packets, read line by line and once; sound only is not offered them; a length that cannot be read is, and stops at 80 seconds. |
 | [test_channels.py](test_channels.py) | DownloaderBot in channels: a post that is text with a link gets the media put into it, or posted anew when it cannot hold i… |
 | [test_credit_and_copyright.py](test_credit_and_copyright.py) | Since 2.2.0: the copyright note under every file DownloaderBot sends, a person told when the operator adds credit, "can't be sent" naming both ceilings. |

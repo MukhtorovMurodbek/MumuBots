@@ -3,7 +3,7 @@ import os
 import time
 import uuid
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from urllib.parse import urlsplit
 
@@ -328,6 +328,49 @@ def init_db(dsn: str = DATABASE_URL) -> None:
                 user_id BIGINT NOT NULL,
                 promo TEXT NOT NULL,
                 PRIMARY KEY (user_id, promo)
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS anon_reports (
+                id BIGSERIAL PRIMARY KEY,
+                reported_at TEXT NOT NULL,
+                conversation_id BIGINT,
+                reporter_user_id BIGINT NOT NULL,
+                reported_user_id BIGINT NOT NULL,
+                reporter_sealed BYTEA NOT NULL,
+                reported_sealed BYTEA NOT NULL,
+                message_id BIGINT NOT NULL,
+                whole_conversation BOOLEAN NOT NULL DEFAULT FALSE,
+                content_sealed BYTEA,
+                UNIQUE (reporter_user_id, message_id)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_anon_reports_reported ON anon_reports (reported_user_id, reported_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_anon_reports_reporter ON anon_reports (reporter_user_id, reported_at)"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS anon_report_counts (
+                user_id BIGINT PRIMARY KEY,
+                user_sealed BYTEA NOT NULL,
+                times_reported INTEGER NOT NULL DEFAULT 0,
+                last_reported_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS anon_bans (
+                user_id BIGINT PRIMARY KEY,
+                user_sealed BYTEA NOT NULL,
+                banned_at TEXT NOT NULL,
+                report_id BIGINT
             )
             """
         )
@@ -662,6 +705,7 @@ def get_link_view(token: str, follower_user_id: int) -> tuple[int | None, bool, 
                            WHERE b.owner_user_id = l.owner_user_id
                              AND b.follower_user_id = %s)
             FROM anon_links l WHERE l.token = %s
+              AND NOT EXISTS (SELECT 1 FROM anon_bans x WHERE x.user_id = l.owner_user_id)
             """,
             (vault.pseudonym(follower_user_id), token),
         )
@@ -680,11 +724,13 @@ def get_delivery_context(owner_user_id: int, follower_user_id: int) -> tuple[boo
             """
             SELECT EXISTS (SELECT 1 FROM anon_blocks
                            WHERE owner_user_id = %s AND follower_user_id = %s),
-                   EXISTS (SELECT 1 FROM anon_links WHERE owner_user_id = %s),
+                   EXISTS (SELECT 1 FROM anon_links WHERE owner_user_id = %s)
+                   AND NOT EXISTS (SELECT 1 FROM anon_bans WHERE user_id = %s),
                    (SELECT language FROM user_settings WHERE user_id = %s)
             """,
             (vault.pseudonym(owner_user_id), vault.pseudonym(follower_user_id),
-             vault.pseudonym(owner_user_id), vault.pseudonym(owner_user_id)),
+             vault.pseudonym(owner_user_id), vault.pseudonym(owner_user_id),
+             vault.pseudonym(owner_user_id)),
         )
         blocked, inbox_exists, language = cur.fetchone()
         return bool(blocked), bool(inbox_exists), language
@@ -1124,6 +1170,160 @@ def get_anon_stats(owner_user_id: int) -> dict:
 
 ACTIVITY_RETENTION_DAYS = int(os.environ.get("ACTIVITY_RETENTION_DAYS", "90"))
 RELAY_RETENTION_DAYS = int(os.environ.get("RELAY_RETENTION_DAYS", "30"))
+REPORT_RETENTION_DAYS = 90
+REPORTS_PER_DAY = int(os.environ.get("REPORTS_PER_DAY", "10"))
+
+
+def _days_ago(days: float) -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+
+def save_report(reporter_id: int, reported_id: int, conversation_id: int, message_id: int,
+                content: dict, whole: bool) -> "dict | str":
+    reporter, reported = vault.pseudonym(reporter_id), vault.pseudonym(reported_id)
+    now = datetime.now(timezone.utc).isoformat()
+    with pooled() as conn:
+        if conn.execute("SELECT 1 FROM anon_reports WHERE reporter_user_id = %s AND message_id = %s",
+                        (reporter, message_id)).fetchone():
+            return "already"
+        today = conn.execute(
+            "SELECT count(*) FROM anon_reports WHERE reporter_user_id = %s AND reported_at >= %s",
+            (reporter, _days_ago(1)),
+        ).fetchone()[0]
+        if today >= REPORTS_PER_DAY:
+            return "limit"
+        row = conn.execute(
+            """
+            INSERT INTO anon_reports (reported_at, conversation_id, reporter_user_id, reported_user_id,
+                                      reporter_sealed, reported_sealed, message_id, whole_conversation,
+                                      content_sealed)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (reporter_user_id, message_id) DO NOTHING
+            RETURNING id
+            """,
+            (now, conversation_id, reporter, reported,
+             vault.seal_id(reporter_id, "anon.report.reporter"), vault.seal_id(reported_id, "anon.report.reported"),
+             message_id, whole, vault.seal_json(content, "anon.report.content")),
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            return "already"
+        conn.execute(
+            """
+            INSERT INTO anon_report_counts (user_id, user_sealed, times_reported, last_reported_at)
+            VALUES (%s, %s, 1, %s)
+            ON CONFLICT (user_id) DO UPDATE SET times_reported = anon_report_counts.times_reported + 1,
+                                                last_reported_at = excluded.last_reported_at
+            """,
+            (reported, vault.seal_id(reported_id, "anon.report.count"), now),
+        )
+        conn.commit()
+    return {"id": row[0], "reported_at": now, **report_patterns(reporter_id, reported_id)}
+
+
+def report_patterns(reporter_id: int, reported_id: int) -> dict:
+    reporter, reported = vault.pseudonym(reporter_id), vault.pseudonym(reported_id)
+    since = _days_ago(REPORT_RETENTION_DAYS)
+    with pooled_read() as conn:
+        counted = dict(conn.execute(
+            "SELECT user_id, times_reported FROM anon_report_counts WHERE user_id = ANY(%s)",
+            ([reporter, reported],),
+        ).fetchall())
+        reporters = conn.execute(
+            "SELECT count(DISTINCT reporter_user_id) FROM anon_reports "
+            "WHERE reported_user_id = %s AND reported_at >= %s",
+            (reported, since),
+        ).fetchone()[0]
+        filed, against = conn.execute(
+            "SELECT count(*), count(DISTINCT reported_user_id) FROM anon_reports "
+            "WHERE reporter_user_id = %s AND reported_at >= %s",
+            (reporter, since),
+        ).fetchone()
+    return {"times_reported": counted.get(reported, 0), "reporters": reporters,
+            "filed": filed, "filed_against": against,
+            "reporter_times_reported": counted.get(reporter, 0)}
+
+
+def _open_report(row) -> "dict | None":
+    (report_id, at, conversation_id, reporter_p, reporter_s, reported_p, reported_s,
+     message_id, whole, content_s) = row
+    reporter = _open_id("anon_reports", report_id, reporter_s, "anon.report.reporter", reporter_p)
+    reported = _open_id("anon_reports", report_id, reported_s, "anon.report.reported", reported_p)
+    if reporter is None or reported is None:
+        return None
+    try:
+        content = vault.open_json(content_s, "anon.report.content") if content_s is not None else {}
+    except (vault.VaultError, TypeError, ValueError):
+        content = {}
+    return {"id": report_id, "reported_at": at, "conversation_id": conversation_id,
+            "reporter": reporter, "reported": reported, "message_id": message_id,
+            "whole_conversation": bool(whole), "content": content if isinstance(content, dict) else {}}
+
+
+def list_reports(limit: int = 10) -> list[dict]:
+    with pooled_read() as conn:
+        rows = conn.execute(
+            "SELECT id, reported_at, conversation_id, reporter_user_id, reporter_sealed, reported_user_id, "
+            "reported_sealed, message_id, whole_conversation, content_sealed "
+            "FROM anon_reports ORDER BY id DESC LIMIT %s",
+            (limit,),
+        ).fetchall()
+    return [report for report in map(_open_report, rows) if report]
+
+
+def get_report(report_id: int) -> "dict | None":
+    with pooled_read() as conn:
+        row = conn.execute(
+            "SELECT id, reported_at, conversation_id, reporter_user_id, reporter_sealed, reported_user_id, "
+            "reported_sealed, message_id, whole_conversation, content_sealed "
+            "FROM anon_reports WHERE id = %s",
+            (report_id,),
+        ).fetchone()
+    return _open_report(row) if row else None
+
+
+def set_banned(user_id: int, banned: bool, report_id: "int | None" = None) -> bool:
+    person = vault.pseudonym(user_id)
+    with pooled() as conn:
+        if banned:
+            cur = conn.execute(
+                "INSERT INTO anon_bans (user_id, user_sealed, banned_at, report_id) VALUES (%s, %s, %s, %s) "
+                "ON CONFLICT (user_id) DO NOTHING",
+                (person, vault.seal_id(user_id, "anon.ban.user"), datetime.now(timezone.utc).isoformat(),
+                 report_id),
+            )
+        else:
+            cur = conn.execute("DELETE FROM anon_bans WHERE user_id = %s", (person,))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def banned_pseudonyms() -> "set[int]":
+    with pooled_read() as conn:
+        return {row[0] for row in conn.execute("SELECT user_id FROM anon_bans").fetchall()}
+
+
+def list_bans() -> list[dict]:
+    with pooled_read() as conn:
+        rows = conn.execute(
+            "SELECT user_id, user_sealed, banned_at, report_id FROM anon_bans ORDER BY banned_at DESC"
+        ).fetchall()
+    bans = []
+    for pseudonym, sealed, banned_at, report_id in rows:
+        real = _open_id("anon_bans", pseudonym, sealed, "anon.ban.user", pseudonym)
+        if real is not None:
+            bans.append({"user_id": real, "banned_at": banned_at, "report_id": report_id})
+    return bans
+
+
+def conversation_message_ids(chat_id: int, conversation_id: int) -> list[int]:
+    with pooled_read() as conn:
+        rows = conn.execute(
+            "SELECT message_id FROM anon_relay WHERE chat_id = %s AND conversation_id = %s "
+            "AND NOT is_prompt ORDER BY message_id",
+            (vault.pseudonym(chat_id), conversation_id),
+        ).fetchall()
+    return [row[0] for row in rows]
 
 
 def prune_old_data() -> int:
@@ -1161,6 +1361,9 @@ def prune_old_data() -> int:
             (datetime.now(timezone.utc).isoformat(), RELAY_RETENTION_DAYS),
         )
         archived = cur.rowcount
+        cur = conn.execute("DELETE FROM anon_reports WHERE reported_at < %s",
+                           (_days_ago(REPORT_RETENTION_DAYS),))
+        removed += cur.rowcount
         conn.commit()
     if archived:
         logging.getLogger(__name__).info(
@@ -1190,6 +1393,9 @@ def erase_user(user_id: int) -> int:
             ("DELETE FROM anon_blocks WHERE owner_user_id = %s OR follower_user_id = %s",
              (person, person)),
             ("DELETE FROM anon_links WHERE owner_user_id = %s", (person,)),
+            ("DELETE FROM anon_reports WHERE reporter_user_id = %s OR reported_user_id = %s",
+             (person, person)),
+            ("DELETE FROM anon_report_counts WHERE user_id = %s", (person,)),
         ):
             cur = conn.execute(statement, params)
             removed += cur.rowcount or 0

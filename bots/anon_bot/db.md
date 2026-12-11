@@ -538,13 +538,15 @@ every time anyone opens anyone's inbox link.
 The inbox holder comes out of owner_sealed, opened against the row's own
 pseudonym. A link whose sealed holder does not open, or belongs to another
 row, is treated as no link at all: nobody is sent to an id the row does
-not vouch for.
+not vouch for. So is the link of an inbox holder the operator has barred
+(anon_bans): a barred account takes no new conversations.
 
 ### `get_delivery_context()`
 
 (is this follower blocked, does the inbox still exist, the inbox holder's language). One query on the hot path of every anonymous message -- it was
 three, and the third of them was a whole extra connection just to look up
-which language to write the header in.
+which language to write the header in. A barred inbox holder's inbox counts as
+gone, so a guest of an open conversation is told so instead of writing into it.
 
 ### `start_new_anon_conversation()`
 
@@ -844,9 +846,81 @@ Relay rows (which chat message belongs to which conversation) are kept only
 while a reply to them can still be routed: a conversation idle for
 RELAY_RETENTION_DAYS (30) is closed, and its rows go with it.
 
+_At `REPORT_RETENTION_DAYS = 90`:_
+
+---------- reports and bars (2026-12-11) ----------
+A person can report a message to the operator (bot.py has the flow). It is the
+second thing AnonBot writes down that somebody wrote -- /feedback was the first --
+so it is sealed like the rest of this schema: both accounts as pseudonyms with a
+sealed copy each (anon.report.reporter, anon.report.reported), the message as a
+sealed JSON object (anon.report.content: its kind, its text, Telegram's file id).
+Kept this many days, then prune_old_data deletes it. Not a setting, because
+LEGAL.md and /privacy state the number.
+
+_At `REPORTS_PER_DAY = int(os.environ.get("REPORTS_PER_DAY", "10"))`:_
+
+How many reports one person can send in 24 hours. With one report per message
+(the table's unique key), it keeps one person from reporting everybody they talk
+to, or a whole conversation line by line, faster than the operator reads.
+
+### `save_report()`
+
+The report's number and report_patterns(), or "already" (that person reported
+that message before) or "limit". The count against the reported account goes up
+in the same transaction and is not lowered when the report ages out: the count is
+the account's history, kept until the account is erased. anon_report_counts holds
+a sealed copy of the id too (anon.report.count), so a key rotation can carry a
+count whose reports are gone.
+
+### `report_patterns()`
+
+What the operator needs besides the message to judge a report: how often the
+reported account has been reported in all, and by how many different accounts in
+the last REPORT_RETENTION_DAYS; how many reports the reporter sent in that time,
+against how many accounts, and how often they were reported themselves. Somebody
+reporting everyone they talk to shows here with nothing new stored: the reports
+already say who sent them.
+
+### `_open_report()`
+
+A row with both accounts opened against the row's own pseudonyms, as everywhere in
+this file, and the message unsealed; None when a seal does not open.
+
+### `list_reports()`
+
+Newest first, for /reports.
+
+### `get_report()`
+
+One report, for the bar buttons on its card.
+
+### `set_banned()`
+
+Bars an account from the bot, or lifts the bar; True when something changed. Kept
+by pseudonym with a sealed copy (anon.ban.user), so /bans can name the account.
+erase_user leaves it: /deletemydata stays open to a barred account, and a bar that
+erasing lifted would be no bar.
+
+### `banned_pseudonyms()`
+
+Every barred pseudonym, for the check bot.py runs before every update.
+
+### `list_bans()`
+
+For /bans: the accounts opened, newest bar first.
+
+### `conversation_message_ids()`
+
+One conversation's messages in one chat, oldest first, as the relay map knows
+them (rows marked as prompts left out). "The whole conversation" in a report is
+these, forwarded to the operator from the reporter's own chat, so no more of the
+conversation is written down than the reported message. Only messages whose relay
+rows still exist (RELAY_RETENTION_DAYS) can be forwarded.
+
 ### `prune_old_data()`
 
-Returns how many rows were removed. Safe to run at any time.
+Returns how many rows were removed. Safe to run at any time. Reports older than
+REPORT_RETENTION_DAYS go here too; the counts they added stay.
 
 It also archives the conversations it has just taken the last reply
 anchor from -- see the comment on that statement. Archiving is not a
@@ -909,9 +983,11 @@ identity columns hold; the sealed copies of the id go with their rows.
 
 - At `for statement, params in (`:
   Written out rather than looped, so that no part of a statement here
-  is assembled at runtime. There are three of them; a loop that built
-  the WHERE clause saved two lines and cost the guarantee that every
-  SQL string in this file is visible in this file.
+  is assembled at runtime. There are five of them; a loop that built
+  the WHERE clause saved a few lines and cost the guarantee that every
+  SQL string in this file is visible in this file. Reports go with either
+  of their two accounts, and the count with the account it counts; a bar
+  stays (see set_banned).
 
 _At `class PersonalDataError(RuntimeError):`:_
 

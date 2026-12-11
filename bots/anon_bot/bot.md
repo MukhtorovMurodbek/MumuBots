@@ -166,15 +166,22 @@ The same menu, in the operator's own chat, with the commands only the operator c
 publish_commands() in shared_features.py. English, like the rest of the
 admin output: the only person who sees this list wrote the bot.
 
+### `_report_button()`
+
+⚠️ Report, under every relayed message on both sides (2026-12-11). Addressed by
+conversation; the message reported is the one the button sits under.
+
 ### `_incoming_keyboard()`
 
-Under a message arriving in the inbox holder's chat.
+Under a message arriving in the inbox holder's chat: Reply and Block, and Report
+on a row of its own (three labels do not fit one row in Uzbek or Russian).
 
 ### `_follower_keyboard()`
 
-Under a message arriving in the GUEST's chat. Reply only -- blocking
+Under a message arriving in the GUEST's chat. Reply and Report -- blocking
 is the inbox holder's tool, and a guest who wants out just stops
-answering.
+answering. Reporting is both sides' (the operator's answer of 2026-12-11):
+an inbox holder can harass a guest as easily as the other way round.
 
 ### `_follow_cancel_keyboard()`
 
@@ -574,6 +581,119 @@ is whether this user is one of them.
 
 The /blocked list's own Undo. Addressed by conversation, and the guest
 behind it is looked up here rather than carried in the button.
+
+_At `BAR_CACHE_SECONDS = 30.0`:_
+
+---------- reports and bars (2026-12-11) ----------
+Until then an inbox holder could only block, and a guest could do nothing. A
+report goes to the operator with the message and both accounts; the reporter is told what is stored before anything is; the
+operator can bar an account. What is stored, and for how long, is in db.py and
+LEGAL.md. The bar list is read at most this often: every update is checked
+against it, and a bar that takes half a minute to bite is fine.
+
+_At `OPEN_TO_BARRED = ("/privacy", "/terms", "/deletemydata")`:_
+
+What a barred account can still do: read what is held and the rules, and erase.
+Payments go through too (bar_gate), so money is never taken without its credit.
+
+### `bar_gate()`
+
+Before every handler but the activity count and the flood gate (main()): a barred
+account is answered once with what it can still do, and the update goes no
+further. Edits and reactions are stopped without an answer, so a barred account
+cannot change or react to what it sent. The operator is never barred. If the list
+cannot be read the update goes through: the bot keeps working when the database
+blinks, and a barred account then gets no more than it could before.
+
+### `_report_target()`
+
+The conversation and the other side of it, for a message in the reporter's own
+chat -- found through the relay map, like a reply is. "msgreport_gone" when the map
+has forgotten the message (RELAY_RETENTION_DAYS) or it was never relayed;
+"msgreport_own" when the other side is the reporter.
+
+### `_report_content()`
+
+What is stored of the reported message: its kind, its text or caption, and for
+media Telegram's file id, which lets /reports show it again without anything
+else stored. Read from the message the bot itself delivered into the reporter's
+chat, so it is what the reporter saw (with the header the bot put on it).
+
+### `_sent_by()`
+
+Whether the message is the person's own. A button can sit under a message Telegram
+no longer hands over whole (an InaccessibleMessage: its chat and id, no sender, no
+text), so nothing here reads more than the chat and the id of the message pressed;
+the confirmation reads the message itself from the notice's reply.
+
+### `_offer_report()`
+
+The notice, as a reply to the message, with the three choices. Nothing is stored
+here: the confirmation reads the message back from the notice's reply, so no
+state is held between the two taps and a restart in between loses nothing.
+Own messages are refused here already (the operator's choice: say so rather than
+ignore the tap, which would look like a broken button).
+
+### `_replied_to()`
+
+The message replied to, or None. In a chat shown as topics, Telegram makes every
+message a reply to its topic's first message, which nobody chose: that one is no
+reply. Found on TestBot (in topic mode since the cancelled topic view), where
+"/report" alone was refused as reporting one's own message.
+
+### `report_command()`
+
+/report as a reply, for messages relayed before the button existed, and for a
+person who reaches for a command.
+
+### `report_choice_callback()`
+
+The second tap. Checks again (the map may have changed), stores, answers in the
+notice's place, then tells the operator. A second report of the same message and
+the daily limit are answered in the notice too.
+
+### `_settle_notice()`
+
+The notice is edited, not answered below it: its buttons must not stay to be
+pressed again.
+
+### `_report_card()`
+
+The operator's card. Telegram ids as tg://user links, since AnonBot keeps no names.
+The patterns (how often each side reported and was reported) are there so that
+somebody reporting everyone they talk to stands out without anything more stored.
+English, like the rest of the operator's output.
+
+### `_tell_operators()`
+
+The card with its bar buttons, a copy of the message as the reporter saw it (a
+photo or voice message shows as itself), and with the whole conversation chosen,
+its messages forwarded from the reporter's chat in batches of REPORT_FORWARD_BATCH
+(Telegram's limit for one call). Forwarded, not copied: a forward shows whose side
+each message came from. The family event goes first, so ManagerBot alerts the
+operator even when Telegram refuses or times out on the card -- without ids or
+words, which the events table does not seal. A refusal for one operator is logged
+and the next is still served; the report is stored either way, and /reports has it.
+
+### `bar_callback()`
+
+The bar buttons on a card. The account comes from the report, not from the
+button, so a button cannot be made to bar anybody else; once the report is gone
+(90 days, or erased), /ban and /unban remain.
+
+### `reports_command()`
+
+The ten latest, newest first, with a short preview each. The cards in the chat
+are the full version.
+
+### `bans_command()`
+
+Every bar, newest first.
+
+### `_set_bar_command()`
+
+/ban and /unban by Telegram id, for an account the operator knows without a
+report, or one whose report is gone.
 
 _At `async def _refuse_unaddressed(update, context, lang: str, routing: dict) -> None:`:_
 
@@ -1103,7 +1223,7 @@ exists in one chat only.
 
 ### `main()`
 
-- At `app.add_handler(TypeHandler(Update, track_activity), group=-4)`:
+- At `app.add_handler(TypeHandler(Update, track_activity), group=-5)`:
   ---- the handlers that run before everything else ----
   ONE GROUP EACH, and that is the whole point. python-telegram-bot runs
   at most ONE handler per group: the first whose filter matches wins and
@@ -1111,9 +1231,13 @@ exists in one chat only.
   Update, so it matches every update there is -- which meant that for as
   long as these shared a group, it won every time and nothing else here
   ever ran. Separate groups, in the order they have to happen in.
-- At `attach_flood_gate(app, ADMIN_IDS)`:
+- At `attach_flood_gate(app, ADMIN_IDS, group=-4)`:
   Counted first, then throttled: somebody who floods is still somebody
   who was here, and /status is supposed to say so.
+- At `app.add_handler(TypeHandler(Update, bar_gate), group=-3)`:
+  Then barred (2026-12-11), in a group of its own: the flood gate had -3, and a
+  second TypeHandler in its group would never have run (tests/test_anon_reports.py
+  checks this). Before the edit handler, so a barred account's edits stop here.
 - At `app.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE, edited_message), group …`:
   Answered here and stopped here -- see edited_message. Registered after
   track_activity so an edit still counts as activity and still moves

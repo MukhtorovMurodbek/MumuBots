@@ -45,6 +45,8 @@ def world():
     assert anon.claim_promo_seen(1002, "gift220")
     anon.bump_donation_action(1002)
     anon.record_star_invoice(1002, "guest_name", 50, "donation", "rotate-anon-1", status="paid")
+    report = anon.save_report(1001, 1002, conversation["id"], 501, {"kind": "text", "text": "rotated words"}, True)
+    anon.set_banned(1003, True, report["id"])
 
     sticker = load(STICKER, "db")
     sticker.add_pack(2001, "rotate_pack_by_bot", "Cats", owner_username="cat_owner", owner_name="Cat Keeper")
@@ -58,7 +60,7 @@ def world():
     lifecycle.hold_for_update(1002, 1002, bot_id="rotate-anon")
     os.environ.pop("BACKUP_PUBLIC_KEY", None)
     assert load(STICKER, "reserve").note_erasure(2999)
-    return {"token": token, "conversation": conversation["id"], "first": first["id"]}
+    return {"token": token, "conversation": conversation["id"], "first": first["id"], "report": report["id"]}
 
 
 def _quiet():
@@ -92,6 +94,10 @@ def _reads(world, vault_file):
     assert anon.get_user_language(1002) == "uz"
     assert anon.claim_promo_seen(1002, "gift220") is False, "the announcement stays seen"
     assert anon.bump_donation_action(1002)[3] is True, "the payment still names its payer"
+    report = anon.get_report(world["report"])
+    assert (report["reporter"], report["reported"], report["content"]["text"]) == (1001, 1002, "rotated words")
+    assert anon.report_patterns(1001, 1002)["times_reported"] == 1
+    assert [ban["user_id"] for ban in anon.list_bans()] == [1003]
 
     sticker = load(STICKER, "db")
     assert "cat_owner" in repr(sticker.get_pack_creator_info("rotate_pack_by_bot"))
