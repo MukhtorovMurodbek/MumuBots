@@ -497,6 +497,8 @@ COBALT_QUALITY = os.environ.get("DBOT_COBALT_QUALITY", "720")
 COBALT_INSTANCE_TIMEOUT_S = float(os.environ.get("DBOT_COBALT_INSTANCE_TIMEOUT", "15"))
 COBALT_TIMEOUT_S = float(os.environ.get("DBOT_COBALT_TIMEOUT", "240"))
 COBALT_STEP_DOWN = (480, 360)
+COBALT_RETRY_AFTER_MAX_S = float(os.environ.get("DBOT_COBALT_RETRY_AFTER_MAX", "20"))
+COBALT_RETRY_AFTER_DEFAULT_S = 5.0
 
 _COBALT_MISSING = ("content.video.unavailable", "content.post.unavailable",
                    "content.video.private", "content.post.private",
@@ -662,10 +664,36 @@ def _cobalt_qualities() -> "list[str]":
     return [first] + [str(height) for height in COBALT_STEP_DOWN if height < top]
 
 
+def _cobalt_could_fit(size: int, measured: str, lower: str, limit: int) -> bool:
+    if not (measured.isdigit() and lower.isdigit()):
+        return True
+    return size * (int(lower) / int(measured)) ** 2 <= limit * net.ESTIMATE_SLACK
+
+
+def _retry_after(response) -> float:
+    said = (response.headers.get("retry-after") or "").strip()
+    return float(said) if said.isdigit() else COBALT_RETRY_AFTER_DEFAULT_S
+
+
+async def _cobalt_take_patiently(resolved: Resolved, netloc: str) -> None:
+    try:
+        await _cobalt_take(resolved, netloc)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 429:
+            raise
+        wait = _retry_after(exc.response)
+        if wait > COBALT_RETRY_AFTER_MAX_S:
+            raise
+        logger.info("cobalt %s: its tunnel answered 429, asking again in %.0fs", netloc, wait)
+        await asyncio.sleep(wait)
+        await _cobalt_take(resolved, netloc)
+
+
 async def _cobalt_fetch(host: str, url: str, platform: str, key: "str | None") -> Resolved:
     netloc = urlparse(host).netloc
-    qualities = _cobalt_qualities()
-    for number, quality in enumerate(qualities, start=1):
+    pending = _cobalt_qualities()
+    while pending:
+        quality = pending.pop(0)
         try:
             resolved = await asyncio.wait_for(_cobalt_one(host, url, platform, key, quality),
                                               timeout=COBALT_INSTANCE_TIMEOUT_S)
@@ -674,11 +702,14 @@ async def _cobalt_fetch(host: str, url: str, platform: str, key: "str | None") -
         if _LOOKUP.get():
             return resolved
         try:
-            await _cobalt_take(resolved, netloc)
-        except net.TooLarge:
-            if number < len(qualities):
+            await _cobalt_take_patiently(resolved, netloc)
+        except net.TooLarge as exc:
+            if exc.size:
+                pending = [lower for lower in pending
+                           if _cobalt_could_fit(exc.size, quality, lower, _limit_bytes())]
+            if pending:
                 logger.info("cobalt %s: over the size limit at %s, asking for %s",
-                            netloc, quality, qualities[number])
+                            netloc, quality, pending[0])
                 continue
             raise ProviderFailed(f"{netloc}: over the size limit at {quality}", "too_big") from None
         return resolved

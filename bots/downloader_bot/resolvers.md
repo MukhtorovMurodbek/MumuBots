@@ -439,6 +439,14 @@ _At `COBALT_STEP_DOWN = (480, 360)`:_
 The heights asked for next when the file at COBALT_QUALITY is over the size ceiling: cobalt
 has no "the best that fits", so the bot walks down itself.
 
+_At `COBALT_RETRY_AFTER_MAX_S = float(os.environ.get("DBOT_COBALT_RETRY_AFTER_MAX", "20"))`:_
+
+How long a tunnel's "429 Too Many Requests" is waited out before the same tunnel is asked once
+more. On 2026-12-11 the only working relay for the unadvertised site answered a long video's
+third request in 40 seconds (720, 480, 360) with 429, no other route worked, and the person was
+told the site had turned the bot away. A Retry-After longer than this is not waited for: the
+route has its own deadline, and the next instance may answer sooner.
+
 _At `_COBALT_MISSING = ("content.video.unavailable", "content.post.unavailable",`:_
 
 cobalt's error codes, sorted into the verdicts the chain understands. The
@@ -507,9 +515,29 @@ net.TooLarge goes up as it is (the caller asks for a smaller version).
 The qualities to ask one instance for, in turn: the first one, then -- unless one height
 and no other was asked for -- the lower ones of COBALT_STEP_DOWN.
 
+### `_cobalt_could_fit()`
+
+Whether a lower height could still fit, judged from the size the tunnel gave for the height it
+was asked for (Content-Length, or cobalt's Estimated-Content-Length). The size is scaled by the
+ratio of the pixel counts, which is kind: a real file shrinks less than that (its sound stays the
+same size, and a smaller picture gets more bits per pixel), so a height is skipped only when even
+the kind guess is past the ceiling with net.ESTIMATE_SLACK. Each request counts against an
+instance's rate limit (see COBALT_RETRY_AFTER_MAX_S), so a height that cannot fit is not asked for.
+
+### `_retry_after()`
+
+The seconds a 429 asks for; COBALT_RETRY_AFTER_DEFAULT_S when it does not say, or says it as a date.
+
+### `_cobalt_take_patiently()`
+
+\_cobalt_take, and once more after a tunnel's 429 (COBALT_RETRY_AFTER_MAX_S). Any other status,
+and a second 429, go up as they are: the instance is passed over as before.
+
 ### `_cobalt_fetch()`
 
-One instance, as far as files on disk (as far as its answer, for lookup()).
+One instance, as far as files on disk (as far as its answer, for lookup()). A file over the
+ceiling makes it ask for the next lower height that could fit (\_cobalt_could_fit); when none
+could, the route ends as too big without asking again.
 
 - At `resolved = await asyncio.wait_for(_cobalt_one(host, url, platform, key, quality),`:
   A hard deadline, not httpx's: its timeout is per read, and

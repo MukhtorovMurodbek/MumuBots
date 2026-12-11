@@ -19,4 +19,4 @@ PyYAML>=6.0
 Telethon>=1.40,<2
 
 httpx>=0.27,<1
-yt-dlp[default,deno]>=2025.11.12
+yt-dlp[default,deno]>=2026.12.6

@@ -915,7 +915,7 @@ ManagerBot needs to draw the full round trip -- see its /ping.
 Every distribution this process can import, as `name==version`, sorted
 -- what `pip freeze` would print, without starting pip.
 
-The requirements files name lower bounds (`yt-dlp[default]>=2025.11.12`),
+The requirements files name lower bounds (`yt-dlp[default,deno]>=2026.12.6`),
 so what production actually runs is whatever the last build happened to
 resolve. This is how that list is read back, to be pinned in the next
 release, from the process itself rather than from a guess about the image.

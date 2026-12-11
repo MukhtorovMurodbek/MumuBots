@@ -121,6 +121,68 @@ def test_over_the_ceiling_at_every_height_is_too_big_and_ends_the_route(monkeypa
     assert os.listdir(work_dir) == []
 
 
+def test_a_size_no_lower_height_could_fit_ends_the_route_at_once(monkeypatch, work_dir):
+    limit = resolvers._limit_bytes()
+    calls = _cobalt(monkeypatch, lambda url: net.TooLarge("too big", size=limit * 20))
+    with pytest.raises(resolvers.ProviderFailed) as failed:
+        asyncio.run(resolvers._cobalt_provider(SITE)(WATCH))
+    assert failed.value.kind == "too_big"
+    assert [quality for _, quality in calls["asked"]] == ["720"]
+
+
+def test_only_the_heights_that_could_fit_are_asked_for(monkeypatch, work_dir):
+    limit = resolvers._limit_bytes()
+    calls = _cobalt(monkeypatch, lambda url: net.TooLarge("too big", size=limit * 3) if "q=720" in url else MP4)
+    found = asyncio.run(resolvers._cobalt_provider(SITE)(WATCH))
+    assert [quality for _, quality in calls["asked"]] == ["720", "360"]      # 480 would be 1.33x the ceiling
+    assert found.items[0].path
+
+
+def _status(code, headers=None):
+    request = httpx.Request("GET", "https://one.example/tunnel")
+    return httpx.HTTPStatusError(str(code), request=request,
+                                 response=httpx.Response(code, headers=headers or {}, request=request))
+
+
+@pytest.fixture
+def waited(monkeypatch):
+    seconds = []
+
+    async def sleep(delay, *args, **kwargs):
+        seconds.append(delay)
+
+    monkeypatch.setattr(resolvers.asyncio, "sleep", sleep)
+    return seconds
+
+
+def test_a_tunnel_that_answers_429_is_asked_once_more_after_its_wait(monkeypatch, work_dir, waited):
+    answers = [_status(429, {"Retry-After": "3"}), MP4]
+    calls = _cobalt(monkeypatch, lambda url: answers.pop(0), hosts=("https://one.example",))
+    found = asyncio.run(resolvers._cobalt_provider(SITE)(WATCH))
+    assert waited == [3.0] and len(calls["fetched"]) == 2
+    assert open(found.items[0].path, "rb").read() == MP4
+
+
+def test_a_second_429_or_a_long_wait_passes_the_instance_over(monkeypatch, work_dir, waited):
+    calls = _cobalt(monkeypatch, lambda url: _status(429) if "one.example" in url else MP4)
+    asyncio.run(resolvers._cobalt_provider(SITE)(WATCH))
+    assert waited == [resolvers.COBALT_RETRY_AFTER_DEFAULT_S]
+    assert sum("one.example" in url for url in calls["fetched"]) == 2
+    assert resolvers._cobalt_last_good == "https://two.example"
+
+    waited.clear()
+    monkeypatch.setattr(resolvers, "_cobalt_last_good", None)
+    _cobalt(monkeypatch, lambda url: _status(429, {"Retry-After": "600"}) if "one.example" in url else MP4)
+    asyncio.run(resolvers._cobalt_provider(SITE)(WATCH))
+    assert waited == [] and resolvers._cobalt_last_good == "https://two.example"
+
+
+def test_another_status_is_not_waited_for(monkeypatch, work_dir, waited):
+    _cobalt(monkeypatch, lambda url: _status(403) if "one.example" in url else MP4)
+    asyncio.run(resolvers._cobalt_provider(SITE)(WATCH))
+    assert waited == [] and resolvers._cobalt_last_good == "https://two.example"
+
+
 def test_one_exact_height_is_not_walked_down(monkeypatch):
     token = resolvers._HEIGHT.set((1080, True))
     try:

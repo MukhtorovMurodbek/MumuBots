@@ -317,6 +317,10 @@ whoever only cares that it failed catches it as before; DownloaderBot
 catches this one first, because a file over the free ceiling may be one
 somebody has switched on large files for (large_files.py).
 
+`size` is the length the server gave before anything was read (declared or
+estimated), or None when the file was refused while it arrived. The cobalt
+route uses it to skip the heights that could not fit either.
+
 ### `stream_to_file()`
 
 Same, but to disk, for the things that are too big to want in memory.

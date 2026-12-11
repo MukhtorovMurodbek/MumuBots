@@ -313,13 +313,15 @@ ESTIMATE_SLACK = 1.25
 
 
 class TooLarge(FetchError):
-    pass
+    def __init__(self, message: str = "", size: "int | None" = None):
+        super().__init__(message)
+        self.size = size
 
 
 async def stream_to_file(url: str, path: str, limit: int = MAX_RESPONSE_BYTES,
                          headers: dict | None = None) -> int:
-    def too_big():
-        return TooLarge("That file is too big to send through Telegram.")
+    def too_big(size: "int | None" = None):
+        return TooLarge("That file is too big to send through Telegram.", size)
 
     total = 0
     with open(path, "wb") as out:
@@ -327,10 +329,10 @@ async def stream_to_file(url: str, path: str, limit: int = MAX_RESPONSE_BYTES,
             response.raise_for_status()
             declared = response.headers.get("content-length")
             if declared and int(declared) > limit:
-                raise too_big()
+                raise too_big(int(declared))
             guessed = response.headers.get("estimated-content-length")
             if guessed and guessed.isdigit() and int(guessed) > limit * ESTIMATE_SLACK:
-                raise too_big()
+                raise too_big(int(guessed))
             async for chunk in body_chunks(response, limit, too_big):
                 total += len(chunk)
                 out.write(chunk)
