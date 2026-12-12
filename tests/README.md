@@ -19,7 +19,9 @@ The four tests of the keys and the walls are the exception: their notes are kept
 |---|---|
 | [test_animation_length.py](test_animation_length.py) | 2026-12-01: a video's length for GIF, WebP and APNG is the span of its packets, read line by line and once; sound only is not offered them; a length that cannot be read is, and stops at 80 seconds. |
 | [test_channels.py](test_channels.py) | DownloaderBot in channels: a post that is text with a link gets the media put into it, or posted anew when it cannot hold i… |
+| [test_cookie_copies.py](test_cookie_copies.py) | 3.0.0: each download gets a private copy of the saved cookies, refreshed ones are saved back whole and in one step, a garbled copy never is, and a refusal while cookies are in use alerts the operator once. |
 | [test_credit_and_copyright.py](test_credit_and_copyright.py) | Since 2.2.0: the copyright note under every file DownloaderBot sends, a person told when the operator adds credit, "can't be sent" naming both ceilings. |
+| [test_fault_levels.py](test_fault_levels.py) | 3.0.0: what reaches the error handler is sorted by whose side the fault is on; a file over 20 MB, a blocked bot or a Telegram timeout is no longer a crash (production, 2026-12-12), and a crash alert names our line and the kind of update, never its text. |
 | [test_fresh_read.py](test_fresh_read.py) | 2.1.7's fix, ported: the one video site is read afresh before its file is fetched. |
 | [test_group_spike.py](test_group_spike.py) | 3.0.0: messages read in groups are counted apart and kept out of the spike alarm (production raised one for a group's chatter on 2026-12-01 and 12-08), and on a quiet bot the floor alone decides. |
 | [test_note_and_edits.py](test_note_and_edits.py) | Since 2.2.1: DownloaderBot's copyright note turned off per chat with /disclaimer; AnonBot's edits and /delete carried to the other side, switched with /editing. |

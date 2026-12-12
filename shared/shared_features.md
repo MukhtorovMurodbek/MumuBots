@@ -1500,6 +1500,49 @@ CONFLICT_QUIET_RESET_S pass with no Conflict, then counts afresh.
 
 The log line carries numbers only: no token, and not the text of the error.
 
+### `record_error()`
+
+The crash path: counted, kept for /errors, and sent to ManagerBot as a
+"crash" event. Since 3.0.0 the event's first lines also say where in this
+code it failed and what kind of update it was (fault_context), because the
+alert shows only the last lines of the traceback, and those are usually
+inside the Telegram library ("File is too big" in production, 2026-12-12,
+said nothing of which handler had asked for the file).
+
+### `fault_side()`
+
+The operator, 2026-12-12, on a file over 20 MB reported as a crash: "this is
+not even a bot-side fault, this is basically user's error." What reaches the
+global error handler is sorted by whose side the fault is on:
+
+- HARMLESS: Telegram declining something that changes nothing (an edit with
+  the same text, a button answered too late, a message already gone).
+  Logged at debug, nobody is told.
+- PERSON_SIDE: the person's file is over the bot download limit, they
+  blocked the bot, or a group does not let the bot post. Logged as info, no
+  alert; a file too big is explained to the person.
+- TELEGRAM_SIDE: a network error, a timeout or a flood wait while handling
+  an update. A warning with its traceback, counted with the long poll's
+  blips (note_network_blip: a run of them still alerts), and the person is
+  asked to try again. Not a crash, but not hidden either.
+- CRASH: everything else, including any BadRequest not listed (bad
+  formatting in a text is this code's fault). As before: an incident, the
+  🔥 alert, and the person told with a report button.
+
+Handlers that catch a refusal themselves (StickerBot's ST-TOO-BIG, the
+explained problem codes) are untouched: this is only the net under them.
+
+### `where_in_code()`
+
+The last frame of the traceback that is in this repository, relative to
+main.py's folder: the line of ours that asked for whatever failed.
+
+### `update_kind()`
+
+What kind of update it was, without what was in it: the chat type, and a
+command's name, a button's prefix (the letters before the first ':', so no
+ids), or the kind of attachment. Never the text, a caption, or anyone's id.
+
 ## Problem codes, and the button that reports one
 
 The request: "Give every possible exception that the user might trigger a code
@@ -1778,9 +1821,11 @@ poll -- see note_conflict.
 - At `if update is None and is_transient_network_error(context.error):`:
   Only a failure with no update behind it is the long poll. A network
   error raised while handling somebody's message means that person asked
-  for something and did not get it, and that is not a blip however
-  transient its cause: it is counted, logged with its traceback, and
-  reported like any other failure.
+  for something and did not get it: since 3.0.0 it is logged with its
+  traceback as a warning, counted, and the person is asked to try again
+  (fault_side, TELEGRAM_SIDE), but it no longer raises a crash alert.
+- At `side = fault_side(context.error)`:
+  See fault_side: only a fault on this code's side is a crash.
 - At `if update is None and isinstance(context.error, Conflict):`:
   The same reasoning for a Conflict: only the poll's own is counted, one
   raised while handling an update is reported like any other failure.

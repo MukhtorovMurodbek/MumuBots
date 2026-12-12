@@ -116,6 +116,86 @@ def _cookiefile_from_text(site: str) -> "str | None":
     return path
 
 
+_cookie_lock = threading.Lock()
+COOKIE_ALERT_EVERY_S = int(os.environ.get("DBOT_COOKIE_ALERT_EVERY_S", str(6 * 3600)))
+_cookie_alerted_at: dict = {}
+
+
+def _sound_cookies(data: bytes) -> bool:
+    text = data.decode("utf-8", "replace")
+    return bool(_COOKIE_HEADER_RE.match(text)) and any(
+        line.count("\t") >= 6 for line in text.splitlines() if line and not line.startswith("# "))
+
+
+def _cookie_copy(shared: str) -> "tuple[str, bytes]":
+    with _cookie_lock, open(shared, "rb") as source:
+        before = source.read()
+    fd, private = tempfile.mkstemp(prefix="cookies-run-", suffix=".txt")
+    with os.fdopen(fd, "wb") as out:
+        out.write(before)
+    return private, before
+
+
+def _fold_back(shared: str, private: str, before: bytes) -> None:
+    try:
+        with open(private, "rb") as source:
+            after = source.read()
+        if after == before or not _sound_cookies(after):
+            return
+        with _cookie_lock:
+            folder = os.path.dirname(os.path.abspath(shared))
+            fd, staged = tempfile.mkstemp(prefix=".cookies-", dir=folder)
+            try:
+                with os.fdopen(fd, "wb") as out:
+                    out.write(after)
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.chmod(staged, os.stat(shared).st_mode & 0o777)
+                os.replace(staged, shared)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(staged)
+                raise
+        logger.info("Refreshed cookies saved back")
+    except OSError as exc:
+        logger.warning("Refreshed cookies not saved back (%s)", type(exc).__name__)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(private)
+
+
+@contextlib.contextmanager
+def _ydl(yt_dlp, opts: dict):
+    shared = opts.get("cookiefile")
+    if not shared:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            yield ydl
+        return
+    private, before = _cookie_copy(shared)
+    try:
+        with yt_dlp.YoutubeDL({**opts, "cookiefile": private}) as ydl:
+            yield ydl
+    finally:
+        _fold_back(shared, private, before)
+
+
+def _cookies_refused(site: str, kind: str) -> None:
+    if not cookiefile_for(site):
+        return
+    now = time.monotonic()
+    if now - _cookie_alerted_at.get(site, -COOKIE_ALERT_EVERY_S) < COOKIE_ALERT_EVERY_S:
+        return
+    _cookie_alerted_at[site] = now
+    label = "the video site" if site == platforms.UNADVERTISED else site
+    logger.warning("Saved cookies for %s were refused (%s)", label, kind)
+    with contextlib.suppress(Exception):
+        import shared_features
+        shared_features.emit_event(
+            "warning", "cookies",
+            f"Saved cookies for {label} were refused ({kind.replace('_', ' ')}). "
+            "If it repeats, export fresh cookies onto the volume.")
+
+
 def cookiefile_for(site: str) -> "str | None":
     for candidate in (SITE_COOKIEFILES.get(site), _cookiefile_from_text(site),
                       COOKIEFILE, _cookiefile_from_text("other")):
@@ -467,7 +547,7 @@ def read_info(url: str) -> dict:
         import yt_dlp
         opts = {"quiet": True, "no_warnings": True, "noplaylist": True, "cachedir": False,
                 "socket_timeout": SOCKET_TIMEOUT_S, **_site_options(url)}
-        with yt_dlp.YoutubeDL(opts) as ydl:
+        with _ydl(yt_dlp, opts) as ydl:
             try:
                 info = ydl.extract_info(url, download=False)
             except Exception as exc:
@@ -514,8 +594,10 @@ def download_video(url: str, out_dir: str, max_mb: int | None = None, cancel=Non
 def _blocked(exc: Exception, site: str) -> Exception:
     lowered = str(exc).lower()
     if any(marker in lowered for marker in BOT_CHECK_MARKERS):
+        _cookies_refused(site, "bot_check")
         return BlockedBySource(str(exc), "bot_check", site)
     if any(marker in lowered for marker in LOGIN_WALL_MARKERS):
+        _cookies_refused(site, "login_required")
         return BlockedBySource(str(exc), "login_required", site)
     return exc
 
@@ -544,7 +626,7 @@ def _download(yt_dlp, url: str, mb: int, outtmpl: str, progress_hook, match_filt
     site = _site_of(url)
     info = _recall_read(url)
     if info is None:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        with _ydl(yt_dlp, ydl_opts) as ydl:
             try:
                 info = ydl.extract_info(url, download=False)
             except Exception as exc:
@@ -568,7 +650,7 @@ def _download(yt_dlp, url: str, mb: int, outtmpl: str, progress_hook, match_filt
     if chosen is not None:
         ydl_opts["format"] = chosen
         logger.info("yt-dlp: %s, %ss, format %s for a %d MB budget", site, info.get("duration"), chosen, mb)
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+    with _ydl(yt_dlp, ydl_opts) as ydl:
         try:
             if site == platforms.UNADVERTISED:
                 info = ydl.extract_info(url, download=True)

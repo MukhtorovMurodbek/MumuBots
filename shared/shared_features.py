@@ -24,7 +24,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ParseMode
-from telegram.error import BadRequest, Conflict, NetworkError, RetryAfter
+from telegram.error import BadRequest, Conflict, Forbidden, NetworkError, RetryAfter
 from telegram.ext import (
     ApplicationHandlerStop, BaseUpdateProcessor, CallbackQueryHandler, CommandHandler, ConversationHandler,
     TypeHandler, filters,
@@ -1556,15 +1556,87 @@ def note_conflict(exc: BaseException) -> None:
         record_error(report)
 
 
-def record_error(exc: BaseException) -> None:
+def record_error(exc: BaseException, update=None) -> None:
     global _error_count
     _error_count += 1
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     _recent_errors.append((stamp, repr(exc)))
     emit_event(
-        "error", "crash", f"Unhandled {type(exc).__name__}: {exc}",
+        "error", "crash", f"Unhandled {type(exc).__name__}: {exc}{fault_context(exc, update)}",
         "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)),
     )
+
+
+CRASH, TELEGRAM_SIDE, PERSON_SIDE, HARMLESS = "crash", "telegram_side", "person_side", "harmless"
+
+HARMLESS_MESSAGES = (
+    "message is not modified", "query is too old", "query id is invalid", "message to edit not found",
+    "message to delete not found", "message can't be deleted", "message can't be edited",
+)
+PERSON_SIDE_MESSAGES = (
+    "file is too big", "bot was blocked by the user", "user is deactivated", "bot was kicked",
+    "bot is not a member", "not enough rights", "have no rights to send", "need administrator rights",
+    "chat_write_forbidden",
+)
+TOO_BIG_MESSAGE = "file is too big"
+
+def _code_root() -> str:
+    for name in ("__main__", "main"):
+        path = getattr(sys.modules.get(name), "__file__", None) or ""
+        if os.path.basename(path) == "main.py":
+            return os.path.dirname(os.path.abspath(path))
+    return os.getcwd()
+
+
+def fault_side(exc: BaseException) -> str:
+    text = str(exc).lower()
+    if isinstance(exc, (BadRequest, Forbidden)):
+        if any(marker in text for marker in HARMLESS_MESSAGES):
+            return HARMLESS
+        if isinstance(exc, Forbidden) or any(marker in text for marker in PERSON_SIDE_MESSAGES):
+            return PERSON_SIDE
+        return CRASH
+    if isinstance(exc, (NetworkError, RetryAfter)):
+        return TELEGRAM_SIDE
+    return CRASH
+
+
+def where_in_code(exc: BaseException) -> "str | None":
+    found, root = None, _code_root()
+    for frame in traceback.extract_tb(exc.__traceback__):
+        path = os.path.abspath(frame.filename)
+        if path.startswith(root + os.sep) and "site-packages" not in path:
+            found = f"{os.path.relpath(path, root)}:{frame.lineno} in {frame.name}"
+    return found
+
+
+def update_kind(update) -> "str | None":
+    if update is None or not hasattr(update, "effective_chat"):
+        return None
+    chat = getattr(update, "effective_chat", None)
+    where = getattr(chat, "type", None) or "no chat"
+    if getattr(update, "callback_query", None) is not None:
+        data = getattr(update.callback_query, "data", None) or ""
+        head = re.match(r"[A-Za-z_]+", data)
+        return f"{where} · button {head.group(0) if head else '?'}"
+    if getattr(update, "inline_query", None) is not None:
+        return "inline query"
+    message = getattr(update, "effective_message", None)
+    if message is None:
+        return where
+    text = getattr(message, "text", None) or ""
+    if text.startswith("/"):
+        command = re.match(r"/[A-Za-z0-9_]+", text)
+        return f"{where} · command {command.group(0) if command else '/'}"
+    for kind in ("photo", "video", "animation", "document", "sticker", "audio", "voice", "video_note"):
+        if getattr(message, kind, None):
+            return f"{where} · {kind}"
+    return f"{where} · {'text' if text else 'message'}"
+
+
+def fault_context(exc: BaseException, update=None) -> str:
+    parts = [part for part in (where_in_code(exc), update_kind(update)) if part]
+    return ("\n" + " · ".join(parts)) if parts else ""
 
 
 def error_summary() -> str:
@@ -1975,6 +2047,21 @@ async def _tell_about_crash(update, context, incident: str) -> None:
         logging.getLogger(__name__).debug("Could not tell anyone about crash %s", incident, exc_info=True)
 
 
+async def _tell_person(update, context, key: str) -> None:
+    chat = getattr(update, "effective_chat", None)
+    user = getattr(update, "effective_user", None)
+    if chat is None or user is None or getattr(chat, "type", "") != "private":
+        return
+    try:
+        lang = await i18n.get_lang(user.id, context)
+    except Exception:
+        lang = "en"
+    try:
+        await context.bot.send_message(chat_id=chat.id, text=i18n.t(lang, key))
+    except Exception:
+        logging.getLogger(__name__).debug("Could not tell the person (%s)", key, exc_info=True)
+
+
 async def error_handler(update, context) -> None:
     if update is None and is_transient_network_error(context.error):
         note_network_blip(context.error)
@@ -1982,10 +2069,28 @@ async def error_handler(update, context) -> None:
     if update is None and isinstance(context.error, Conflict):
         note_conflict(context.error)
         return
+    side = fault_side(context.error)
+    if side == HARMLESS:
+        logging.getLogger(__name__).debug("Harmless Telegram refusal: %s", context.error)
+        return
+    if side == PERSON_SIDE:
+        logging.getLogger(__name__).info(
+            "Refused on the person's side (%s: %s)%s", type(context.error).__name__, context.error,
+            fault_context(context.error, update).replace("\n", " at "))
+        if TOO_BIG_MESSAGE in str(context.error).lower():
+            await _tell_person(update, context, "file_too_big_notice")
+        return
+    if side == TELEGRAM_SIDE:
+        logging.getLogger(__name__).warning(
+            "Telegram did not answer while handling an update (%s: %s)%s", type(context.error).__name__,
+            context.error, fault_context(context.error, update).replace("\n", " at "), exc_info=context.error)
+        note_network_blip(context.error)
+        await _tell_person(update, context, "crash_notice")
+        return
     incident = problems.new_incident()
     logging.getLogger(__name__).error(
         "Unhandled exception while processing an update (incident %s)", incident, exc_info=context.error)
-    record_error(context.error)
+    record_error(context.error, update)
     await _tell_about_crash(update, context, incident)
 
 

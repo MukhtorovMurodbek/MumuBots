@@ -110,6 +110,37 @@ The header http.cookiejar looks for on a cookies.txt's first line.
 The cookie jar for this site: its own file, its own pasted text, then
 the every-site file, then the every-site text. None if there is none.
 
+### `_ydl()`
+
+Every YoutubeDL is made here. With a cookie file, the run gets a private
+copy of it (_cookie_copy) and the saved file is only touched afterwards
+(_fold_back). yt-dlp writes its cookie jar back to the file it was given
+when the run ends, with a plain open(..., "w"): two downloads ending
+together could interleave their writes into the one file, and a container
+stopped mid-write would leave it empty. Either way the next download would
+run with no cookies at all, and nobody would know why.
+
+### `_sound_cookies()`
+
+A cookies.txt header and at least one line with the seven tab-separated
+fields. A copy that fails this is never saved back.
+
+### `_fold_back()`
+
+A changed, sound copy replaces the saved file in one step: written beside
+it, synced, given the same permissions, then os.replace. Runs ending
+together each replace the file whole, so it is always one run's jar,
+the newest to finish. A file the bot cannot write (a read-only mount)
+is logged and left as it is; downloads go on with the old cookies.
+
+### `_cookies_refused()`
+
+The site said "confirm you're not a bot" or asked for a login while saved
+cookies were in use: the cookies were probably logged out, and only fresh
+ones from a browser help. The operator is told once per
+DBOT_COOKIE_ALERT_EVERY_S (6 hours by default), and the site is not named
+in the alert.
+
 _At `PROXY = os.environ.get("DBOT_PROXY") or None`:_
 
 Where the request goes out from. The reason cookies are not always enough:
