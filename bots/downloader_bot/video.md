@@ -246,7 +246,9 @@ Best available: (format, bytes, picture) for the best version within `budget_byt
 picture by `_best_picture_rank` (the shorter side up to BEST_MAX_HEIGHT, standard range before HDR,
 frame rate, bitrate; any codec), each with the best sound that still fits (`_best_sound_rank`: the
 video's own language, not the volume-squashed "drc" copy, then bitrate, uncapped). A higher-bitrate
-HLS copy of the same height wins over the plain file: least compression is what was asked for.
+At the same height and frame rate a version with a stated size wins over one whose size is only
+worked out from its declared bitrate (an HLS copy): on TestBot (2026-12-14) such a copy was estimated
+at 8.9 MB and came to 5.2 MB, and the estimate decides whether the button says ⚡.
 
 ### `best_choice()`
 

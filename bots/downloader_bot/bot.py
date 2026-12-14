@@ -1770,6 +1770,12 @@ async def _large_download(update, context, status, lang, platform: str, url: str
             return False
 
         size = sum(os.path.getsize(path) for path in paths)
+        if best and size <= large_files.FREE_MAX_MB * large_files.MB:
+            await _send_large(update, context, list(zip(resolved.items, paths)), lang, status, as_file=True)
+            await status.delete(context.bot)
+            note_job(True)
+            note_stat("link_site", platform)
+            return True
         mb = max(1, round(size / large_files.MB))
         price = large_files.price_for(size)
         after = await asyncio.to_thread(family_link.spend_stars, user_id, price, "spend",

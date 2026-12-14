@@ -49,11 +49,11 @@ def test_best_prefers_frame_rate_then_bitrate_and_standard_range(video):
     assert video.best_of(info, 500 * MB)[0] == "c+s"
 
 
-def test_best_never_goes_over_its_height_takes_the_higher_bitrate_and_skips_compressed_or_dubbed_sound(video, monkeypatch):
+def test_best_never_goes_over_its_height_trusts_a_stated_size_and_skips_compressed_or_dubbed_sound(video, monkeypatch):
     monkeypatch.setattr(video, "BEST_MAX_HEIGHT", 1440)
     assert video.quality_of(video.best_of(SHORT, 500 * MB)[2]) == 1080
     chosen, _, _ = video.best_of(REAL, 500 * MB)
-    assert chosen == "270+140-20"
+    assert chosen == "137+140-20"
 
 
 def test_the_choice_says_whether_it_is_free(video):
@@ -243,3 +243,43 @@ def test_details_from_a_real_file(video, tmp_path):
     found = video.parse_details(asyncio.run(video.details(str(path))))
     assert found["size"] == "320×240" and found["fps"] == "25" and found["audio_codec"] == "aac"
     assert found["format"] == "mp4"
+
+
+def test_a_paid_best_that_arrives_small_is_sent_free(picker, resolvers, monkeypatch, tmp_path):
+    bot, _ = picker
+    path = tmp_path / "x.mp4"
+    path.write_bytes(b"\0" * 1024)
+    sent, asked = [], {}
+
+    async def resolve(platform, url, max_mb=None, height=None, exact=False, sound=False, best=False):
+        asked.update(url=url, best=best, max_mb=max_mb)
+        return resolvers.Resolved(SITE, "ytdlp", [resolvers.MediaItem("video", path=str(path), filename="x.mp4")])
+
+    async def download(item, max_mb=None):
+        return item.path
+
+    async def send_large(update, context, items, lang, status=None, as_file=False):
+        sent.append(as_file)
+
+    def must_not(*_a, **_k):
+        raise AssertionError("nothing is charged for a file within the free limit")
+
+    async def yes(*_a, **_k):
+        return True
+
+    monkeypatch.setattr(bot.large_files, "available", lambda chat_id: True)
+    monkeypatch.setattr(bot, "get_large_files_enabled", lambda user_id: True)
+    monkeypatch.setattr(bot.family_link, "star_balance", lambda user_id: 10 ** 6)
+    monkeypatch.setattr(bot.family_link, "spend_stars", must_not)
+    monkeypatch.setattr(bot, "_make_room", lambda mb: None)
+    monkeypatch.setattr(bot, "_disk_room", lambda mb: True)
+    monkeypatch.setattr(bot, "_hold_disk", lambda mb: None)
+    monkeypatch.setattr(bot.resources, "release_disk", lambda held: None)
+    monkeypatch.setattr(bot.resolvers, "resolve", resolve)
+    monkeypatch.setattr(bot.resolvers, "download", download)
+    monkeypatch.setattr(bot, "_send_large", send_large)
+    monkeypatch.setattr(bot, "note_job", lambda *a, **k: None)
+    monkeypatch.setattr(bot, "note_stat", lambda *a, **k: None)
+    status = FakeLive("")
+    assert asyncio.run(bot._large_download(update_for(), context_for(), status, "en", SITE, LINK + "#bestpaid"))
+    assert asked["best"] is True and asked["url"] == LINK and sent == [True] and status.deleted

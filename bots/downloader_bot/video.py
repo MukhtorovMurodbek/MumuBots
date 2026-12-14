@@ -431,7 +431,8 @@ def _standard_range(fmt: dict) -> bool:
 
 
 def _best_picture_rank(fmt: dict) -> tuple:
-    return (quality_of(fmt), _standard_range(fmt), fmt.get("fps") or 0, fmt.get("tbr") or 0)
+    return (quality_of(fmt), _standard_range(fmt), fmt.get("fps") or 0, bool(fmt.get("filesize")),
+            fmt.get("tbr") or 0)
 
 
 def _best_sound_rank(fmt: dict) -> tuple:

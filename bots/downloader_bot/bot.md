@@ -1090,7 +1090,9 @@ available", the groups' old "Best" renamed "Auto", and a note that it always arr
   versions: the relays' lists hold H.264 up to 1080p, which the other buttons already cover.
 - **The marks.** `#best` (fits the free limit) and `#bestpaid` (over it). A paid one goes straight to
   `_large_download`, which fetches it with the large limit: fetched with the free limit first, yt-dlp
-  would quietly pick a lower version that fits, not the one the button promised. On the relays
+  would quietly pick a lower version that fits, not the one the button promised. A size the site
+  only estimated can be wrong: when the file that arrives fits the free limit after all, it is sent
+  free and nothing is charged. On the relays
   (cobalt, Invidious) a Best link gets what they have, as a file.
 - **Groups and channels.** "🏆 Best available (as a file)" as its own row above Auto / 720p / 480p /
   360p, stored as `"best"`. Large files are for private chats only, so there it is the best version
