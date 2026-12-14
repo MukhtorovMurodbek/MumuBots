@@ -171,27 +171,24 @@ def test_strangers_stop_at_managerbots_outer_wall(monkeypatch):
     bot = load("manager_bot", "bot")
     from telegram.ext import ApplicationHandlerStop
     monkeypatch.setattr(bot, "ADMIN_IDS", {42})
-    guarded = []
+    handled = []
 
-    async def guard(update, context):
-        guarded.append(update.effective_user.id)
-        return False
+    async def from_stranger(update, context, admin_ids, bots):
+        handled.append(update.effective_user.id if update.effective_user else None)
+        if update.message == "boom":
+            raise RuntimeError("the contact flow failed")
 
-    monkeypatch.setattr(bot, "guard", guard)
-    answered = []
-
-    async def answer(*args, **kwargs):
-        answered.append(True)
-
+    monkeypatch.setattr(bot.contact, "from_stranger", from_stranger)
     operator = SimpleNamespace(effective_user=SimpleNamespace(id=42), message=object(), callback_query=None)
     assert asyncio.run(bot.strangers_stop_here(operator, None)) is None
     for update in (SimpleNamespace(effective_user=SimpleNamespace(id=7), message=object(), callback_query=None),
+                   SimpleNamespace(effective_user=SimpleNamespace(id=7), message="boom", callback_query=None),
                    SimpleNamespace(effective_user=SimpleNamespace(id=7), message=None,
-                                   callback_query=SimpleNamespace(answer=answer)),
+                                   callback_query=SimpleNamespace()),
                    SimpleNamespace(effective_user=None, message=None, callback_query=None)):
         with pytest.raises(ApplicationHandlerStop):
             asyncio.run(bot.strangers_stop_here(update, None))
-    assert guarded == [7] and answered == [True]
+    assert handled == [7, 7, 7, None]
 
 
 def test_no_plain_copy_of_the_database_goes_to_telegram_in_production(monkeypatch):

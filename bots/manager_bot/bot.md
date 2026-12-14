@@ -26,8 +26,9 @@ answers for all of them:
   matter whether ConvertBot itself is even running.
 ```
 
-Nothing here is reachable by anyone but the ids in MBOT_ADMIN_ID. A stranger
-who finds this bot gets one flat sentence and nothing else -- and the operator is told they turned up.
+Nothing here is reachable by anyone but the ids in MBOT_ADMIN_ID. Since 3.0.0
+anybody else who writes here reaches the operator instead (contact.py): their
+messages are copied to the operator, and nothing else of this bot answers them.
 
 Env vars: MBOT_TOKEN, MBOT_USERNAME (no @), MBOT_ADMIN_ID (required -- with
 it empty the bot refuses to start rather than run wide open), DATABASE_URL
@@ -183,6 +184,12 @@ and the operator is told about them the first time.
 Before every other handler (group -100): an update from anybody but the operator goes
 no further, whatever it is. Every command still calls guard() as well; this is the wall
 behind a new command, button or handler that forgets to.
+
+Since 3.0.0 the wall is also the door: contact.from_stranger() handles the whole of
+a stranger's update here (the contact flow, /start, /privacy), and the update still
+stops, so no operator command, button or text handler ever sees it. A failure in the
+contact flow is logged and the update stops all the same. guard()'s stranger alert
+is no longer reached by a stranger in practice; it stays as the second wall.
 
 ## Sending
 
@@ -1480,9 +1487,10 @@ has it (/run reaches them too, but only by naming the bot and the
 command), and they were dropped in 1.7.0 as "reachable through /run",
 which is how a command becomes one nobody is offered.
 
-_At `STRANGER_COMMANDS = [`:_
+### `stranger_commands()`
 
-And what anybody else gets, which is the truth: one command, and it says no.
+And what anybody else gets: /start and /privacy, in their language (en by default,
+uz and ru by language_code). Until 3.0.0 it was one command that said no.
 The list above was going up at the default scope, so a stranger who found
 the private bot was handed a menu reading /sql, /backup, /restart. Every one
 of them refuses them -- guard() is the thing that decides, not the menu --
@@ -1491,7 +1499,7 @@ reason to publish it.
 
 ### `_publish_commands()`
 
-The full menu in each admin's chat, and one line for everybody else.
+The full menu in each admin's chat, and the contact menu for everybody else.
 
 Never raises. set_my_commands for a chat Telegram has never seen fails,
 and an admin who has not opened the bot yet is exactly that chat --
@@ -1503,15 +1511,19 @@ because ManagerBot's default scope is a refusal rather than a shorter menu.
   Scopes nothing here writes, cleared so they cannot outrank the ones it
   does -- see \_UNOWNED_SCOPES in the public bots' shared_features.py.
 
-_At `SHORT_DESCRIPTION = "A private bot. It looks after one person's other bots."`:_
+_At `SHORT_DESCRIPTION = i18n.t("en", "short_description")`:_
 
 The two lines a stranger meets before they press anything: the blurb beside
 the bot in search results, and what an empty chat shows above the Start
 button. The four public bots have had these since v1.4.0 and ManagerBot was
 skipped, on the reasoning that a private bot with one user has no audience
 for them. That is the wrong way round -- the operator is the one person who never reads them, and the stranger who has just found a bot called
-"mumu manager" is exactly who they are for. Untranslated, like everything
-else here: whoever is reading them is not a user of this bot.
+"mumu manager" is exactly who they are for. Since 3.0.0 the stranger is a user
+(the contact bot), so the texts are in en, uz and ru (i18n.py).
+
+### `_family_usernames()`
+
+The public bots' usernames, for the description and the contact welcome.
 
 ### `_description()`
 

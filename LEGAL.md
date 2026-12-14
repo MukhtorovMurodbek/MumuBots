@@ -4,10 +4,11 @@ For the four public bots: **StickerBot**, **ConvertBot**, **DownloaderBot** and
 **AnonBot**. Each bot's `/privacy` and `/terms` are the short versions, in
 English, Uzbek and Russian, and link to their own sections below. The shared
 sections apply to all four; a bot's own section adds what is particular to it.
+**ManagerBot**, the contact bot, has [its own short section](#managerbot-contact-privacy).
 
 **Operator contact:** mukhtorovmurodbek@gmail.com
 
-_Last reviewed: 23 November 2026._
+_Last reviewed: 14 December 2026._
 
 **Privacy:** [every bot](#privacy-every-bot) ·
 [StickerBot](#stickerbot-privacy) · [ConvertBot](#convertbot-privacy) ·
@@ -396,6 +397,23 @@ For an inbox holder, erasing invalidates the link — permanently, including eve
 copy of it anybody has posted — and open conversations stop being routable, so
 neither side can reply into them again. Messages already sent are untouched:
 they were never held here, and each side deletes their own copy.
+
+## ManagerBot (contact) privacy
+
+ManagerBot runs the bots for the operator, and anybody else who writes to it
+reaches the operator through it.
+
+- **What happens to a message.** It is copied straight into the operator's
+  Telegram chat, together with the sender's name, @username and Telegram ID,
+  so that a reply can be sent back. A reply is copied back the same way,
+  without the operator's account being shown.
+- **What is held: nothing.** No copy of the message, no list of who wrote,
+  no record of the conversation and no chosen language. The sender's ID
+  travels inside the copied message in the operator's chat, which is how a
+  reply finds its way. For a few minutes, in memory only, the bot counts how
+  many messages each sender has just sent, to stop a flood; a restart clears it.
+- **Where it lives.** Only in the two Telegram chats, where each side can
+  delete its own copy. Telegram's own terms apply to both.
 
 ---
 

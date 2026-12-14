@@ -37,8 +37,10 @@ from telegram.ext import (
     filters,
 )
 
+import contact
 import db
 import family_link
+import i18n
 import lifecycle
 import offline_key
 import problems
@@ -175,11 +177,10 @@ async def strangers_stop_here(update: Update, context: ContextTypes.DEFAULT_TYPE
     user = update.effective_user
     if user is not None and is_admin(user.id):
         return
-    if update.message is not None and user is not None:
-        await guard(update, context)
-    elif update.callback_query is not None:
-        with contextlib.suppress(Exception):
-            await update.callback_query.answer()
+    try:
+        await contact.from_stranger(update, context, ADMIN_IDS, _family_usernames())
+    except Exception:
+        logger.warning("A message to the contact bot was not handled.", exc_info=True)
     raise ApplicationHandlerStop
 
 
@@ -2807,6 +2808,9 @@ HELP = f"""👪 <b>ManagerBot</b> — the family's manager.
 /feedback [instant|nightly] — what people sent with /feedback (read only: it
     names nobody, so there is nobody to answer), and whether each one arrives
     here at once or with the 22:00 report
+Anyone else who writes here reaches the operator: each message arrives copied,
+    with a 👤 button naming its sender; a reply to it (swipe or Reply) is copied
+    back to that person, without the operator's name. Nothing about it is stored.
 
 <b>Money</b>
 /balance [id] [±n|=n] — see or change a credit balance
@@ -3639,14 +3643,19 @@ BOT_COMMANDS = [
     BotCommand("help", "What all of this does"),
 ]
 
-STRANGER_COMMANDS = [
-    BotCommand("start", "what this bot is"),
-]
+def stranger_commands(lang: str) -> list:
+    return [BotCommand("start", i18n.t(lang, "menu_start")),
+            BotCommand("privacy", i18n.t(lang, "menu_privacy"))]
+
+
+STRANGER_COMMANDS = stranger_commands("en")
 
 
 async def _publish_commands(application):
     try:
         await application.bot.set_my_commands(STRANGER_COMMANDS)
+        for lang in ("uz", "ru"):
+            await application.bot.set_my_commands(stranger_commands(lang), language_code=lang)
     except Exception:
         logger.warning("Couldn't publish the public command menu.", exc_info=True)
     for admin_id in sorted(ADMIN_IDS):
@@ -3666,27 +3675,28 @@ async def _publish_commands(application):
             logger.debug("Couldn't clear the %s menu.", scope.__name__, exc_info=True)
 
 
-SHORT_DESCRIPTION = "A private bot. It looks after one person's other bots."
+SHORT_DESCRIPTION = i18n.t("en", "short_description")
 
 
-def _description() -> str:
-    siblings = ", ".join(
+def _family_usernames() -> str:
+    return ", ".join(
         "@" + USERNAME_ALIASES[bot["id"]][0]
         for bot in CHILDREN if USERNAME_ALIASES.get(bot["id"])
     )
-    return (
-        "This bot is not for general use and does not answer strangers. It "
-        "watches the public bots in this family — whether they are up, what "
-        "they are doing, and when one of them breaks — and takes commands "
-        "from their operator only.\n\n"
-        f"The bots it looks after: {siblings}."
-    )
+
+
+def _description(lang: str = "en") -> str:
+    return i18n.t(lang, "description", bots=_family_usernames())
 
 
 async def _publish_profile(application):
     try:
         await application.bot.set_my_short_description(SHORT_DESCRIPTION)
         await application.bot.set_my_description(_description())
+        for lang in ("uz", "ru"):
+            await application.bot.set_my_short_description(i18n.t(lang, "short_description"),
+                                                           language_code=lang)
+            await application.bot.set_my_description(_description(lang), language_code=lang)
     except Exception:
         logger.warning("Couldn't publish ManagerBot's profile text.", exc_info=True)
 
@@ -3726,6 +3736,8 @@ def main():
     lifecycle.install(app, BOT_NAME, ADMIN_IDS)
     app.add_error_handler(error_handler)
     app.add_handler(TypeHandler(Update, strangers_stop_here), group=-100)
+    app.add_handler(MessageHandler(filters.REPLY & filters.ChatType.PRIVATE, contact.operator_reply),
+                    group=-50)
     app.add_handler(TypeHandler(Update, track_activity), group=-3)
 
     app.add_handler(CommandHandler(["start", "help"], start_command))
@@ -3783,6 +3795,7 @@ def main():
     app.add_handler(CallbackQueryHandler(promo_button, pattern=PROMO_BUTTON_PATTERN))
     app.add_handler(CallbackQueryHandler(log_pick_button, pattern=r"^logpick:"))
     app.add_handler(CallbackQueryHandler(feedback_mode_button, pattern=r"^fbmode:"))
+    app.add_handler(CallbackQueryHandler(contact.sender_button, pattern=r"^ct:\d+$"))
     app.add_handler(MessageHandler(filters.COMMAND, unknown_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, plain_text))
 
