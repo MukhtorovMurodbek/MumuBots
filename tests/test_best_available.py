@@ -5,11 +5,10 @@ import asyncio
 import contextlib
 import shutil
 import subprocess
-from types import SimpleNamespace
 
 import pytest
 
-from conftest import load, unadvertised
+from conftest import load
 from test_quality_picker import (LINK, MB, REAL, SHORT, SITE, FakeLive, _fmt, context_for, found_card, offered,
                                  picker, update_for)
 
