@@ -58,7 +58,8 @@ Whether a stored row is a channel's (a group's row has no kind).
 
 ### `apply()`
 
-The settings after one tap, or None for a tap that means nothing. Never changes `settings`.
+The settings after one tap, or None for a tap that means nothing. Never changes `settings`. The quality takes the same values as a group's (groups.py), `"best"` included; a channel
+set to Best available always posts files.
 
 ### `parse()`
 

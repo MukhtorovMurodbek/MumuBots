@@ -3,6 +3,7 @@ import groups
 KIND = "channel"
 PLATFORMS = groups.PLATFORMS
 QUALITIES = groups.QUALITIES
+BEST = groups.BEST
 LANGS = ("en", "uz", "ru")
 TOGGLES = ("on", "as_file", "credit", "repost")
 
@@ -50,6 +51,8 @@ def apply(settings: dict, action: str, value: str = "") -> "dict | None":
             changed["platforms"].remove(value)
         else:
             changed["platforms"] = [p for p in PLATFORMS if p in changed["platforms"] or p == value]
+    elif action == "q" and value == BEST:
+        changed["quality"] = BEST
     elif action == "q" and value.isdigit() and int(value) in QUALITIES:
         changed["quality"] = int(value)
     else:

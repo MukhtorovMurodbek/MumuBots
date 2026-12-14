@@ -1070,6 +1070,61 @@ the video's picture, a button per quality, and one for the sound -- in private c
 
 (link, height, exact, sound) from a link that may carry a pick: `#q720` exactly that quality,
 `#upto480` a group's cap, `#sound` just the sound. `_split_height` is the same without the sound.
+A Best-available mark (below) comes off first, so every route gets the plain link.
+
+## Best available (3.0.0)
+
+Asked for on 2026-12-14: a preset for the least compressed video, sound and frame rate, after a
+complaint that TikTok downloads were not sharp. (TikTok's routes already send the best file TikTok
+lists; what looks soft is TikTok's own bitrate, or Telegram playing a lower quality of a video in
+the chat. The ℹ️ Details button below shows which.) The operator's choices: the name "Best
+available", the groups' old "Best" renamed "Auto", and a note that it always arrives as a file.
+
+- **What it fetches.** `video.best_of`: the tallest picture up to DBOT_BEST_MAX_HEIGHT (2160), then
+  standard range over HDR (HDR looks washed out on most phones), then frame rate, then bitrate, in
+  any codec; and the best sound with no cap. Above 1080p the site offers only VP9 or AV1, which
+  some Telegram apps can't play inside the chat, so it is always sent as a document
+  (`lossless_override=True`), and the "as a video" switch is never offered under it (`spent`).
+- **The card.** A first row, "🏆 Best available · 2160p60 · 300 MB", ⚡ when it is over the free
+  limit, and a line in the caption saying it arrives as a file. Offered only when yt-dlp listed the
+  versions: the relays' lists hold H.264 up to 1080p, which the other buttons already cover.
+- **The marks.** `#best` (fits the free limit) and `#bestpaid` (over it). A paid one goes straight to
+  `_large_download`, which fetches it with the large limit: fetched with the free limit first, yt-dlp
+  would quietly pick a lower version that fits, not the one the button promised. On the relays
+  (cobalt, Invidious) a Best link gets what they have, as a file.
+- **Groups and channels.** "🏆 Best available (as a file)" as its own row above Auto / 720p / 480p /
+  360p, stored as `"best"`. Large files are for private chats only, so there it is the best version
+  within the free limit.
+
+### `_with_best()`, `_split_best()`
+
+The Best-available mark on a link, and (link, best, paid) back from one.
+
+### `_with_group_quality()`
+
+A group's or channel's quality on a link: `#best`, `#upto720`, or nothing for Auto (0).
+
+### `_best_label()`
+
+The card's Best button: the quality, with the frame rate after it when over 30, and the size.
+
+## The ℹ️ Details button (3.0.0)
+
+Asked for with Best available: a small button that shows the delivered file's resolution, frame
+rate, video and audio codec and bitrate, and file format. It is read off the file that was sent
+(`video.details`, one ffprobe), not off the site's list, so it is true on every route: what TikTok
+really sent, what a relay sent.
+
+- **Nothing is stored.** The numbers travel in the button's own callback data
+  (`dt:1920x1080:30:2500:h264:128:aac:mp4:10240`, at most 64 bytes); the tap answers with an alert.
+  The delivery's memory keeps the same string, so the button survives when other buttons change.
+- **Where.** Under a single video or sound file in a private chat, and under the "charged" message of
+  a large file. Not under an album (Telegram puts no buttons on one), not in groups or channels (they
+  have no buttons), and not under a resend from a stored file id (there is no file to read).
+
+### `_details_row()`, `_details_text()`, `details_callback()`
+
+The button, when the string reads back; the alert text, cut to Telegram's 200 characters.
 
 ### `_audio_filename()`
 

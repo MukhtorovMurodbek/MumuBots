@@ -451,7 +451,7 @@ def test_every_route_takes_just_the_sound(resolvers, video, monkeypatch):
     assert sound["clen"] == str(MB)
     seen = {}
 
-    def download_video(url, out_dir, max_mb=None, cancel=None, height=None, exact=False, sound=False):
+    def download_video(url, out_dir, max_mb=None, cancel=None, height=None, exact=False, sound=False, best=False):
         seen["sound"] = sound
         return out_dir + "/x.m4a"
 
@@ -476,7 +476,7 @@ def test_the_sound_comes_as_an_audio_file_with_the_title_and_skips_the_caches(pi
     async def must_not_async(*_a, **_k):
         must_not()
 
-    async def resolve(platform, url, max_mb=None, height=None, exact=False, sound=False):
+    async def resolve(platform, url, max_mb=None, height=None, exact=False, sound=False, best=False):
         assert sound and url == LINK
         return resolvers.Resolved(SITE, "ytdlp", [resolvers.MediaItem("audio", path=str(path),
                                                                            filename="x.m4a")])

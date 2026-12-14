@@ -49,7 +49,9 @@ Whether a tap on `action` is for the group's admins only.
 ### `apply()`
 
 The settings after one tap, or None for a tap that means nothing (an old or made-up
-button). Never changes `settings` itself.
+button). Never changes `settings` itself. The quality is 0 (Auto: the highest that plays
+inside the chat, up to 1080p; shown as "Best" until 3.0.0), `"best"` (Best available, as a
+file, since 3.0.0), or a height.
 
 ### `parse()`
 

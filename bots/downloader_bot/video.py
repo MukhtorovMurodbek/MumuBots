@@ -24,6 +24,7 @@ MAX_DOWNLOAD_MB = int(os.environ.get("DBOT_MAX_DOWNLOAD_MB", "48"))
 MAX_DURATION_S = int(os.environ.get("DBOT_MAX_DURATION_SECONDS", "10800"))
 
 MAX_HEIGHT = int(os.environ.get("DBOT_MAX_HEIGHT") or 1080)
+BEST_MAX_HEIGHT = int(os.environ.get("DBOT_BEST_MAX_HEIGHT") or 2160)
 FRAGMENTS_AT_ONCE = max(1, int(os.environ.get("DBOT_YTDLP_FRAGMENTS") or 4))
 SIZE_MARGIN = 0.96
 
@@ -406,7 +407,8 @@ def choices_of(info: dict, free_bytes: int, paid_bytes: int = 0) -> dict:
     audio = _choice_format(formats, AUDIO, duration)
     fits = audio is not None and audio[1] is not None and audio[1] <= free_bytes * SIZE_MARGIN
     return {"qualities": free[-PICK_MAX_QUALITIES:] + paid[:PICK_MAX_QUALITIES],
-            "audio": audio[1] if fits else None}
+            "audio": audio[1] if fits else None,
+            "best": best_choice(info, free_bytes, paid_bytes)}
 
 
 def pick_choice(info: dict, choice, budget_bytes: int) -> str:
@@ -419,6 +421,57 @@ def pick_choice(info: dict, choice, budget_bytes: int) -> str:
     if chosen[1] is not None and chosen[1] > budget_bytes * SIZE_MARGIN:
         raise TooLarge(f"The {what} is over this bot's {budget_bytes // (1024 * 1024)} MB limit.")
     return chosen[0]
+
+
+BEST = "best"
+
+
+def _standard_range(fmt: dict) -> bool:
+    return str(fmt.get("dynamic_range") or "SDR").upper() == "SDR"
+
+
+def _best_picture_rank(fmt: dict) -> tuple:
+    return (quality_of(fmt), _standard_range(fmt), fmt.get("fps") or 0, fmt.get("tbr") or 0)
+
+
+def _best_sound_rank(fmt: dict) -> tuple:
+    own = (fmt.get("language_preference") or 0) >= 0
+    compressed = "drc" in str(fmt.get("format_id") or "").lower()
+    return own, not compressed, fmt.get("abr") or fmt.get("tbr") or 0
+
+
+def best_of(info: dict, budget_bytes: float) -> "tuple[str, int, dict] | None":
+    duration = info.get("duration") or 0
+    formats = [fmt for fmt in info.get("formats") or () if _wanted(fmt)]
+    room = budget_bytes * SIZE_MARGIN
+    sounds = sorted((fmt for fmt in formats if _has(fmt, "acodec") and not _has(fmt, "vcodec")),
+                    key=_best_sound_rank, reverse=True)
+    pictures = sorted((fmt for fmt in formats
+                       if _has(fmt, "vcodec") and 0 < quality_of(fmt) <= BEST_MAX_HEIGHT),
+                      key=_best_picture_rank, reverse=True)
+    for picture in pictures:
+        size = _size_of(picture, duration)
+        if size is None:
+            continue
+        if _has(picture, "acodec"):
+            if size <= room:
+                return picture["format_id"], size, picture
+            continue
+        for sound in sounds:
+            extra = _size_of(sound, duration)
+            if extra is not None and size + extra <= room:
+                return f"{picture['format_id']}+{sound['format_id']}", size + extra, picture
+    return None
+
+
+def best_choice(info: dict, free_bytes: int, paid_bytes: int = 0) -> "tuple[int, int, int, bool] | None":
+    found = best_of(info, max(free_bytes, paid_bytes))
+    if found is None:
+        return None
+    _, size, picture = found
+    fps = picture.get("fps")
+    fps = int(round(fps)) if isinstance(fps, (int, float)) and not isinstance(fps, bool) and fps > 0 else 0
+    return quality_of(picture), fps, size, size <= free_bytes * SIZE_MARGIN
 
 
 def sizes_known(info: dict) -> bool:
@@ -562,7 +615,8 @@ def read_info(url: str) -> dict:
 
 
 def download_video(url: str, out_dir: str, max_mb: int | None = None, cancel=None,
-                   height: "int | None" = None, exact: bool = False, sound: bool = False) -> str:
+                   height: "int | None" = None, exact: bool = False, sound: bool = False,
+                   best: bool = False) -> str:
     mb = MAX_DOWNLOAD_MB if max_mb is None else max_mb
     with _slot():
         import yt_dlp
@@ -581,7 +635,7 @@ def download_video(url: str, out_dir: str, max_mb: int | None = None, cancel=Non
 
         path = None
         try:
-            path = _download(yt_dlp, url, mb, outtmpl, stop_if_asked, match_filter, height, exact, sound)
+            path = _download(yt_dlp, url, mb, outtmpl, stop_if_asked, match_filter, height, exact, sound, best)
             stop_if_asked()
             return path
         except BaseException:
@@ -603,7 +657,8 @@ def _blocked(exc: Exception, site: str) -> Exception:
 
 
 def _download(yt_dlp, url: str, mb: int, outtmpl: str, progress_hook, match_filter,
-              height: "int | None" = None, exact: bool = False, sound: bool = False) -> str:
+              height: "int | None" = None, exact: bool = False, sound: bool = False,
+              best: bool = False) -> str:
     ydl_opts = {
         "outtmpl": outtmpl,
         "format": _format_selector(mb),
@@ -641,6 +696,9 @@ def _download(yt_dlp, url: str, mb: int, outtmpl: str, progress_hook, match_filt
         raise TooLarge(f"Not fetched: {too_long} minutes.")
     if sound:
         chosen = pick_choice(info, AUDIO, mb * 1024 * 1024)
+    elif best:
+        found = best_of(info, mb * 1024 * 1024)
+        chosen = None if found is None else found[0]
     elif exact and height is not None:
         chosen = pick_choice(info, height, mb * 1024 * 1024)
     else:
@@ -776,7 +834,7 @@ async def _read_capped(stream, limit: int) -> "bytes | None":
             return None
 
 
-async def probe(path: str, run: "ProbeRun | None" = None) -> "VideoShape | None":
+async def _ffprobe_json(path: str, select: "list[str]", entries: str, run: "ProbeRun | None" = None):
     argv = _ffprobe_argv()
     if argv is None:
         return None
@@ -788,9 +846,8 @@ async def probe(path: str, run: "ProbeRun | None" = None) -> "VideoShape | None"
     try:
         process = await asyncio.create_subprocess_exec(
             *sandbox.wrap([
-                *argv, "-v", "error", "-protocol_whitelist", "file", "-select_streams", "v:0",
-                "-show_entries",
-                "stream=width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation:format=duration",
+                *argv, "-v", "error", "-protocol_whitelist", "file", *select,
+                "-show_entries", entries,
                 "-of", "json", "file:" + str(path)], read=[os.path.dirname(os.path.abspath(str(path)))]),
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL)
@@ -807,7 +864,7 @@ async def probe(path: str, run: "ProbeRun | None" = None) -> "VideoShape | None"
             return None
         if process.returncode != 0:
             return None
-        return shape_from_ffprobe(json.loads(output))
+        return json.loads(output)
     except asyncio.TimeoutError:
         if run is not None:
             run.timed_out = True
@@ -828,3 +885,95 @@ async def probe(path: str, run: "ProbeRun | None" = None) -> "VideoShape | None"
                 pass
         if run is not None:
             run.spent += time.monotonic() - started
+
+
+async def probe(path: str, run: "ProbeRun | None" = None) -> "VideoShape | None":
+    data = await _ffprobe_json(
+        path, ["-select_streams", "v:0"],
+        "stream=width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation:format=duration",
+        run)
+    return None if data is None else shape_from_ffprobe(data)
+
+
+DETAILS_PREFIX = "dt:"
+CALLBACK_DATA_MAX = 64
+
+
+def _whole(value, limit: int) -> int:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(number) or number <= 0:
+        return 0
+    return min(int(round(number)), limit)
+
+
+def _rate(value) -> str:
+    if not isinstance(value, str) or value.count("/") != 1:
+        return "0"
+    try:
+        top, bottom = (float(part) for part in value.split("/"))
+    except ValueError:
+        return "0"
+    if bottom <= 0 or not math.isfinite(top / bottom) or not 0 < top / bottom <= 1000:
+        return "0"
+    return f"{top / bottom:.2f}".rstrip("0").rstrip(".")
+
+
+def _codec(value) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())[:6] or "-"
+
+
+def details_from_ffprobe(data, ext: str) -> "str | None":
+    try:
+        streams = [stream for stream in data.get("streams") or () if isinstance(stream, dict)]
+        container = data.get("format") or {}
+    except AttributeError:
+        return None
+    picture = next((stream for stream in streams if stream.get("codec_type") == "video"
+                    and not (stream.get("disposition") or {}).get("attached_pic")), None)
+    sound = next((stream for stream in streams if stream.get("codec_type") == "audio"), None)
+    if picture is None and sound is None:
+        return None
+    sound_kbps = _whole(sound.get("bit_rate"), 99999 * 1000) // 1000 if sound else 0
+    picture_kbps = _whole(picture.get("bit_rate"), 999999 * 1000) // 1000 if picture else 0
+    if picture is not None and not picture_kbps:
+        total = _whole(container.get("bit_rate"), 999999 * 1000) // 1000
+        picture_kbps = max(0, total - sound_kbps)
+    width = _side(picture.get("width")) if picture else None
+    height = _side(picture.get("height")) if picture else None
+    fields = [
+        f"{width}x{height}" if width and height else "-",
+        _rate(picture.get("avg_frame_rate") if picture else None) if picture else "0",
+        str(picture_kbps), _codec(picture.get("codec_name")) if picture else "-",
+        str(sound_kbps), _codec(sound.get("codec_name")) if sound else "-",
+        _codec(ext.lstrip(".")) if ext else "-",
+        str(_whole(container.get("size"), 9999999 * 1024) // 1024),
+    ]
+    code = DETAILS_PREFIX + ":".join(fields)
+    return code if len(code.encode()) <= CALLBACK_DATA_MAX else None
+
+
+def parse_details(code: str) -> "dict | None":
+    if not isinstance(code, str) or not code.startswith(DETAILS_PREFIX):
+        return None
+    fields = code[len(DETAILS_PREFIX):].split(":")
+    if len(fields) != 8:
+        return None
+    size, fps, video_kbps, video_codec, audio_kbps, audio_codec, ext, kb = fields
+    if not all(part.isdigit() for part in (video_kbps, audio_kbps, kb)):
+        return None
+    return {"size": None if size == "-" else size.replace("x", "×"), "fps": fps,
+            "video_kbps": int(video_kbps), "video_codec": None if video_codec == "-" else video_codec,
+            "audio_kbps": int(audio_kbps), "audio_codec": None if audio_codec == "-" else audio_codec,
+            "format": None if ext == "-" else ext, "kb": int(kb)}
+
+
+async def details(path: str, run: "ProbeRun | None" = None) -> "str | None":
+    data = await _ffprobe_json(
+        path, [],
+        "stream=codec_type,codec_name,width,height,avg_frame_rate,bit_rate:stream_disposition=attached_pic"
+        ":format=bit_rate,size",
+        run)
+    return None if data is None else details_from_ffprobe(data, os.path.splitext(str(path))[1])

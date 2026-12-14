@@ -1,7 +1,8 @@
 import platforms
 
 PLATFORMS = ("instagram", "tiktok", "twitter", "pinterest", "reddit", platforms.UNADVERTISED)
-QUALITIES = (0, 720, 480, 360)
+BEST = "best"
+QUALITIES = (0, BEST, 720, 480, 360)
 
 DEFAULTS = {
     "on": True,
@@ -42,6 +43,8 @@ def apply(settings: dict, action: str, value: str = "") -> "dict | None":
             changed["platforms"].remove(value)
         else:
             changed["platforms"] = [p for p in PLATFORMS if p in changed["platforms"] or p == value]
+    elif action == "q" and value == BEST:
+        changed["quality"] = BEST
     elif action == "q" and value.isdigit() and int(value) in QUALITIES:
         changed["quality"] = int(value)
     else:

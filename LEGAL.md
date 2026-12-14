@@ -313,7 +313,9 @@ Reddit or X and sends back the media behind it. Everything under
   nobody uses are deleted after 90 days. A reference is not about anyone: it holds
   no user id, chat, username, link, platform name or caption, and the scrambled
   name cannot be turned back into the link.
-- **The links of a person's last five downloads**, and of the last five links a
+- **The links of a person's last five downloads** (with the sent file's
+  resolution, frame rate, codecs, bitrates and size, for its ℹ️ Details button),
+  and of the last five links a
   quality was asked for (with the video's title), so the buttons under them work,
   until they have not used the bot for 12 hours. Every link is cut down to the address of
   the post before the bot does anything else with it: the share-tracking parts that

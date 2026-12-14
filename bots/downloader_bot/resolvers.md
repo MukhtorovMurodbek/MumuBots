@@ -724,7 +724,8 @@ except for the routes that fetch the file while they resolve it (yt-dlp, and the
 
 Walk the chain until something produces media, with `max_mb` as the
 ceiling for anything downloaded on the way, and `height` the picture height
-(see \_HEIGHT).
+(see \_HEIGHT). `best` asks yt-dlp for Best available (`video.best_of`); the
+other routes take it as no height.
 
 _At `MAX_ITEMS_PER_POST = max(1, int(os.environ.get("DBOT_MAX_ITEMS_PER_POST", "40")))`:_
 
@@ -900,7 +901,8 @@ waiting on it for every link would only delay the download.
 
 ### `Choices`
 
-What a card offers: the title, the length, a picture, `[(quality, bytes, free)]` and the sound's size.
+What a card offers: the title, the length, a picture, `[(quality, bytes, free)]`, the sound's size,
+and Best available as (quality, fps, bytes, free) when yt-dlp listed the versions.
 Worth a card when there are at least two things to choose between.
 
 ### `_invidious_quality()`

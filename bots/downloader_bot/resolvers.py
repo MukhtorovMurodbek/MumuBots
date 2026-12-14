@@ -1047,7 +1047,7 @@ def _ytdlp_provider(platform: str):
         try:
             height, exact = _HEIGHT.get() or (None, False)
             path = await asyncio.to_thread(video.download_video, url, _WORK_DIR, _LIMIT_MB.get(), stop,
-                                           height, exact, _SOUND.get())
+                                           height, exact, _SOUND.get(), _BEST.get())
         except asyncio.CancelledError:
             stop.set()
             raise
@@ -1110,6 +1110,7 @@ def _ordered(platform: str) -> list[tuple[str, object]]:
 _LIMIT_MB: contextvars.ContextVar = contextvars.ContextVar("download_limit_mb", default=None)
 _HEIGHT: contextvars.ContextVar = contextvars.ContextVar("download_height", default=None)
 _SOUND: contextvars.ContextVar = contextvars.ContextVar("download_sound", default=False)
+_BEST: contextvars.ContextVar = contextvars.ContextVar("download_best", default=False)
 _LOOKUP: contextvars.ContextVar = contextvars.ContextVar("lookup_only", default=False)
 
 
@@ -1130,13 +1131,16 @@ def _timeout_for(name: str) -> float:
 
 
 async def resolve(platform: str, url: str, max_mb: int | None = None,
-                  height: "int | None" = None, exact: bool = False, sound: bool = False) -> Resolved:
+                  height: "int | None" = None, exact: bool = False, sound: bool = False,
+                  best: bool = False) -> Resolved:
     token = _LIMIT_MB.set(max_mb)
     wanted = _HEIGHT.set((height, exact) if height else None)
     heard = _SOUND.set(sound)
+    finest = _BEST.set(best)
     try:
         return await _resolve(platform, url)
     finally:
+        _BEST.reset(finest)
         _SOUND.reset(heard)
         _HEIGHT.reset(wanted)
         _LIMIT_MB.reset(token)
@@ -1147,6 +1151,7 @@ PICK_LIST_TIMEOUT_S = float(os.environ.get("DBOT_PICK_LIST_TIMEOUT")
                             or os.environ.get("DBOT_QUALITY_LOOKUP_TIMEOUT") or 10)
 PICK_INVIDIOUS_HOSTS = 2
 AUDIO = "audio"
+BEST = "best"
 
 
 @dataclass
@@ -1156,14 +1161,17 @@ class Choices:
     thumbnail: "str | None"
     qualities: "list[tuple[int, int, bool]]"
     audio: "int | None"
+    best: "tuple[int, int, int, bool] | None" = None
 
     @property
     def worth_asking(self) -> bool:
-        return len(self.qualities) + (1 if self.audio else 0) >= 2
+        return len(self.qualities) + (1 if self.audio else 0) + (1 if self.best else 0) >= 2
 
     def offers(self, choice) -> bool:
         if choice == AUDIO:
             return bool(self.audio)
+        if choice == BEST:
+            return self.best is not None
         return any(quality == choice for quality, _, _ in self.qualities)
 
 
@@ -1181,7 +1189,8 @@ async def _choices_ytdlp(url: str, paid_bytes: int) -> Choices:
     found = video.choices_of(info, _limit_bytes(), paid_bytes)
     duration = info.get("duration")
     return Choices(info.get("title"), int(duration) if isinstance(duration, (int, float)) else None,
-                   info.get("thumbnail") or _thumbnail_for(info.get("id")), found["qualities"], found["audio"])
+                   info.get("thumbnail") or _thumbnail_for(info.get("id")), found["qualities"], found["audio"],
+                   found.get("best"))
 
 
 def _invidious_choices(data: dict, video_id: str, paid_bytes: int) -> Choices:

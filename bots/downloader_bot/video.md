@@ -240,6 +240,18 @@ What the card can offer for a video yt-dlp has read: `{"qualities": [(quality, b
 a version of unknown size could not be promised. Free ones fit the free limit; paid ones fit
 `paid_bytes` (0 where large files are not set up).
 
+### `best_of()`
+
+Best available: (format, bytes, picture) for the best version within `budget_bytes`, or None. The
+picture by `_best_picture_rank` (the shorter side up to BEST_MAX_HEIGHT, standard range before HDR,
+frame rate, bitrate; any codec), each with the best sound that still fits (`_best_sound_rank`: the
+video's own language, not the volume-squashed "drc" copy, then bitrate, uncapped). A higher-bitrate
+HLS copy of the same height wins over the plain file: least compression is what was asked for.
+
+### `best_choice()`
+
+For the card: (quality, fps, bytes, free) of the best version within the paid limit.
+
 ### `pick_choice()`
 
 The yt-dlp format id for what was picked; TooLarge when that version is not there or does not fit.
@@ -428,9 +440,9 @@ same way.
 
 Everything on `stream`, or None once it is more than `limit` bytes.
 
-### `probe()`
+### `_ffprobe_json()`
 
-The width, height and duration of the video at `path`, or None.
+What ffprobe says about `path`, parsed, or None. Shared by `probe()` and `details()`.
 
 One ffprobe, started without a shell, with nothing to read from and nothing
 to say; killed and reaped after PROBE_SECONDS. `file:` and a protocol
@@ -441,3 +453,24 @@ server fetch anything. Never raises, and logs numbers only: no path, no link.
 - At `try:`:
   Out of time, over the cap, or cancelled: it is killed and its exit
   collected, so that no child is left running or unreaped.
+
+### `probe()`
+
+The width, height and duration of the video at `path`, or None.
+
+## The Details button's numbers
+
+### `details_from_ffprobe()`
+
+The `dt:` string for the Details button: size, frame rate, video kbps and codec, audio kbps and
+codec, the file's extension, kilobytes; "-" or 0 for what is not there. A cover picture in a sound
+file is not the video. Where a stream states no bitrate (WebM, MKV), the video's is the file's
+minus the sound's. None when it would not fit Telegram's 64 bytes of callback data.
+
+### `parse_details()`
+
+The fields back from a `dt:` string, or None for anything else.
+
+### `details()`
+
+One ffprobe of a delivered file, never raising; None when it could not be read.

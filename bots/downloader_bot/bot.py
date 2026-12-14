@@ -781,6 +781,24 @@ MERGE_PREFIX = "merge:"
 
 
 _EXACT_MARK, _CAP_MARK, _SOUND_MARK = "#q", "#upto", "#sound"
+_BEST_MARK, _BEST_PAID_MARK = "#best", "#bestpaid"
+
+
+def _with_best(url: str, paid: bool = False) -> str:
+    return url + (_BEST_PAID_MARK if paid else _BEST_MARK)
+
+
+def _split_best(url: str) -> "tuple[str, bool, bool]":
+    for mark, paid in ((_BEST_PAID_MARK, True), (_BEST_MARK, False)):
+        if url.endswith(mark):
+            return url[:-len(mark)], True, paid
+    return url, False, False
+
+
+def _with_group_quality(url: str, quality) -> str:
+    if quality == video.BEST:
+        return _with_best(url)
+    return _with_height(url, quality, exact=False) if quality else url
 
 
 def _with_height(url: str, height: int, exact: bool = True) -> str:
@@ -792,6 +810,7 @@ def _with_sound(url: str) -> str:
 
 
 def _split_choice(url: str) -> "tuple[str, int | None, bool, bool]":
+    url = _split_best(url)[0]
     sound = url.endswith(_SOUND_MARK)
     if sound:
         url = url[:-len(_SOUND_MARK)]
@@ -818,6 +837,8 @@ def _remember_delivery(context, platform: str, url: str, lossless: bool) -> "str
         memory.pop(next(iter(memory)))
     token = uuid.uuid4().hex[:10]
     memory[token] = {"platform": platform, "url": url, "lossless": lossless, "at": time.time()}
+    if _split_best(url)[1]:
+        memory[token]["spent"] = ["redo"]
     return token
 
 
@@ -857,13 +878,22 @@ def _remembered_kb(lang: str, token: str, remembered: dict):
     return _nudge_kb(lang, token, remembered.get("lossless", False),
                      photos=remembered.get("photos", 0), items=remembered.get("items", 0),
                      spent=remembered.get("spent") if isinstance(remembered.get("spent"), (list, tuple))
-                     else ("redo",) if remembered.get("spent") else ())
+                     else ("redo",) if remembered.get("spent") else (),
+                     details=remembered.get("details"))
+
+
+def _details_row(lang: str, details: "str | None") -> list:
+    if not details or video.parse_details(details) is None:
+        return []
+    return [InlineKeyboardButton(i18n.t(lang, "details_button"), callback_data=details)]
 
 
 def _nudge_kb(lang: str | None = None, token: str | None = None,
               lossless: bool = False, photos: int = 0,
-              items: int = 0, spent=()) -> InlineKeyboardMarkup | None:
+              items: int = 0, spent=(), details: "str | None" = None) -> InlineKeyboardMarkup | None:
     rows = []
+    if lang is not None and _details_row(lang, details):
+        rows.append(_details_row(lang, details))
     if lang is not None and token is not None:
         if "redo" not in spent:
             rows.append([InlineKeyboardButton(
@@ -924,6 +954,39 @@ async def redeliver_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
 
     _spawn_download(context, update, work)
+
+
+def _details_text(lang: str, found: dict) -> str:
+    def rate(kbps: int) -> str:
+        if kbps >= 1000:
+            return i18n.t(lang, "details_mbps", rate=f"{kbps / 1000:.1f}")
+        return i18n.t(lang, "details_kbps", rate=kbps)
+
+    lines = []
+    if found["size"]:
+        fps = f" · {found['fps']} fps" if found["fps"] not in ("", "0") else ""
+        lines.append(f"📐 {found['size']}{fps}")
+    if found["video_codec"]:
+        lines.append(f"🎞 {found['video_codec'].upper()}"
+                     + (f" · {rate(found['video_kbps'])}" if found["video_kbps"] else ""))
+    lines.append(f"🔊 {found['audio_codec'].upper()}" + (f" · {rate(found['audio_kbps'])}" if found["audio_kbps"] else "")
+                 if found["audio_codec"] else i18n.t(lang, "details_no_sound"))
+    if found["format"] or found["kb"]:
+        mb = found["kb"] / 1024
+        size = i18n.t(lang, "quality_size", mb=f"{mb:.1f}" if mb < 10 else f"{mb:.0f}")
+        lines.append("📦 " + " · ".join(part for part in ((found["format"] or "").upper(), size) if part))
+    return "\n".join(lines)
+
+
+async def details_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    lang = await i18n.get_lang(update.effective_user.id, context)
+    found = video.parse_details(query.data or "")
+    if found is None:
+        await query.answer()
+        return
+    note_tap("details")
+    await query.answer(_details_text(lang, found)[:200], show_alert=True)
 
 
 class _MergeStop(Exception):
@@ -1310,6 +1373,7 @@ async def _send_media(update, context, items_with_paths, lang,
     if remembered is not None:
         remembered["photos"], remembered["items"] = photos, len(items_with_paths)
     keyboard = (None if group is not None
+                else _remembered_kb(lang, redeliver_token, remembered) if remembered is not None
                 else _nudge_kb(lang, redeliver_token, lossless, photos=photos, items=len(items_with_paths)))
     message = update.effective_message
 
@@ -1317,6 +1381,16 @@ async def _send_media(update, context, items_with_paths, lang,
         item, path = items_with_paths[0]
         shape = (await shape_of(path) if item.kind == "video" and not lossless
                  and not getattr(item, "file_id", None) else {})
+        if group is None and item.kind in ("video", "audio") and not getattr(item, "file_id", None) \
+                and not probing.exhausted:
+            found = await video.details(path, probing)
+            if found:
+                if remembered is not None:
+                    remembered["details"] = found
+                    keyboard = _remembered_kb(lang, redeliver_token, remembered)
+                else:
+                    keyboard = _nudge_kb(lang, redeliver_token, lossless, photos=photos,
+                                         items=len(items_with_paths), details=found)
         with _media_source(item, path) as f:
             if lossless:
                 sent = await message.reply_document(
@@ -1494,9 +1568,12 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                             from_redo: bool = False,
                             title: "str | None" = None, duration: "int | None" = None) -> bool:
     lang = await i18n.get_lang(update.effective_user.id, context)
+    _, best, best_paid = _split_best(url)
     fetch_url, height, exact, sound = _split_choice(url)
     if sound:
         lossless_override = False
+    if best:
+        lossless_override = True
     group = _GROUP.get()
     if lossless_override is None and group is not None:
         lossless_override = group["as_file"]
@@ -1563,8 +1640,11 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if not _disk_room(video.MAX_DOWNLOAD_MB):
             await status.set(context.bot, i18n.t(lang, "download_short_on_space"))
             return False
+        if best_paid and large_files.CONFIGURED:
+            return await _large_download(update, context, status, lang, platform, url)
         try:
-            resolved = await resolvers.resolve(platform, fetch_url, height=height, exact=exact, sound=sound)
+            resolved = await resolvers.resolve(platform, fetch_url, height=height, exact=exact, sound=sound,
+                                               best=best)
         except resolvers.NothingWorked as exc:
             logger.info("no route worked for %s: %s", platform, exc)
             if exc.kind == "missing" and quiet_if_missing:
@@ -1668,10 +1748,12 @@ async def _large_download(update, context, status, lang, platform: str, url: str
     paths: list[str] = []
     held = _hold_disk(room)
     fetch_url, height, exact = _split_height(url)
+    best = _split_best(url)[1]
+    details = None
     try:
         try:
             resolved = await resolvers.resolve(platform, fetch_url, max_mb=large_files.LARGE_MAX_MB,
-                                               height=height, exact=exact)
+                                               height=height, exact=exact, best=best)
             for item in resolved.items:
                 paths.append(await resolvers.download(item, max_mb=large_files.LARGE_MAX_MB))
         except (resolvers.NothingWorked, net.TooLarge) as exc:
@@ -1698,7 +1780,8 @@ async def _large_download(update, context, status, lang, platform: str, url: str
             return False
         try:
             await status.set(context.bot, i18n.t(lang, "large_files_sending", mb=mb))
-            await _send_large(update, context, list(zip(resolved.items, paths)), lang, status)
+            details = await _send_large(update, context, list(zip(resolved.items, paths)), lang, status,
+                                        as_file=best)
         except Exception:
             logger.exception("A large download of %s MB could not be sent", mb)
             note_job(False)
@@ -1709,7 +1792,9 @@ async def _large_download(update, context, status, lang, platform: str, url: str
         note_job(True)
         note_stat("link_site", platform)
         note_stat("link_extra", "large_file")
-        await status.set(context.bot, i18n.t(lang, "large_files_charged", mb=mb, price=price, balance=after))
+        row = _details_row(lang, details)
+        await status.set(context.bot, i18n.t(lang, "large_files_charged", mb=mb, price=price, balance=after),
+                         **({"reply_markup": InlineKeyboardMarkup([row])} if row else {}))
         return True
     finally:
         resources.release_disk(held)
@@ -1728,9 +1813,11 @@ async def _credit_wanted(user_id: int) -> bool:
     return await asyncio.to_thread(get_caption_enabled, user_id)
 
 
-async def _send_large(update, context, items_with_paths, lang, status=None) -> None:
+async def _send_large(update, context, items_with_paths, lang, status=None,
+                      as_file: bool = False) -> "str | None":
     caption = await _caption_for(update, lang)
     probing = video.ProbeRun()
+    details = None
 
     async def waiting() -> None:
         if status is not None:
@@ -1738,7 +1825,9 @@ async def _send_large(update, context, items_with_paths, lang, status=None) -> N
 
     for item, path in items_with_paths:
         if os.path.getsize(path) > large_files.BOT_API_SEND_BYTES:
-            shape = await video.probe(path, probing) if item.kind == "video" else None
+            shape = await video.probe(path, probing) if item.kind == "video" and not as_file else None
+            if len(items_with_paths) == 1 and item.kind in ("video", "audio"):
+                details = await video.details(path, probing)
             await big_files.send_document(update.effective_chat.id, path,
                                           os.path.basename(item.filename or path), caption,
                                           waiting=waiting, html=True,
@@ -1746,7 +1835,9 @@ async def _send_large(update, context, items_with_paths, lang, status=None) -> N
                                               "duration": shape.duration or 0, "width": shape.width,
                                               "height": shape.height})
         else:
-            await _send_media(update, context, [(item, path)], lang, probing=probing)
+            await _send_media(update, context, [(item, path)], lang, probing=probing,
+                              lossless=True if as_file else None)
+    return details
 
 
 async def _handle_reddit(update: Update, context: ContextTypes.DEFAULT_TYPE, url: str,
@@ -1832,8 +1923,8 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     platform, url = detected
     group = _GROUP.get()
-    if group is not None and group["quality"] and platform not in ("reddit", "twitter"):
-        url = _with_height(url, group["quality"], exact=False)
+    if group is not None and platform not in ("reddit", "twitter"):
+        url = _with_group_quality(url, group["quality"])
     found = delivery_cache.note_link(update.effective_user.id, platform, url)
     if found == delivery_cache.NOTED_AGAIN_CACHED:
         note_tap("link.again.cached")
@@ -1885,6 +1976,7 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
 PICK_PREFIX = "pick:"
 PICK_MEMORY = 5
 PICK_AUDIO = "a"
+PICK_BEST = "b"
 
 
 def _remember_pick(context, platform: str, url: str, found: "resolvers.Choices") -> str:
@@ -1895,7 +1987,9 @@ def _remember_pick(context, platform: str, url: str, found: "resolvers.Choices")
     memory[token] = {"platform": platform, "url": url, "title": (found.title or "")[:200],
                      "duration": found.duration,
                      "qualities": [quality for quality, _, _ in found.qualities],
-                     "audio": bool(found.audio), "at": time.time()}
+                     "audio": bool(found.audio),
+                     "best": found.best is not None, "best_free": bool(found.best and found.best[3]),
+                     "at": time.time()}
     return token
 
 
@@ -1904,11 +1998,20 @@ def _size_label(lang: str, size: int) -> str:
     return i18n.t(lang, "quality_size", mb=f"{mb:.1f}" if mb < 10 else f"{mb:.0f}")
 
 
+def _best_label(lang: str, best: "tuple[int, int, int, bool]") -> str:
+    quality, fps, size, free = best
+    shown = f"{quality}p{fps if fps > 30 else ''}"
+    return i18n.t(lang, "quality_best_button", quality=shown, size=_size_label(lang, size)) + ("" if free else " ⚡")
+
+
 def _pick_kb(lang: str, token: str, found: "resolvers.Choices") -> InlineKeyboardMarkup:
     buttons = [InlineKeyboardButton(f"{'🎬' if free else '⚡'} {quality}p · {_size_label(lang, size)}",
                                     callback_data=f"{PICK_PREFIX}{token}:{quality}")
                for quality, size, free in found.qualities]
     rows = [buttons[n:n + 2] for n in range(0, len(buttons), 2)]
+    if found.best is not None:
+        rows.insert(0, [InlineKeyboardButton(_best_label(lang, found.best),
+                                             callback_data=f"{PICK_PREFIX}{token}:{PICK_BEST}")])
     if found.audio:
         rows.append([InlineKeyboardButton(f"{i18n.t(lang, 'quality_audio')} · {_size_label(lang, found.audio)}",
                                           callback_data=f"{PICK_PREFIX}{token}:{PICK_AUDIO}")])
@@ -1927,7 +2030,9 @@ def _pick_caption(lang: str, found: "resolvers.Choices") -> str:
         hours, minutes = divmod(minutes, 60)
         lines.append("⏱ " + (f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"))
     tail = []
-    if any(not free for _, _, free in found.qualities):
+    if found.best is not None:
+        tail.append(i18n.t(lang, "quality_best_note"))
+    if any(not free for _, _, free in found.qualities) or (found.best is not None and not found.best[3]):
         tail.append(i18n.t(lang, "quality_paid_note", free=video.MAX_DOWNLOAD_MB))
     tail.append(i18n.t(lang, "quality_choose_or_sound" if found.audio else "quality_choose"))
     return "\n".join(lines) + ("\n\n" if lines else "") + "\n\n".join(tail)
@@ -1963,6 +2068,8 @@ def _parse_pick(data: str) -> "tuple[str, object] | None":
     token, _, wanted = data[len(PICK_PREFIX):].partition(":")
     if wanted == PICK_AUDIO:
         return token, resolvers.AUDIO
+    if wanted == PICK_BEST:
+        return token, resolvers.BEST
     return (token, int(wanted)) if wanted.isdigit() else None
 
 
@@ -1974,13 +2081,16 @@ async def pick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     remembered = context.user_data.get("picks", {}).get(parsed[0]) if parsed else None
     choice = parsed[1] if parsed else None
     sound = choice == resolvers.AUDIO
-    if not remembered or (sound and not remembered.get("audio")) or (
-            not sound and choice not in remembered.get("qualities", ())):
+    best = choice == resolvers.BEST
+    if not remembered or (sound and not remembered.get("audio")) or (best and not remembered.get("best")) or (
+            not sound and not best and choice not in remembered.get("qualities", ())):
         note_tap("pick.expired")
         await query.answer(i18n.t(lang, "quality_expired"), show_alert=True)
         return
     platform = remembered["platform"]
-    url = _with_sound(remembered["url"]) if sound else _with_height(remembered["url"], choice)
+    url = (_with_sound(remembered["url"]) if sound
+           else _with_best(remembered["url"], paid=not remembered.get("best_free")) if best
+           else _with_height(remembered["url"], choice))
     key = (chat_id, user_id, platform, url)
     if _already_in_flight(key):
         await query.answer("👌")
@@ -1998,7 +2108,7 @@ async def pick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.reply_text(_allowance_message(lang, allowance))
         return
     await asyncio.to_thread(record_download, user_id, platform)
-    note_tap("pick.audio" if sound else f"pick.{choice}p")
+    note_tap("pick.audio" if sound else "pick.best" if best else f"pick.{choice}p")
     if not sound:
         delivery_cache.note_link(user_id, platform, url)
     stamp = _in_flight[key] = time.monotonic()
@@ -2076,9 +2186,11 @@ def _group_settings_view(lang: str, settings: dict) -> "tuple[str, InlineKeyboar
     sites = [button(("✅ " if site in settings["platforms"] else "▫️ ") + names[site], f"p:{site}")
              for site in groups.PLATFORMS]
     rows += [sites[i:i + 2] for i in range(0, len(sites), 2)]
+    rows.append([button(("• " if settings["quality"] == video.BEST else "")
+                        + i18n.t(lang, "group_quality_best_available"), f"q:{video.BEST}")])
     rows.append([button(("• " if settings["quality"] == q else "")
                         + (i18n.t(lang, "group_quality_best") if q == 0 else f"{q}p"), f"q:{q}")
-                 for q in groups.QUALITIES])
+                 for q in groups.QUALITIES if q != video.BEST])
     rows.append([button(i18n.t(lang, "group_as_file" if settings["as_file"] else "group_as_video"), "as_file")])
     rows.append([button(i18n.t(lang, "group_credit_on" if settings["credit"] else "group_credit_off"), "credit")])
     rows.append([button(i18n.t(lang, "group_admins_only" if settings["admins_only"] else "group_anyone"),
@@ -2252,8 +2364,11 @@ async def _counted_channel_job(job) -> None:
 async def _channel_job(bot, post, platform: str, url: str, settings: dict) -> None:
     if lifecycle.is_draining():
         return
-    if settings["quality"] and platform not in ("reddit", "twitter"):
-        url = _with_height(url, settings["quality"], exact=False)
+    if platform not in ("reddit", "twitter"):
+        url = _with_group_quality(url, settings["quality"])
+    best = _split_best(url)[1]
+    if best:
+        settings = dict(settings, as_file=True)
     fetch_url, height, exact = _split_height(url)
     paths: list = []
     async with _slots():
@@ -2261,7 +2376,7 @@ async def _channel_job(bot, post, platform: str, url: str, settings: dict) -> No
             logger.warning("A channel post was left as it is: the disk is short of space")
             return
         try:
-            resolved = await resolvers.resolve(platform, fetch_url, height=height, exact=exact)
+            resolved = await resolvers.resolve(platform, fetch_url, height=height, exact=exact, best=best)
         except resolvers.NothingWorked as exc:
             logger.info("A channel post was left as it is: no route worked for %s (%s)", platform, exc.kind)
             if exc.kind not in ("missing", "too_big"):
@@ -2382,9 +2497,11 @@ def _channel_view(lang: str, chat_id: int, title: str, settings: dict,
     sites = [button(("✅ " if site in settings["platforms"] else "▫️ ") + names[site], "p", site)
              for site in channels.PLATFORMS]
     rows += [sites[i:i + 2] for i in range(0, len(sites), 2)]
+    rows.append([button(("• " if settings["quality"] == video.BEST else "")
+                        + i18n.t(lang, "group_quality_best_available"), "q", video.BEST)])
     rows.append([button(("• " if settings["quality"] == q else "")
                         + (i18n.t(lang, "group_quality_best") if q == 0 else f"{q}p"), "q", str(q))
-                 for q in channels.QUALITIES])
+                 for q in channels.QUALITIES if q != video.BEST])
     rows.append([button(i18n.t(lang, "group_as_file" if settings["as_file"] else "group_as_video"), "as_file")])
     rows.append([button(i18n.t(lang, "group_credit_on" if settings["credit"] else "group_credit_off"), "credit")])
     rows.append([button(i18n.t(lang, "channel_repost_on" if settings["repost"] else "channel_repost_off"),
@@ -2614,6 +2731,7 @@ def main():
     app.add_handler(CallbackQueryHandler(lossless_toggle_callback, pattern="^lossless:"))
     app.add_handler(CallbackQueryHandler(large_toggle_callback, pattern="^large:"))
     app.add_handler(CallbackQueryHandler(redeliver_callback, pattern="^redo:"))
+    app.add_handler(CallbackQueryHandler(details_callback, pattern=r"^dt:"))
     app.add_handler(CallbackQueryHandler(merge_callback, pattern="^merge:"))
     app.add_handler(CallbackQueryHandler(cancel_choice_callback, pattern="^cancelpick:"))
     app.add_handler(CallbackQueryHandler(language_chosen, pattern="^setlang:"))
