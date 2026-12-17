@@ -1114,8 +1114,6 @@ async def _ffprobe_json(path: str, select: "list[str]", entries: str, run: "Prob
     limit = PROBE_SECONDS if run is None else run.allowance()
     started = time.monotonic()
     process = None
-    # Out of time, over the cap, or cancelled: it is killed and its exit
-    # collected, so that no child is left running or unreaped.
     try:
         process = await asyncio.create_subprocess_exec(
             *sandbox.wrap([
@@ -1148,6 +1146,8 @@ async def _ffprobe_json(path: str, select: "list[str]", entries: str, run: "Prob
         return None
     finally:
         if process is not None and process.returncode is None:
+            # Out of time, over the cap, or cancelled: it is killed and its exit
+            # collected, so that no child is left running or unreaped.
             try:
                 process.kill()
             except ProcessLookupError:

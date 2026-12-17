@@ -3128,10 +3128,6 @@ async def startup_rollcall(context: ContextTypes.DEFAULT_TYPE) -> None:
 
     now = datetime.now(timezone.utc)
     lines, up_count = [], 0
-    # Seed the up/down table with what was just reported. Without this the
-    # watchdog's first pass treats every bot as newly discovered and can
-    # repeat the bad news twenty seconds later; from here on it only speaks
-    # when something actually changes, which is its job.
     for bot in CHILDREN:
         beat = beats.get(bot["id"])
         if beat is None:
@@ -3164,6 +3160,10 @@ async def startup_rollcall(context: ContextTypes.DEFAULT_TYPE) -> None:
     )
     await notify_owner(context, "\n".join([header, "", *lines]))
 
+    # Seed the up/down table with what was just reported. Without this the
+    # watchdog's first pass treats every bot as newly discovered and can
+    # repeat the bad news twenty seconds later; from here on it only speaks
+    # when something actually changes, which is its job.
     for bot in CHILDREN:
         beat = beats.get(bot["id"])
         is_up = beat is not None and beat["seconds_ago"] <= DOWN_AFTER_SECONDS
@@ -4080,9 +4080,6 @@ async def gift_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def gift_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     if not await guard(update, context):
-        # A second tap on the card just given or cancelled: its text already
-        # says what happened, and "no longer waiting" over "Giving" would read
-        # as if nothing had been given.
         return
     await query.answer()
     # The check and the pop are one synchronous stretch, so two taps cannot both
@@ -4090,6 +4087,9 @@ async def gift_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # before the nonce) leaves the waiting gift alone.
     action, _, nonce = query.data.removeprefix("gift:").partition(":")
     if nonce and nonce == context.user_data.get(GIFT_DONE):
+        # A second tap on the card just given or cancelled: its text already
+        # says what happened, and "no longer waiting" over "Giving" would read
+        # as if nothing had been given.
         return
     pending = context.user_data.get(GIFT_PENDING)
     if not pending:
@@ -4302,12 +4302,12 @@ async def _promo_stop(update: Update):
 async def promo_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     if not await guard(update, context):
-        # A second tap on the card just started or cancelled: its text already
-        # says what happened.
         return
     await query.answer()
     action, _, nonce = query.data.removeprefix("promo:").partition(":")
     if nonce and nonce == context.user_data.get(PROMO_DONE):
+        # A second tap on the card just started or cancelled: its text already
+        # says what happened.
         return
     if not nonce or nonce != context.user_data.get(PROMO_PENDING):
         await edit_in_place(

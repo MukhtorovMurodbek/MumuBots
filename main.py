@@ -1915,7 +1915,6 @@ def main(argv: list[str]) -> int:
     _load_dotenv()
     _clear_per_bot_settings()
     _key_from_variable()
-    # anything a bot's import put back into the environment
     _hold_secrets()
     _quiet_bot_dotenv()
     _database_tls()
@@ -1979,6 +1978,7 @@ def main(argv: list[str]) -> int:
 
     patch_python_telegram_bot()
     runnable = [bot for bot in wanted if load(bot)]
+    # anything a bot's import put back into the environment
     _hold_secrets()
     # A bot that failed is tried again later, alone. One that ended itself with a
     # plain SystemExit (a setting it needs is missing) is not: a restart cannot

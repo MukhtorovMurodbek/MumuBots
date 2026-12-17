@@ -1513,7 +1513,6 @@ async def _deliver_follower_message(update: Update, context: ContextTypes.DEFAUL
     follower_lang = await i18n.get_lang(follower.id, context)
     quiet = _album_remember(message, active["id"])
 
-    # One confirmation per album, not one per photo.
     if not quiet:
         wait = message_allowed(follower.id)
         if wait:
@@ -1568,6 +1567,7 @@ async def _deliver_follower_message(update: Update, context: ContextTypes.DEFAUL
     if active.get("follower_first_msg_at") is None:
         opening_line = await asyncio.to_thread(mark_follower_opened, active["id"], message.chat_id)
 
+    # One confirmation per album, not one per photo.
     if not quiet:
         await message.reply_text(i18n.t(follower_lang, "sent_confirmation"))
     if opening_line:
@@ -2129,11 +2129,6 @@ async def promo_ad_note(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if window is None:
             if now < PROMO_TEASER_FROM or context.user_data.get(PROMO_AD_KEY) == PROMO_TEASER_KEY:
                 return
-            # Not before they have chosen a language: a first /start shows the
-            # picker, and an ad in English under it would spend their one chance
-            # in what may be the wrong language. It comes with their next message.
-            # From the database only: get_lang caches "en" in user_data for somebody
-            # who never chose, which is not a choice.
             lang = await asyncio.to_thread(get_user_language, user.id)
             if not lang:
                 return
@@ -2151,6 +2146,11 @@ async def promo_ad_note(update: Update, context: ContextTypes.DEFAULT_TYPE):
                + sibling_bots_keyboard_row(BOT_NAME, only="convertbot"))
         if not row:
             return
+        # Not before they have chosen a language: a first /start shows the
+        # picker, and an ad in English under it would spend their one chance
+        # in what may be the wrong language. It comes with their next message.
+        # From the database only: get_lang caches "en" in user_data for somebody
+        # who never chose, which is not a choice.
         lang = await asyncio.to_thread(get_user_language, user.id)
         if not lang:
             return
@@ -2255,7 +2255,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 # actually answered rather than whatever was said last.
                 return await _route_into(update, context, conversation_id, conv,
                                          peer_anchor=relay["peer_message_id"])
-        # 3. Neither -- generic nudge instead of silently swallowing the message.
         lang = await i18n.get_lang(user.id, context)
         await message.reply_text(i18n.t(lang, "reply_stale"))
         return
@@ -2304,6 +2303,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         lang = await i18n.get_lang(user.id, context)
         return await _refuse_unaddressed(update, context, lang, routing)
 
+    # 3. Neither -- generic nudge instead of silently swallowing the message.
     lang = await i18n.get_lang(user.id, context)
     await message.reply_text(i18n.t(lang, "generic_nudge"))
 

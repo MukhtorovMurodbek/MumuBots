@@ -228,11 +228,11 @@ def pooled():
 def pooled_read():
     with _get_pool().connection() as conn:
         conn.set_autocommit(True)
-        # Back to the pool as it was found, so pooled() still gets a
-        # connection that opens a transaction.
         try:
             yield conn
         finally:
+            # Back to the pool as it was found, so pooled() still gets a
+            # connection that opens a transaction.
             try:
                 conn.set_autocommit(False)
             except Exception:
@@ -336,15 +336,6 @@ def init_db(dsn: str = DATABASE_URL) -> None:
     # is bound to DATABASE_URL. It runs once, so there is nothing to save.
     ensure_schema(dsn)
     with closing(connect(dsn)) as conn:
-        # One row per download this bot actually started for somebody.
-        #
-        # In the database rather than in memory, which is the opposite choice
-        # to the per-minute update ceiling in shared_features.py, and for the
-        # opposite reason: that one is defending the process against a burst,
-        # so forgetting it on a redeploy costs nothing. This one is a share
-        # of a day, and a limit that resets with every release is not a limit -- it would hand the heaviest user a fresh allowance on
-        # every deploy, which is several a day when anything is being worked
-        # on.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS settings (
@@ -366,13 +357,6 @@ def init_db(dsn: str = DATABASE_URL) -> None:
         # nobody spends credit without having said yes (large_files.py).
         if _column(conn, "settings", "large_files_enabled") is None:
             conn.execute("ALTER TABLE settings ADD COLUMN IF NOT EXISTS large_files_enabled INTEGER NOT NULL DEFAULT 0")
-        # Which download provider is currently working, and which is not.
-        #
-        # Kept in the database rather than in memory alone so a redeploy does
-        # not go back to hammering a service that has been dead for a week --
-        # a container that restarts with every release would otherwise
-        # re-learn the same lesson from scratch, at a user's expense, several
-        # times a day. See resolvers.py.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS star_transactions (
@@ -402,9 +386,6 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             conn.execute("ALTER TABLE star_transactions ALTER COLUMN amount_stars TYPE BIGINT")
         if _column(conn, "star_transactions", "currency") is None:
             conn.execute("ALTER TABLE star_transactions ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'XTR'")
-        # A group chat's settings (groups.py), as JSON so a setting added later
-        # needs no new column. Keyed by the group's chat id; nothing about who
-        # is in it or who changed what.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS donation_prompts (
@@ -437,6 +418,15 @@ def init_db(dsn: str = DATABASE_URL) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_activity_events_occurred_at ON activity_events (occurred_at)"
         )
+        # One row per download this bot actually started for somebody.
+        #
+        # In the database rather than in memory, which is the opposite choice
+        # to the per-minute update ceiling in shared_features.py, and for the
+        # opposite reason: that one is defending the process against a burst,
+        # so forgetting it on a redeploy costs nothing. This one is a share
+        # of a day, and a limit that resets with every release is not a limit -- it would hand the heaviest user a fresh allowance on
+        # every deploy, which is several a day when anything is being worked
+        # on.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS download_events (
@@ -451,6 +441,13 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             "CREATE INDEX IF NOT EXISTS idx_download_events_user_time "
             "ON download_events (user_id, occurred_at DESC)"
         )
+        # Which download provider is currently working, and which is not.
+        #
+        # Kept in the database rather than in memory alone so a redeploy does
+        # not go back to hammering a service that has been dead for a week --
+        # a container that restarts with every release would otherwise
+        # re-learn the same lesson from scratch, at a user's expense, several
+        # times a day. See resolvers.py.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS provider_health (
@@ -488,6 +485,9 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             ) WITH (fillfactor = 90)
             """
         )
+        # A group chat's settings (groups.py), as JSON so a setting added later
+        # needs no new column. Keyed by the group's chat id; nothing about who
+        # is in it or who changed what.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS group_settings (
@@ -1094,22 +1094,22 @@ def sent_files_drop(post_key) -> None:
 # Returns how many rows were removed. Safe to run at any time.
 def prune_old_data() -> int:
     with pooled() as conn:
-        # The quota only ever looks back a day; anything older is history
-        # nobody reads. Kept DOWNLOAD_RETENTION_DAYS (2 by default), which is
-        # what /privacy and LEGAL.md promise.
         cur = conn.execute(
             "DELETE FROM activity_events WHERE occurred_at < now() - make_interval(days => %s)",
             (ACTIVITY_RETENTION_DAYS,),
         )
         removed = cur.rowcount
-        # File ids nobody has used for DBOT_FILEID_KEEP_DAYS. A row that is used is
-        # touched at most once a day (a date, not a moment), so "unused for N days"
-        # is exact to the day.
+        # The quota only ever looks back a day; anything older is history
+        # nobody reads. Kept DOWNLOAD_RETENTION_DAYS (2 by default), which is
+        # what /privacy and LEGAL.md promise.
         cur = conn.execute(
             "DELETE FROM download_events WHERE occurred_at < now() - make_interval(days => %s)",
             (DOWNLOAD_RETENTION_DAYS,),
         )
         removed += cur.rowcount
+        # File ids nobody has used for DBOT_FILEID_KEEP_DAYS. A row that is used is
+        # touched at most once a day (a date, not a moment), so "unused for N days"
+        # is exact to the day.
         cur = conn.execute(
             "DELETE FROM sent_files WHERE last_used < (now() AT TIME ZONE 'UTC')::date - make_interval(days => %s)",
             (SENT_FILES_KEEP_DAYS,),

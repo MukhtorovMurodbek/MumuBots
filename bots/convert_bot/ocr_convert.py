@@ -295,12 +295,12 @@ def _pdf(in_path, target_ext: str, out_path: Path, language: str, tessdata: str,
                 scanned.append(index)
             del page
         if len(scanned) > OCR_MAX_PAGES:
-            # The job was priced for max_scanned pages; the menu counted them with
-            # this same predicate, so this is the file changing, not a rounding.
             raise ConversionError(
                 f"{len(scanned)} pages of that PDF are pictures without text. Text is recognised on at "
                 f"most {OCR_MAX_PAGES} such pages in one conversion. Split it and send it in parts.")
         if max_scanned is not None and len(scanned) > max_scanned:
+            # The job was priced for max_scanned pages; the menu counted them with
+            # this same predicate, so this is the file changing, not a rounding.
             raise ConversionError(
                 f"{len(scanned)} pages of that PDF are pictures without text, more than the {max_scanned} "
                 "this conversion was priced for. Send the PDF again.")

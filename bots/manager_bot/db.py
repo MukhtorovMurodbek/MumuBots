@@ -227,11 +227,11 @@ def pooled():
 def pooled_read():
     with _get_pool().connection() as conn:
         conn.set_autocommit(True)
-        # Back to the pool as it was found, so pooled() still gets a
-        # connection that opens a transaction.
         try:
             yield conn
         finally:
+            # Back to the pool as it was found, so pooled() still gets a
+            # connection that opens a transaction.
             try:
                 conn.set_autocommit(False)
             except Exception:

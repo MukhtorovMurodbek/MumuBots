@@ -1604,16 +1604,11 @@ async def _merge_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return False
         held = _hold_disk(MERGE_MAX_MB * 2)
         cached = delivery_cache.take(user_id, platform, url)
-        # One at a time across the whole process (merge.pdf_gate): a
-        # decode is a few hundred MB. Whoever waits sees the same
-        # "working" message as whoever builds.
         try:
             if cached is not None:
                 kept = [(item, path) for item, path in cached.items if kind != "pdf" or item.kind == "photo"]
                 wanted, sources = [item for item, _ in kept], [path for _, path in kept]
                 if sum(os.path.getsize(path) for path in sources) > MERGE_MAX_MB * 1024 * 1024:
-                    # Possible for a PDF (a PNG that is smaller than the JPEG
-                    # it becomes); the Bot API would refuse it, so say so first.
                     raise _MergeStop("merge_too_big")
             else:
                 try:
@@ -1630,9 +1625,6 @@ async def _merge_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 wanted = [item for item in resolved.items if item.kind == "photo"] \
                     if kind == "pdf" else list(resolved.items)
             if kind == "pdf" and len(wanted) < merge.MIN_PDF_PHOTOS:
-                # build_pdf leaves out what is not a still photograph, as
-                # this leaves out a video; with fewer than two left it is
-                # the same ending as a post that had fewer to begin with.
                 raise _MergeStop("merge_no_photos")
             if len(wanted) > MERGE_MAX_ITEMS:
                 raise _MergeStop("merge_too_big")
@@ -1649,13 +1641,21 @@ async def _merge_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 sources = paths
 
             if kind == "pdf":
+                # One at a time across the whole process (merge.pdf_gate): a
+                # decode is a few hundred MB. Whoever waits sees the same
+                # "working" message as whoever builds.
                 try:
                     await merge.build_pdf_queued(sources, out_path)
                 except (merge.NothingToMerge, merge.NotAPhoto):
+                    # build_pdf leaves out what is not a still photograph, as
+                    # this leaves out a video; with fewer than two left it is
+                    # the same ending as a post that had fewer to begin with.
                     raise _MergeStop("merge_no_photos")
             else:
                 await asyncio.to_thread(merge.build_zip, sources, out_path)
             if os.path.getsize(out_path) > large_files.BOT_API_SEND_BYTES:
+                # Possible for a PDF (a PNG that is smaller than the JPEG
+                # it becomes); the Bot API would refuse it, so say so first.
                 raise _MergeStop("merge_too_big")
 
             caption = _media_caption(lang, await asyncio.to_thread(get_caption_enabled, user_id),
@@ -2178,9 +2178,6 @@ async def _resend_by_file_id(update, context, lang, status, platform: str, url: 
     sent_files.note("hit" if fresh else "stale")
 
     async with lifecycle.busy(update.effective_chat.id, i18n.t(lang, "restarting_send_again")):
-        # Used today. Seen public just now only if a lookup said so: a fresh row is
-        # trusted, not renewed, which is what makes "gone within 12 hours" true.
-        # A fresh row this process already marked today needs no round trip at all.
         if not fresh:
             try:
                 async with _lookups():
@@ -2190,11 +2187,6 @@ async def _resend_by_file_id(update, context, lang, status, platform: str, url: 
                 verdict = "unknown"
             sent_files.note(verdict if verdict in ("present", "missing") else "unknown")
             if verdict == "missing":
-                # Any refusal of the request itself drops the row, not only the wordings
-                # is_invalid_file_id knows: a row Telegram refuses would otherwise fail
-                # every send of this post, for everyone, until the 90-day sweep. A row
-                # dropped for a reason that had nothing to do with the ids costs the
-                # next person one ordinary download.
                 await _forget_sent_files(key)
                 return None
             if verdict != "present":
@@ -2208,6 +2200,11 @@ async def _resend_by_file_id(update, context, lang, status, platform: str, url: 
             note_stat("link_site", platform)
         except Exception as exc:
             if isinstance(exc, BadRequest):
+                # Any refusal of the request itself drops the row, not only the wordings
+                # is_invalid_file_id knows: a row Telegram refuses would otherwise fail
+                # every send of this post, for everyone, until the 90-day sweep. A row
+                # dropped for a reason that had nothing to do with the ids costs the
+                # next person one ordinary download.
                 await _forget_sent_files(key)
             if sent_files.is_invalid_file_id(exc):
                 # Telegram no longer knows these ids. Nothing was delivered (one file, or
@@ -2228,6 +2225,9 @@ async def _resend_by_file_id(update, context, lang, status, platform: str, url: 
                              **NO_PREVIEW)
             return False
     try:
+        # Used today. Seen public just now only if a lookup said so: a fresh row is
+        # trusted, not renewed, which is what makes "gone within 12 hours" true.
+        # A fresh row this process already marked today needs no round trip at all.
         if not fresh:
             await asyncio.to_thread(sent_files_confirmed, key)
             sent_files.note_used(key, confirmed_at=sent_files._clock())
@@ -2565,10 +2565,6 @@ async def _handle_reddit(update: Update, context: ContextTypes.DEFAULT_TYPE, url
         if direct_img:
             try:
                 image = await net.fetch_bytes(direct_img)
-                # The cards go through the same switch as the downloads. A card is text
-                # rendered as an image, which is the content photo compression damages
-                # most visibly, so "lossless" meaning "except the ones with words on"
-                # would be the wrong kind of surprising.
                 await _reply_image_with_button(
                     update, context, image, "reddit", lang, "reddit", url, lossless)
                 await status.delete(context.bot)
@@ -2592,6 +2588,10 @@ async def _handle_reddit(update: Update, context: ContextTypes.DEFAULT_TYPE, url
     meta = f"{score:,} upvotes" if isinstance(score, int) else ""
 
     png = await asyncio.to_thread(cards.render_card, "reddit", subreddit, author, body, meta)
+    # The cards go through the same switch as the downloads. A card is text
+    # rendered as an image, which is the content photo compression damages
+    # most visibly, so "lossless" meaning "except the ones with words on"
+    # would be the wrong kind of surprising.
     await _reply_image_with_button(
         update, context, png, "reddit_post", lang, "reddit", url, lossless)
     await status.delete(context.bot)

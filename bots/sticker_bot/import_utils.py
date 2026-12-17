@@ -105,15 +105,15 @@ def parse_whatsapp_zip(raw: bytes, lang: str = "en") -> list[tuple[bytes, list[s
             # and 400 PNGs held in memory to use the first hundred.
             break
         if not _IMG_EXT_RE.search(info.filename):
-            # a zip bomb, or something that was never a sticker
             continue
         if info.file_size > _MAX_UNCOMPRESSED_ENTRY:
-            # skip unreadable entries rather than failing the whole import
+            # a zip bomb, or something that was never a sticker
             continue
         base = info.filename.rsplit("/", 1)[-1]
         try:
             png_bytes = to_sticker_png(zf.read(info)).getvalue()
         except Exception:
+            # skip unreadable entries rather than failing the whole import
             continue
         emojis = emoji_by_filename.get(base) or emoji_by_filename.get(info.filename) or ["\U0001F62D"]
         results.append((png_bytes, emojis))

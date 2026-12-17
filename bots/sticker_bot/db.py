@@ -236,11 +236,11 @@ def pooled():
 def pooled_read():
     with _get_pool().connection() as conn:
         conn.set_autocommit(True)
-        # Back to the pool as it was found, so pooled() still gets a
-        # connection that opens a transaction.
         try:
             yield conn
         finally:
+            # Back to the pool as it was found, so pooled() still gets a
+            # connection that opens a transaction.
             try:
                 conn.set_autocommit(False)
             except Exception:
@@ -344,9 +344,6 @@ def init_db(dsn: str = DATABASE_URL) -> None:
     # is bound to DATABASE_URL. It runs once, so there is nothing to save.
     ensure_schema(dsn)
     with closing(connect(dsn)) as conn:
-        # Who has used the bot in which group chat, so a group's /packs can list
-        # the public packs of its own members (the Bot API cannot list a
-        # group's members). Pruned with activity_events; erased with the person.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS packs (
@@ -364,8 +361,9 @@ def init_db(dsn: str = DATABASE_URL) -> None:
         # 2.2.0: private (the default, and every pack made before) or public in groups.
         if _column(conn, "packs", "public") is None:
             conn.execute("ALTER TABLE packs ADD COLUMN IF NOT EXISTS public BOOLEAN NOT NULL DEFAULT FALSE")
-        # People the creator invited by @username who have not used the bot since:
-        # a keyed hash to find them by, and the name sealed for the creator's list.
+        # Who has used the bot in which group chat, so a group's /packs can list
+        # the public packs of its own members (the Bot API cannot list a
+        # group's members). Pruned with activity_events; erased with the person.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS group_members (
@@ -376,8 +374,6 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             )
             """
         )
-        # Nullable, no default -- NULL means "hasn't picked a language yet",
-        # which is what gates the first-run picker in bot.py's /start.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS pack_editors (
@@ -412,6 +408,8 @@ def init_db(dsn: str = DATABASE_URL) -> None:
         if _column(conn, "pack_share_tokens", "editors_delete") is None:
             conn.execute("ALTER TABLE pack_share_tokens ADD COLUMN IF NOT EXISTS editors_delete BOOLEAN "
                          "NOT NULL DEFAULT FALSE")
+        # People the creator invited by @username who have not used the bot since:
+        # a keyed hash to find them by, and the name sealed for the creator's list.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS pack_invites (
@@ -484,6 +482,8 @@ def init_db(dsn: str = DATABASE_URL) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_activity_events_occurred_at ON activity_events (occurred_at)"
         )
+        # Nullable, no default -- NULL means "hasn't picked a language yet",
+        # which is what gates the first-run picker in bot.py's /start.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS user_settings (

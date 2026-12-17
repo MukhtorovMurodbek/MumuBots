@@ -245,14 +245,14 @@ def to_video_sticker_webm(input_bytes: bytes, lang: str = "en", speed: float = 1
             try:
                 proc = _encode(in_path, out_path, crf, fps, vf)
             except subprocess.TimeoutExpired:
-                # A failed encode says nothing about size, so there is no
-                # measurement to steer by -- stop rather than burn the
-                # remaining attempts on the same error.
                 raise ConversionError(
                     i18n.t(lang, "video_convert_too_big", note=f"encoding timed out after {_TIMEOUT_S}s")
                 ) from None
 
             if proc.returncode != 0:
+                # A failed encode says nothing about size, so there is no
+                # measurement to steer by -- stop rather than burn the
+                # remaining attempts on the same error.
                 raise ConversionError(
                     i18n.t(lang, "video_convert_too_big",
                            note=proc.stderr.strip()[-300:] or "ffmpeg failed with no output")

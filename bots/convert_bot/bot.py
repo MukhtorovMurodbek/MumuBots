@@ -1009,12 +1009,12 @@ async def convert_receive_file(update: Update, context: ContextTypes.DEFAULT_TYP
         return
 
     if not ext:
-        # Said before the download, not after it: nothing is fetched that can't be converted.
         await msg.reply_text(
             i18n.t(lang, "unknown_extension"), reply_markup=_what_formats_keyboard(lang),
         )
         return
     if not formats.is_supported_source(ext):
+        # Said before the download, not after it: nothing is fetched that can't be converted.
         await msg.reply_text(
             i18n.t(lang, "unsupported_format", ext=formats.normalise(ext)),
             reply_markup=_what_formats_keyboard(lang),
@@ -1223,13 +1223,13 @@ def _format_rows(lang: str, targets: list[str], expanded: bool, total: int,
     elif expanded:
         rows.append([InlineKeyboardButton(i18n.t(lang, "btn_fewer_formats"), callback_data="convless")])
     if ocr is not None:
+        rows.append([InlineKeyboardButton(
+            i18n.t(lang, "ocr_lang_toggle", name=i18n.t(lang, f"ocr_lang_{ocr}")), callback_data="convocr")])
+    if keep is not None:
         # The consent to hold a file past its first conversion, asked where
         # it matters and remembered. Off unless somebody turns it on: the
         # default is the promise PRIVACY.md makes, that a file is deleted as
         # soon as it has been converted.
-        rows.append([InlineKeyboardButton(
-            i18n.t(lang, "ocr_lang_toggle", name=i18n.t(lang, f"ocr_lang_{ocr}")), callback_data="convocr")])
-    if keep is not None:
         rows.append([InlineKeyboardButton(
             i18n.t(lang, "keep_toggle_on" if keep else "keep_toggle_off"), callback_data="convkeep")])
     rows.append([InlineKeyboardButton(i18n.t(lang, "btn_cancel_conversion"), callback_data="convcancel")])
@@ -1284,16 +1284,16 @@ def _quote_text(lang: str, src_ext: str, target_ext: str, in_bytes: int,
         lines.append(i18n.t(lang, "quote_free", mb=FREE_UNDER_MB))
         return "\n".join(lines)
     lines.append(i18n.t(lang, "quote_cost", price=price))
-    # Said where the money decision is made, which since 1.7.0 is here rather
-    # than on the format menu: taken when the conversion starts, kept if the job is stopped, returned if the bot fails, and never turned back into Stars.
     lines.append("")
     lines.append(i18n.t(lang, "quote_fixed"))
     if balance is not None:
         lines.append(i18n.t(lang, "quote_balance", balance=max(balance, 0)))
-    # A converted file can come out over what a bot may send, and whoever is
-    # paying should know before they pay that the ⚡ comes back if it does.
+    # Said where the money decision is made, which since 1.7.0 is here rather
+    # than on the format menu: taken when the conversion starts, kept if the job is stopped, returned if the bot fails, and never turned back into Stars.
     lines.append("")
     lines.append(i18n.t(lang, "credit_policy_note"))
+    # A converted file can come out over what a bot may send, and whoever is
+    # paying should know before they pay that the ⚡ comes back if it does.
     lines.append("")
     lines.append(i18n.t(lang, "send_limit_note", mb=send_limit // (1024 * 1024)))
     return "\n".join(lines)
@@ -1984,10 +1984,6 @@ async def successful_payment_callback(update: Update, context: ContextTypes.DEFA
 
     if payload.startswith("donate:"):
         await donation_payment_received(update, context)
-        # A payment Telegram has already delivered: credited the first time, and
-        # the conversion it paid for was started the first time -- or one that
-        # could not be credited, which was refunded or handed to the operator, the
-        # payer told. Either way, starting the conversion would be wrong.
         return
 
     lang = await payer_language(update, context)
@@ -2006,6 +2002,10 @@ async def successful_payment_callback(update: Update, context: ContextTypes.DEFA
     result = await credit_stars_payment(update, context, user, sp.total_amount, lang, payload, charge_id,
                                         "top-up for a conversion")
     if result is None:
+        # A payment Telegram has already delivered: credited the first time, and
+        # the conversion it paid for was started the first time -- or one that
+        # could not be credited, which was refunded or handed to the operator, the
+        # payer told. Either way, starting the conversion would be wrong.
         return
     paths = conv_state.get("paths") or []
     if (conv_state.get("payload") != payload or not paths

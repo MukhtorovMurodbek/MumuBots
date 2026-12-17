@@ -234,10 +234,8 @@ def keep(user_id: int, platform: str, url: str, items_with_paths, floor_mb: int 
 
 def _keep(user_id: int, key: tuple, items_with_paths: list, floor_mb: int) -> bool:
     if not usable(user_id) or not items_with_paths:
-        # even with all of them gone it does not fit
         return False
     if key not in _noted.get(user_id, ()):
-        # the disk is too full for this to stay
         return False
     size = sum(os.path.getsize(path) for _, path in items_with_paths)
     if size > ENTRY_MAX_MB * MB:
@@ -258,6 +256,7 @@ def _keep(user_id: int, key: tuple, items_with_paths: list, floor_mb: int) -> bo
     freed = 0
     while over - freed > 0:
         if need >= len(candidates):
+            # even with all of them gone it does not fit
             return False
         freed += candidates[need].size
         need += 1
@@ -268,6 +267,7 @@ def _keep(user_id: int, key: tuple, items_with_paths: list, floor_mb: int) -> bo
         freed_disk = sum(c.size for c in candidates[:need])
         while free + freed_disk / MB < floor_mb:
             if need >= len(candidates):
+                # the disk is too full for this to stay
                 return False
             freed_disk += candidates[need].size
             need += 1

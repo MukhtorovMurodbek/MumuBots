@@ -215,12 +215,12 @@ class LiveMessage:
                     **_edit_kwargs(kwargs),
                 )
                 self.watermark = _last_incoming.get(self.chat_id, 0)
-                # Same text and same markup as last time. Nothing to do,
-                # and nothing wrong.
                 return self
             except BadRequest as exc:
                 lowered = str(exc).lower()
                 if "not modified" in lowered:
+                    # Same text and same markup as last time. Nothing to do,
+                    # and nothing wrong.
                     return self
                 if "not found" not in lowered and "can't be edited" not in lowered:
                     logger.debug("Live message edit refused (%s); sending a new one", exc)

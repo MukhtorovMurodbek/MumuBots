@@ -226,11 +226,11 @@ def pooled():
 def pooled_read():
     with _get_pool().connection() as conn:
         conn.set_autocommit(True)
-        # Back to the pool as it was found, so pooled() still gets a
-        # connection that opens a transaction.
         try:
             yield conn
         finally:
+            # Back to the pool as it was found, so pooled() still gets a
+            # connection that opens a transaction.
             try:
                 conn.set_autocommit(False)
             except Exception:
@@ -344,10 +344,6 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             )
             """
         )
-        # A paid conversion that is running, so that the credit taken for it
-        # can be given back even when nothing is left to give it back: the
-        # container killed outright (out of memory, a host failure) ends the
-        # process without the graceful path that refunds. See jobs.py.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS star_transactions (
@@ -409,6 +405,10 @@ def init_db(dsn: str = DATABASE_URL) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_activity_events_occurred_at ON activity_events (occurred_at)"
         )
+        # A paid conversion that is running, so that the credit taken for it
+        # can be given back even when nothing is left to give it back: the
+        # container killed outright (out of memory, a host failure) ends the
+        # process without the graceful path that refunds. See jobs.py.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS conversions_in_flight (

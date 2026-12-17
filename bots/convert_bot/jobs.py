@@ -1086,9 +1086,6 @@ def remove_job_leftovers(work_dir, stem: str) -> int:
 
 async def _finish(job: Job, runner: Runner, kind: str | None, detail: str,
                   outcome: Outcome | None) -> None:
-    # Whatever the job ended with, including the worker having been
-    # killed: see remove_job_leftovers. Last, and off the event loop
-    # (a folder of ten thousand files), so nothing above waits for it.
     try:
         elapsed = time.monotonic() - job.started_at if job.started_at else 0.0
         held = await _safe(runner.release(job)) if job.charged else None
@@ -1124,6 +1121,9 @@ async def _finish(job: Job, runner: Runner, kind: str | None, detail: str,
         if lock is not None and not lock.locked() and not getattr(lock, "_waiters", None):
             _user_locks.pop(job.user_id, None)
         if job.started_at is not None:
+            # Whatever the job ended with, including the worker having been
+            # killed: see remove_job_leftovers. Last, and off the event loop
+            # (a folder of ten thousand files), so nothing above waits for it.
             try:
                 await asyncio.to_thread(remove_job_leftovers, runner.work_dir(), job_stem(job))
             except Exception:

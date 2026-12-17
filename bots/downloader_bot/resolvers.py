@@ -273,11 +273,11 @@ def _meta_tags(html: str):
     while True:
         opening = _META_OPEN_RE.search(html, pos)
         if opening is None:
-            # no ">" left: no tag can end
             return
         start = opening.start()
         close = html.find(">", start)
         if close < 0:
+            # no ">" left: no tag can end
             return
         # nothing starts inside a tag
         pos = close + 1
@@ -1852,7 +1852,6 @@ async def lookup(platform: str, url: str) -> str:
             except ProviderFailed as exc:
                 skipped.update(exc.skip)
                 if exc.kind == "missing":
-                    # a route that returns nothing says what _resolve counts it as
                     said_missing += 1
                 continue
             # a timeout, a network error, a route's own bug: no answer
@@ -1861,6 +1860,7 @@ async def lookup(platform: str, url: str) -> str:
                 continue
             if found.items:
                 return "present"
+            # a route that returns nothing says what _resolve counts it as
             said_missing += 1
     finally:
         _LOOKUP.reset(only_asking)

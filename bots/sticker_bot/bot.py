@@ -885,7 +885,6 @@ async def pack_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     packs = await asyncio.to_thread(get_user_packs, update.effective_user.id)
     found = _pack_button_action(update.message.text.strip(), packs, context.user_data.get(KB_TITLES))
     if found is None:
-        # One tap on the link opens the pack itself; whatever session is open stays open.
         await update.message.reply_text(
             i18n.t(lang, "pack_button_gone"),
             reply_markup=await _pack_keyboard_for(context, update.effective_user.id, lang, sync=True))
@@ -894,6 +893,7 @@ async def pack_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     title = dict(packs).get(pack_name) or pack_name
     if action == "view":
         title = (await _current_titles(context, [(pack_name, title)]))[0][1]
+        # One tap on the link opens the pack itself; whatever session is open stays open.
         await update.message.reply_text(
             i18n.t(lang, "pack_view", title=title),
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(

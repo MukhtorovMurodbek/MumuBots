@@ -410,14 +410,14 @@ def attach_flood_gate(app, admin_ids=(), group: int = -3, exempt=None) -> None:
     async def _gate(update, context) -> None:
         user = update.effective_user
         if user is None or user.id in admins:
+            return
+        if in_group_chat(update):
             # Not counted in a group chat: most of what a person says there is
             # not meant for the bot (DownloaderBot reads a whole group for its
             # links), and a "please wait" about somebody's chatting would go to
             # everybody in it. Their updates there still run one at a time,
             # with at most PER_USER_WAITING_MAX waiting (PerUserUpdateProcessor),
             # and a download still has its own limits.
-            return
-        if in_group_chat(update):
             return
         if exempt is not None:
             try:
@@ -756,15 +756,15 @@ def _donation_nudge_due(user_id: int) -> bool:
     count, last_shown, times_shown, donated = db.bump_donation_action(user_id)
 
     if donated:
-        # asked three times across 275 actions; that is an answer
         return False
     if times_shown >= len(DONATION_STEPS):
-        # hard floor -- never twice in quick succession
+        # asked three times across 275 actions; that is an answer
         return False
 
     if last_shown:
         days_since = (datetime.now(timezone.utc) - datetime.fromisoformat(last_shown)).days
         if days_since < DONATION_COOLDOWN_FLOOR_DAYS:
+            # hard floor -- never twice in quick succession
             return False
 
     if count < DONATION_STEPS[times_shown]:
@@ -1948,11 +1948,6 @@ async def delete_my_data_chosen(update, context):
         await asyncio.to_thread(note_erased, user_id)
     except Exception:
         logging.getLogger(__name__).exception("Could not keep an erased user out of the activity flush")
-    # The family table, which is not this bot's own and so is not in
-    # db.erase_user. Only the part that is about them: a problem they reported
-    # still counts as a problem afterwards, it just no longer says who hit it.
-    # Reported on separately for the same reason as the line above -- failing
-    # it does not make "the data is gone" untrue of the tables that did.
     try:
         rows = await asyncio.to_thread(db.erase_user, user_id)
     except Exception:
@@ -1964,14 +1959,17 @@ async def delete_my_data_chosen(update, context):
     # A note that they asked, so that a reserve copy taken before now, if one
     # is ever restored, erases them again (reserve.py). It logs its own failure.
     await asyncio.to_thread(reserve.note_erasure, user_id)
-    # Whatever the process still holds in memory, so the persistence flush a
-    # minute later does not write a fresh row straight back out again.
     try:
         rows += await asyncio.to_thread(lifecycle.forget_user, user_id)
     except Exception:
         logging.getLogger(__name__).exception(
             "Cleared a user's data but could not clear their saved state"
         )
+    # The family table, which is not this bot's own and so is not in
+    # db.erase_user. Only the part that is about them: a problem they reported
+    # still counts as a problem afterwards, it just no longer says who hit it.
+    # Reported on separately for the same reason as the line above -- failing
+    # it does not make "the data is gone" untrue of the tables that did.
     try:
         rows += await asyncio.to_thread(family_link.forget_problem_reporter, user_id)
     except Exception:
@@ -1982,6 +1980,8 @@ async def delete_my_data_chosen(update, context):
     # Rendered before the cache is dropped, because the chosen language is
     # part of what is being erased.
     done = body(i18n.t(lang, "delete_data_done", rows=rows))
+    # Whatever the process still holds in memory, so the persistence flush a
+    # minute later does not write a fresh row straight back out again.
     try:
         context.application.drop_user_data(user_id)
     except Exception:
@@ -3610,9 +3610,6 @@ def attach_maintenance(app) -> None:
             'Install it with: pip install "python-telegram-bot[job-queue]"'
         )
         return
-    # Offset by a minute so a redeploy does not have all five bots writing a
-    # usage row into one second, and so the first window is a real window
-    # rather than however long the process happened to have been up.
     app.job_queue.run_repeating(
         _flush_activity_job, interval=ACTIVITY_FLUSH_SECONDS, first=ACTIVITY_FLUSH_SECONDS
     )
@@ -3620,6 +3617,9 @@ def attach_maintenance(app) -> None:
         _flush_problems_job, interval=PROBLEM_FLUSH_SECONDS, first=PROBLEM_FLUSH_SECONDS
     )
     app.job_queue.run_repeating(_maintenance_job, interval=3600, first=3600)
+    # Offset by a minute so a redeploy does not have all five bots writing a
+    # usage row into one second, and so the first window is a real window
+    # rather than however long the process happened to have been up.
     app.job_queue.run_repeating(
         _usage_sample_job, interval=USAGE_SAMPLE_MINUTES * 60,
         first=USAGE_SAMPLE_MINUTES * 60 + 60,
@@ -4394,7 +4394,6 @@ class PerUserUpdateProcessor(BaseUpdateProcessor):
                 logging.getLogger(__name__).warning(
                     "One person has more than %d updates waiting; extras are dropped (%d so far).",
                     self.waiting_max, self.dropped)
-            # Stopped while waiting its turn: the update's coroutine was never awaited.
             close = getattr(coroutine, "close", None)
             if close is not None:
                 close()
@@ -4414,6 +4413,7 @@ class PerUserUpdateProcessor(BaseUpdateProcessor):
             if entry[1] == 0 and self._locks.get(key) is entry:
                 del self._locks[key]
             if not started:
+                # Stopped while waiting its turn: the update's coroutine was never awaited.
                 close = getattr(coroutine, "close", None)
                 if close is not None:
                     close()

@@ -199,18 +199,6 @@ def _column_missing(conn, table: str, column: str) -> bool:
 def init_family_schema() -> None:
     with _connect() as conn:
         conn.execute(f"CREATE SCHEMA IF NOT EXISTS {FAMILY_SCHEMA}")
-        # What each bot has been costing, one row per sampling window.
-        #
-        # A heartbeat says a bot is alive; this says what being alive costs.
-        # On a host that bills resident memory by the second, "is it up" and
-        # "is it about to be too expensive to keep up" are different
-        # questions, and until this existed only the first had an answer --
-        # /status could say what the footprint is *right now*, which tells
-        # nobody whether that is normal.
-        #
-        # Deliberately narrow: no user ids, no message text, nothing about
-        # what anybody did. A count of updates, a count of distinct people,
-        # and four numbers read from the kernel.
         conn.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {FAMILY_SCHEMA}.heartbeats (
@@ -237,12 +225,6 @@ def init_family_schema() -> None:
         if _column_missing(conn, "heartbeats", "release"):
             conn.execute(f"ALTER TABLE {FAMILY_SCHEMA}.heartbeats "
                          f"ADD COLUMN IF NOT EXISTS release TEXT")
-        # How often each button is tapped: a count per bot, per day (UTC), per
-        # button, written with the usage sample. Counts only -- the key is the
-        # button's name (and, for a few, its choice from a short fixed list), never
-        # an id, a link or a name; shared_features.tap_key decides what a key may be.
-        # Created like usage_samples above: IF NOT EXISTS, no ALTER, no lock on any
-        # table that already exists.
         conn.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {FAMILY_SCHEMA}.events (
@@ -257,16 +239,10 @@ def init_family_schema() -> None:
             )
             """
         )
-        # Anonymous counts for infographics: what was done, per UTC day -- which
-        # sites links came from, which conversions, which kind of sticker. No user
-        # id, no time finer than a day (shared_features.note_stat decides the keys).
         conn.execute(
             f"CREATE INDEX IF NOT EXISTS idx_family_events_pending "
             f"ON {FAMILY_SCHEMA}.events (notified, id)"
         )
-        # ManagerBot's memory of who was up last time it looked, so it can
-        # alert on the *transition* (down -> up, up -> down) instead of
-        # repeating "still down" every minute.
         conn.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {FAMILY_SCHEMA}.commands (
@@ -288,51 +264,22 @@ def init_family_schema() -> None:
             )
             """
         )
-        # One Stars balance per person, for the whole family.
-        #
-        # It lives here rather than in a bot's own schema because that is the
-        # whole point of it: stars put in through StickerBot are spent in
-        # ConvertBot, and neither bot owns them. A per-bot balance would be
-        # five wallets somebody has to top up separately, which is worse than
-        # the per-job invoice it replaces.
-        #
-        # `balance` is in CREDITS, not Stars, and the two are not the same
-        # unit: paying Stars buys a multiple of them (TOPUP_MULTIPLIER), so a
-        # balance is always larger than the money behind it and can never be
-        # paid back out. That is why `lifetime_stars_paid` is a column of its
-        # own -- it is the only figure here denominated in real money, and it
-        # is the one to ask "has this person ever paid". Credits can arrive as
-        # a grant or a welcome bonus, and counting those as a payment is how a
-        # gift turns into a claim that somebody donated.
-        #
-        # The lifetime columns exist so a balance of 40 can be explained --
-        # topped up 100, spent 60 -- without reading the whole ledger, and so
-        # that an adjustment cannot inflate what somebody appears to have
-        # paid: they grow on real top-ups, bonuses and spends, never on an operator's correction.
         conn.execute(
             f"CREATE INDEX IF NOT EXISTS idx_family_commands_queue "
             f"ON {FAMILY_SCHEMA}.commands (target_bot, status, id)"
         )
-        # Every movement, and why. A balance with no ledger behind it is a
-        # number nobody can defend: the first question anybody asks about a
-        # wallet is "where did the other sixty go", and the answer has to be
-        # a list of dated lines rather than an assurance.
+        # What each bot has been costing, one row per sampling window.
         #
-        # `balance_after` is redundant on purpose. It makes the ledger
-        # self-checking -- the newest row's balance_after must equal the
-        # balance, and each row's must equal the one before it plus the delta
-        # -- so a bug that debits without recording, or records without
-        # debiting, is visible instead of merely suspected.
+        # A heartbeat says a bot is alive; this says what being alive costs.
+        # On a host that bills resident memory by the second, "is it up" and
+        # "is it about to be too expensive to keep up" are different
+        # questions, and until this existed only the first had an answer --
+        # /status could say what the footprint is *right now*, which tells
+        # nobody whether that is normal.
         #
-        # `stars_paid` on a row is the real money behind that movement, so
-        # the ledger can answer "what was actually charged" separately from
-        # "what was credited" -- which is what a refund has to be reasoned
-        # about in, and what a promotion rate makes different numbers.
-        #
-        # This is a payment record and is **not pruned and not erased**, for
-        # the same reason star_transactions is not: it is what a refund is
-        # issued against and what the totals are counted from. It holds a
-        # numeric id, an amount and a reason, and nothing anybody wrote.
+        # Deliberately narrow: no user ids, no message text, nothing about
+        # what anybody did. A count of updates, a count of distinct people,
+        # and four numbers read from the kernel.
         conn.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {FAMILY_SCHEMA}.usage_samples (
@@ -359,33 +306,20 @@ def init_family_schema() -> None:
         # without coordinating.
         for column in ("sleepable_seconds", "max_gap_seconds", "jobs_ok", "jobs_failed"):
             if _column_missing(conn, "usage_samples", column):
-                # Bonus credit, one row per payment that earned some. The balance
-                # above is the only figure anything spends from; this is what says how
-                # much of it is bonus and when that part runs out. Spending takes from
-                # the soonest-expiring lot first, so what a person loses to expiry is
-                # only ever bonus they had not got round to using.
                 conn.execute(
                     f"ALTER TABLE {FAMILY_SCHEMA}.usage_samples "
                     f"ADD COLUMN IF NOT EXISTS {column} INTEGER NOT NULL DEFAULT 0"
                 )
-        # Every problem any bot shows anybody (see problems.py). One row per
-        # incident, so a redraw or a double tap stores once.
-        #
-        # The row is written the moment the problem is *shown*, not when
-        # somebody decides to report it -- it includes the error without the report button being pressed, but stores only generic technical data with nothing specific to a user. So the columns
-        # in the CREATE are all a row has unless its person volunteered more:
-        # which bot, the code, the incident, when it happened, the version.
-        # None of them is about anybody.
-        #
-        # The columns added below are filled in only by somebody tapping
-        # Report and then Send, having read exactly what those columns are. A
-        # row with `shared_at` NULL has never carried anything about a person.
         conn.execute(
             f"CREATE INDEX IF NOT EXISTS idx_family_usage_recent "
             f"ON {FAMILY_SCHEMA}.usage_samples (bot_id, sampled_at DESC)"
         )
-        # /reports reads newest first over a table that now grows with every
-        # problem rather than with every report.
+        # How often each button is tapped: a count per bot, per day (UTC), per
+        # button, written with the usage sample. Counts only -- the key is the
+        # button's name (and, for a few, its choice from a short fixed list), never
+        # an id, a link or a name; shared_features.tap_key decides what a key may be.
+        # Created like usage_samples above: IF NOT EXISTS, no ALTER, no lock on any
+        # table that already exists.
         conn.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {FAMILY_SCHEMA}.button_taps (
@@ -397,14 +331,9 @@ def init_family_schema() -> None:
             )
             """
         )
-        # What people send with /feedback (shared_features.feedback_command),
-        # added in 2.1.0.
-        #
-        # The words are what this table is for, which makes it the one place
-        # in the family schema that keeps something a person wrote -- so it
-        # keeps nothing else about them: which bot, which language, when, and
-        # when the operator was sent it. No user id and no username, on the standing rule that nothing pushed at the operator identifies anybody.
-        # Deleted after FEEDBACK_RETENTION_DAYS whether or not it was ever read.
+        # Anonymous counts for infographics: what was done, per UTC day -- which
+        # sites links came from, which conversions, which kind of sticker. No user
+        # id, no time finer than a day (shared_features.note_stat decides the keys).
         conn.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {FAMILY_SCHEMA}.daily_stats (
@@ -417,10 +346,9 @@ def init_family_schema() -> None:
             )
             """
         )
-        # Who used /deletemydata, so that restoring a reserve copy taken before
-        # it erases them again (reserve.py; 2026-11-03). The id is
-        # sealed: only the restore, which holds the key, can read it. Kept for
-        # reserve.KEEP_DAYS, the age past which no copy is ever restored.
+        # ManagerBot's memory of who was up last time it looked, so it can
+        # alert on the *transition* (down -> up, up -> down) instead of
+        # repeating "still down" every minute.
         conn.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {FAMILY_SCHEMA}.bot_state (
@@ -438,6 +366,27 @@ def init_family_schema() -> None:
             )
             """
         )
+        # One Stars balance per person, for the whole family.
+        #
+        # It lives here rather than in a bot's own schema because that is the
+        # whole point of it: stars put in through StickerBot are spent in
+        # ConvertBot, and neither bot owns them. A per-bot balance would be
+        # five wallets somebody has to top up separately, which is worse than
+        # the per-job invoice it replaces.
+        #
+        # `balance` is in CREDITS, not Stars, and the two are not the same
+        # unit: paying Stars buys a multiple of them (TOPUP_MULTIPLIER), so a
+        # balance is always larger than the money behind it and can never be
+        # paid back out. That is why `lifetime_stars_paid` is a column of its
+        # own -- it is the only figure here denominated in real money, and it
+        # is the one to ask "has this person ever paid". Credits can arrive as
+        # a grant or a welcome bonus, and counting those as a payment is how a
+        # gift turns into a claim that somebody donated.
+        #
+        # The lifetime columns exist so a balance of 40 can be explained --
+        # topped up 100, spent 60 -- without reading the whole ledger, and so
+        # that an adjustment cannot inflate what somebody appears to have
+        # paid: they grow on real top-ups, bonuses and spends, never on an operator's correction.
         conn.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {FAMILY_SCHEMA}.star_balances (
@@ -450,6 +399,26 @@ def init_family_schema() -> None:
             )
             """
         )
+        # Every movement, and why. A balance with no ledger behind it is a
+        # number nobody can defend: the first question anybody asks about a
+        # wallet is "where did the other sixty go", and the answer has to be
+        # a list of dated lines rather than an assurance.
+        #
+        # `balance_after` is redundant on purpose. It makes the ledger
+        # self-checking -- the newest row's balance_after must equal the
+        # balance, and each row's must equal the one before it plus the delta
+        # -- so a bug that debits without recording, or records without
+        # debiting, is visible instead of merely suspected.
+        #
+        # `stars_paid` on a row is the real money behind that movement, so
+        # the ledger can answer "what was actually charged" separately from
+        # "what was credited" -- which is what a refund has to be reasoned
+        # about in, and what a promotion rate makes different numbers.
+        #
+        # This is a payment record and is **not pruned and not erased**, for
+        # the same reason star_transactions is not: it is what a refund is
+        # issued against and what the totals are counted from. It holds a
+        # numeric id, an amount and a reason, and nothing anybody wrote.
         conn.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {FAMILY_SCHEMA}.star_ledger (
@@ -469,6 +438,11 @@ def init_family_schema() -> None:
             f"CREATE INDEX IF NOT EXISTS idx_family_star_ledger_user "
             f"ON {FAMILY_SCHEMA}.star_ledger (user_id, id DESC)"
         )
+        # Bonus credit, one row per payment that earned some. The balance
+        # above is the only figure anything spends from; this is what says how
+        # much of it is bonus and when that part runs out. Spending takes from
+        # the soonest-expiring lot first, so what a person loses to expiry is
+        # only ever bonus they had not got round to using.
         conn.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {FAMILY_SCHEMA}.star_bonus_lots (
@@ -485,6 +459,18 @@ def init_family_schema() -> None:
             f"CREATE INDEX IF NOT EXISTS idx_family_bonus_lots_user "
             f"ON {FAMILY_SCHEMA}.star_bonus_lots (user_id, expires_at)"
         )
+        # Every problem any bot shows anybody (see problems.py). One row per
+        # incident, so a redraw or a double tap stores once.
+        #
+        # The row is written the moment the problem is *shown*, not when
+        # somebody decides to report it -- it includes the error without the report button being pressed, but stores only generic technical data with nothing specific to a user. So the columns
+        # in the CREATE are all a row has unless its person volunteered more:
+        # which bot, the code, the incident, when it happened, the version.
+        # None of them is about anybody.
+        #
+        # The columns added below are filled in only by somebody tapping
+        # Report and then Send, having read exactly what those columns are. A
+        # row with `shared_at` NULL has never carried anything about a person.
         conn.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {FAMILY_SCHEMA}.problem_reports (
@@ -535,10 +521,20 @@ def init_family_schema() -> None:
                      f"SET shared_at = reported_at "
                      f"WHERE shared_at IS NULL AND reported_at < %s",
                      (_REPORTS_BECAME_AUTOMATIC,))
+        # /reports reads newest first over a table that now grows with every
+        # problem rather than with every report.
         conn.execute(
             f"CREATE INDEX IF NOT EXISTS idx_family_problem_reports_recent "
             f"ON {FAMILY_SCHEMA}.problem_reports (reported_at DESC)"
         )
+        # What people send with /feedback (shared_features.feedback_command),
+        # added in 2.1.0.
+        #
+        # The words are what this table is for, which makes it the one place
+        # in the family schema that keeps something a person wrote -- so it
+        # keeps nothing else about them: which bot, which language, when, and
+        # when the operator was sent it. No user id and no username, on the standing rule that nothing pushed at the operator identifies anybody.
+        # Deleted after FEEDBACK_RETENTION_DAYS whether or not it was ever read.
         conn.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {FAMILY_SCHEMA}.feedback (
@@ -555,6 +551,10 @@ def init_family_schema() -> None:
             f"CREATE INDEX IF NOT EXISTS idx_family_feedback_pending "
             f"ON {FAMILY_SCHEMA}.feedback (delivered_at, id)"
         )
+        # Who used /deletemydata, so that restoring a reserve copy taken before
+        # it erases them again (reserve.py; 2026-11-03). The id is
+        # sealed: only the restore, which holds the key, can read it. Kept for
+        # reserve.KEEP_DAYS, the age past which no copy is ever restored.
         conn.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {FAMILY_SCHEMA}.erasures (
@@ -759,14 +759,14 @@ def inspect_data_key(conn) -> dict:
     if vault.init_note:
         logger.warning("%s", vault.init_note)
 
-    # Not a new database -- unless another bot, starting at the same
-    # moment on a new one, has stamped it and written its first row
-    # since this one looked.
     stamped = read_stamp(conn, DATA_KEY_SETTING)
     if stamped is None:
         holding = [f"{schema}.{table}" for schema, table in personal_data_tables(conn)
                    if _has_rows(conn, schema, table)]
         if holding:
+            # Not a new database -- unless another bot, starting at the same
+            # moment on a new one, has stamped it and written its first row
+            # since this one looked.
             stamped = read_stamp(conn, DATA_KEY_SETTING)
             if stamped is None:
                 logger.warning("Rows that are not sealed may be in: %s", ", ".join(holding))
@@ -3387,7 +3387,6 @@ async def _send_heartbeat(context) -> None:
 #
 def _prune_family_rows() -> tuple[int, int, int, int]:
     with _connect() as conn:
-        # Button-tap counts live as long as the usage samples do.
         cur = conn.execute(
             f"DELETE FROM {FAMILY_SCHEMA}.commands "
             f"WHERE target_bot = %s AND delivered = TRUE "
@@ -3408,6 +3407,7 @@ def _prune_family_rows() -> tuple[int, int, int, int]:
             (_bot_id, USAGE_RETENTION_DAYS),
         )
         samples = cur.rowcount
+        # Button-tap counts live as long as the usage samples do.
         cur = conn.execute(
             f"DELETE FROM {FAMILY_SCHEMA}.button_taps "
             f"WHERE bot_id = %s AND day < (now() AT TIME ZONE 'UTC')::date - %s",
@@ -3427,15 +3427,15 @@ def _prune() -> str:
     commands, events, samples, taps = _prune_family_rows()
     parts = [f"{commands} command(s)", f"{events} event(s)", f"{samples} usage sample(s)",
              f"{taps} button tap row(s)"]
+    try:
+        parts.append(f"{expire_bonus_credit()} expired bonus credit")
+    except Exception:
+        logger.debug("Could not expire bonus credit", exc_info=True)
     # The volunteered halves of old problem reports, and then the old rows.
     # Every bot runs this over the shared table rather than only its own rows:
     # it is idempotent, it is a cheap indexed delete, and a family table that
     # only gets tidied when one particular bot happens to be up is a family
     # table that grows whenever that bot is the one that is down.
-    try:
-        parts.append(f"{expire_bonus_credit()} expired bonus credit")
-    except Exception:
-        logger.debug("Could not expire bonus credit", exc_info=True)
     try:
         parts.append(f"{prune_problem_reports()} problem row(s)")
     except Exception:

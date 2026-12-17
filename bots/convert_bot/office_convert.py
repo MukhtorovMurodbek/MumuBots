@@ -186,7 +186,6 @@ def convert(in_path, src_ext: str, target_ext: str, work_dir, stem: str = "conve
     # A PDF's tables become an XLSX first (`doc_convert._to_xlsx`), and Calc saves that as XLS: no
     # second table reader, and the old format comes out the way Calc writes it.
     if family == "pdf" and target_ext == "xls":
-        # Pictures, text and HTML of a deck or a document come from its PDF.
         import doc_convert
         xlsx = doc_convert.convert(in_path, "pdf", "xlsx", work_dir, f"{stem}-tables").path
         report(1, 2)
@@ -199,6 +198,7 @@ def convert(in_path, src_ext: str, target_ext: str, work_dir, stem: str = "conve
         return Result(out_path)
 
     if family in ("impress", "writer"):
+        # Pictures, text and HTML of a deck or a document come from its PDF.
         import doc_convert
         pdf = soffice(in_path, src_ext, "pdf", work_dir)
         report(1, 2)

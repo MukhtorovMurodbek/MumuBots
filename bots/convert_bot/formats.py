@@ -496,10 +496,10 @@ def _needs_are_met(needs) -> bool:
 # True unless ffmpeg is the one who would have to write this and cannot.
 def _encoder_ok(category: str, target: str) -> bool:
     if category not in FFMPEG_CATEGORIES:
-        # written by Python, not by ffmpeg (e.g. txt)
         return True
     encoder = ENCODERS.get(target)
     if encoder is None:
+        # written by Python, not by ffmpeg (e.g. txt)
         return True
     return encoder in _ENCODERS_PRESENT
 

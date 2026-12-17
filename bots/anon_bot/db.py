@@ -250,11 +250,11 @@ def pooled():
 def pooled_read():
     with _get_pool().connection() as conn:
         conn.set_autocommit(True)
-        # Back to the pool as it was found, so pooled() still gets a
-        # connection that opens a transaction.
         try:
             yield conn
         finally:
+            # Back to the pool as it was found, so pooled() still gets a
+            # connection that opens a transaction.
             try:
                 conn.set_autocommit(False)
             except Exception:
@@ -374,8 +374,6 @@ def init_db(dsn: str = DATABASE_URL) -> None:
         # `username` until convert_personal_data_v1 seals and drops it.
         if _column(conn, "star_transactions", "username_sealed") is None:
             conn.execute("ALTER TABLE star_transactions ADD COLUMN IF NOT EXISTS username_sealed BYTEA")
-        # Nullable, no default -- NULL means "hasn't picked a language yet",
-        # which is what gates the first-run picker in bot.py's /start.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS donation_prompts (
@@ -396,9 +394,8 @@ def init_db(dsn: str = DATABASE_URL) -> None:
         # replaces it.
         if _column(conn, "donation_prompts", "pinned_message_id") is None:
             conn.execute("ALTER TABLE donation_prompts ADD COLUMN IF NOT EXISTS pinned_message_id BIGINT")
-        # What /conversations reads: one inbox's threads, newest activity
-        # first. Without it that is a sequential scan of every conversation
-        # in the table on every page turn.
+        # Nullable, no default -- NULL means "hasn't picked a language yet",
+        # which is what gates the first-run picker in bot.py's /start.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS user_settings (
@@ -439,8 +436,6 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS knows_reactions BOOLEAN")
         if knows is None or (knows[1] or "").lower() != "true":
             conn.execute("ALTER TABLE user_settings ALTER COLUMN knows_reactions SET DEFAULT TRUE")
-        # Natural key for a conversation -- also what scripts/db_merge.py
-        # matches on when reconciling a local DB with a cloud one.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS anon_links (
@@ -457,11 +452,6 @@ def init_db(dsn: str = DATABASE_URL) -> None:
         # deliver to.
         if _column(conn, "anon_links", "owner_sealed") is None:
             conn.execute("ALTER TABLE anon_links ADD COLUMN IF NOT EXISTS owner_sealed BYTEA")
-        # "The first / newest message of THIS conversation in THIS chat" --
-        # asked by get_routing_context on every un-replied message, and by
-        # the bookmark /conversations and /which send. The primary key is
-        # (chat_id, message_id), which answers neither without walking every
-        # row the chat has.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS anon_conversations (
@@ -506,12 +496,9 @@ def init_db(dsn: str = DATABASE_URL) -> None:
         # because a message arriving means it was not finished after all.
         if _column(conn, "anon_conversations", "archived_at") is None:
             conn.execute("ALTER TABLE anon_conversations ADD COLUMN IF NOT EXISTS archived_at TEXT")
-        # Which one-time announcements this person has been shown (2.2.0: the
-        # 220 gift's ad, see bot.py's promo_ad_note). A row is written before
-        # the announcement is sent, so a person gets one chance at it and never
-        # a second. /deletemydata removes the rows. user_id holds the person's
-        # pseudonym, like every identity column here, and there is no time: a
-        # database made by 2.2.0 had a seen_at, which the conversion drops.
+        # What /conversations reads: one inbox's threads, newest activity
+        # first. Without it that is a sequential scan of every conversation
+        # in the table on every page turn.
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_anon_conversations_pair "
             "ON anon_conversations (owner_user_id, follower_user_id)"
@@ -520,6 +507,8 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             "CREATE INDEX IF NOT EXISTS idx_anon_conversations_owner_activity "
             "ON anon_conversations (owner_user_id, last_activity_at DESC)"
         )
+        # Natural key for a conversation -- also what scripts/db_merge.py
+        # matches on when reconciling a local DB with a cloud one.
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_anon_conversations_natural "
             "ON anon_conversations (owner_user_id, follower_user_id, conv_number)"
@@ -576,6 +565,11 @@ def init_db(dsn: str = DATABASE_URL) -> None:
         # this column falls back to the old behaviour rather than guessing.
         if _column(conn, "anon_relay", "peer_message_id") is None:
             conn.execute("ALTER TABLE anon_relay ADD COLUMN IF NOT EXISTS peer_message_id BIGINT")
+        # "The first / newest message of THIS conversation in THIS chat" --
+        # asked by get_routing_context on every un-replied message, and by
+        # the bookmark /conversations and /which send. The primary key is
+        # (chat_id, message_id), which answers neither without walking every
+        # row the chat has.
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_anon_relay_conversation "
             "ON anon_relay (chat_id, conversation_id, message_id)"
@@ -602,6 +596,12 @@ def init_db(dsn: str = DATABASE_URL) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_activity_events_occurred_at ON activity_events (occurred_at)"
         )
+        # Which one-time announcements this person has been shown (2.2.0: the
+        # 220 gift's ad, see bot.py's promo_ad_note). A row is written before
+        # the announcement is sent, so a person gets one chance at it and never
+        # a second. /deletemydata removes the rows. user_id holds the person's
+        # pseudonym, like every identity column here, and there is no time: a
+        # database made by 2.2.0 had a seen_at, which the conversion drops.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS promo_seen (
@@ -1765,28 +1765,15 @@ RELAY_RETENTION_DAYS = int(os.environ.get("RELAY_RETENTION_DAYS", "30"))
 # removal, so it is not in the count.
 def prune_old_data() -> int:
     with pooled() as conn:
-        # A settings row that exists only because its person was active
-        # (from_activity) goes with the last of that activity; one they made
-        # by choosing a language never does. In the same pass as the events
-        # above, so a person whose last event has just aged out is caught now.
         cur = conn.execute(
             "DELETE FROM activity_events WHERE occurred_at < now() - make_interval(days => %s)",
             (ACTIVITY_RETENTION_DAYS,),
         )
         removed = cur.rowcount
-        # ...and the conversations those rows belonged to are archived, in
-        # the same pass and by the same rule.
-        #
-        # This is not tidiness. Every route into a conversation goes through
-        # a reply to a message that has a relay row, so a conversation with
-        # none left cannot be written into by either side -- it is closed,
-        # as a fact rather than as a decision. Leaving it counted as open
-        # would make "4 open" a lifetime total wearing the word "open",
-        # which is the number /conversations exists to stop being.
-        #
-        # Deliberately does not touch already-archived rows: archived_at is
-        # when the inbox holder filed it, and overwriting that with the night the
-        # pruner happened to run loses the only thing it says.
+        # A settings row that exists only because its person was active
+        # (from_activity) goes with the last of that activity; one they made
+        # by choosing a language never does. In the same pass as the events
+        # above, so a person whose last event has just aged out is caught now.
         cur = conn.execute(
             "DELETE FROM user_settings s WHERE s.from_activity "
             "AND NOT EXISTS (SELECT 1 FROM activity_events a WHERE a.user_id = s.user_id)"
@@ -1804,6 +1791,19 @@ def prune_old_data() -> int:
             (RELAY_RETENTION_DAYS,),
         )
         removed += cur.rowcount
+        # ...and the conversations those rows belonged to are archived, in
+        # the same pass and by the same rule.
+        #
+        # This is not tidiness. Every route into a conversation goes through
+        # a reply to a message that has a relay row, so a conversation with
+        # none left cannot be written into by either side -- it is closed,
+        # as a fact rather than as a decision. Leaving it counted as open
+        # would make "4 open" a lifetime total wearing the word "open",
+        # which is the number /conversations exists to stop being.
+        #
+        # Deliberately does not touch already-archived rows: archived_at is
+        # when the inbox holder filed it, and overwriting that with the night the
+        # pruner happened to run loses the only thing it says.
         cur = conn.execute(
             """
             UPDATE anon_conversations SET archived_at = %s

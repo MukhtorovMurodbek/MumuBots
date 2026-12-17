@@ -230,7 +230,6 @@ _MAX_SEGMENTS = 10_000
 def _jpeg_layout(data: bytes):
     n = len(data)
     if data[:2] != b"\xff\xd8":
-        # extended, lossless, arithmetic: not DCTDecode's
         return None
     pos, frame, segments = 2, None, 0
     while pos + 2 <= n:
@@ -271,6 +270,7 @@ def _jpeg_layout(data: bytes):
                 return None
             frame = (width, height, body[5])
         elif marker in (0xC1, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            # extended, lossless, arithmetic: not DCTDecode's
             return None
         pos += 2 + length
         # SOS: entropy-coded data, up to the next real marker
@@ -563,9 +563,9 @@ def _check_header(path: str) -> None:
 # one this module reads.
 def _animated(image) -> bool:
     if image.format == "MPO":
-        # _walk_gif has seen the whole file and refused a second frame; is_animated would walk it again in Python
         return False
     if image.format == "GIF":
+        # _walk_gif has seen the whole file and refused a second frame; is_animated would walk it again in Python
         return False
     return bool(getattr(image, "is_animated", False)) or getattr(image, "n_frames", 1) > 1
 
