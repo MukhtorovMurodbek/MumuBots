@@ -189,8 +189,9 @@ BOT_NAME = "convertbot"
 POLL_TIMEOUT = int(os.environ.get("POLL_TIMEOUT", "30"))
 
 
+# An admin in user view (ManagerBot's /userview) is answered as anybody else is.
 def _is_admin(user_id: int) -> bool:
-    return user_id in ADMIN_IDS
+    return user_id in ADMIN_IDS and not shared_features.in_user_view(user_id)
 
 
 # How an operator-only command answers everybody else: exactly the way a

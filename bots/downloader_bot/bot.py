@@ -213,8 +213,9 @@ sent_files.configure(BOT_TOKEN)
 ADMIN_IDS = {int(x) for x in os.environ.get("DBOT_ADMIN_ID", "").split(",") if x.strip()}
 
 
+# An admin in user view (ManagerBot's /userview) is answered as anybody else is.
 def _is_admin(user_id: int) -> bool:
-    return user_id in ADMIN_IDS
+    return user_id in ADMIN_IDS and not shared_features.in_user_view(user_id)
 
 
 # How an operator-only command answers everybody else: exactly the way a

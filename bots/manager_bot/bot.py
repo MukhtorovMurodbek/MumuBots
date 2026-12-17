@@ -3114,6 +3114,33 @@ async def decode_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"No code matches {wanted}.")
 
 
+# /userview [on|off] -- this account answered by the four public bots as anybody else's (on), or as
+# the operator's again (off); without a word, which way it is. Each admin account switches itself.
+# ManagerBot itself always answers the operator: the way back is here. The public bots read the
+# switch every shared_features.USER_VIEW_POLL_SECONDS (20 s) and at start.
+USER_VIEW_PREFIX = "user_view:"
+
+
+async def userview_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await guard(update, context):
+        return
+    key = USER_VIEW_PREFIX + str(update.effective_user.id)
+    word = context.args[0].lower() if context.args else ""
+    if word in ("on", "off"):
+        await asyncio.to_thread(db.set_setting, key, "on" if word == "on" else "")
+    elif word:
+        await update.message.reply_text("Usage: /userview on|off (without a word: which way it is now)")
+        return
+    if (await asyncio.to_thread(db.get_setting, key, "")) == "on":
+        text = ("👤 User view is on for this account. StickerBot, ConvertBot, DownloaderBot and AnonBot "
+                "answer it as anybody else, within about 20 seconds: their menus, commands and limits "
+                "are a user's. ManagerBot still answers it as the operator. /userview off ends it.")
+    else:
+        text = ("🛠 User view is off: this account is an admin in every bot. /userview on shows the "
+                "public bots as anybody else sees them.")
+    await update.message.reply_text(text)
+
+
 async def alerts_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await guard(update, context):
         return
@@ -3580,6 +3607,7 @@ HELP = f"""👪 <b>ManagerBot</b> — the family's manager.
 /providers — which of DownloaderBot's download routes work, which rest
 /probe — test every download route, from DownloaderBot's container
 /alerts on|off — mute or unmute unprompted alerts
+/userview on|off — this account sees the public bots as anybody else does (ManagerBot stays the operator's)
 
 <b>Doing something to a bot</b>
 /run &lt;bot&gt; &lt;command&gt; [args] — the general form; run it bare for the list,
@@ -4463,6 +4491,7 @@ BOT_COMMANDS = [
     BotCommand("sql", "Read-only query on the shared database"),
     BotCommand("decode", "What an error code means"),
     BotCommand("alerts", "Mute or unmute alerts"),
+    BotCommand("userview", "See the public bots as a user does"),
     BotCommand("help", "What all of this does"),
 ]
 
@@ -4624,6 +4653,7 @@ def main():
     app.add_handler(CommandHandler("feedback", feedback_command))
     app.add_handler(CommandHandler("decode", decode_command))
     app.add_handler(CommandHandler("alerts", alerts_command))
+    app.add_handler(CommandHandler("userview", userview_command))
     app.add_handler(CommandHandler("crashtest", crashtest_command))
 
     app.add_handler(CommandHandler("errors", errors_command))

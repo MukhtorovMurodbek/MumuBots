@@ -43,6 +43,7 @@ from collections import OrderedDict, deque, namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
+from types import SimpleNamespace
 
 from telegram import (
     BotCommand, BotCommandScopeAllChatAdministrators, BotCommandScopeAllGroupChats,
@@ -409,7 +410,7 @@ def attach_flood_gate(app, admin_ids=(), group: int = -3, exempt=None) -> None:
 
     async def _gate(update, context) -> None:
         user = update.effective_user
-        if user is None or user.id in admins:
+        if user is None or (user.id in admins and not in_user_view(user.id)):
             return
         if in_group_chat(update):
             # Not counted in a group chat: most of what a person says there is
@@ -1538,7 +1539,7 @@ def _menu_for(user_id: int, lang: "str | None"):
     if public is None:
         return None
     commands = list(public) if lang in (None, "en") else _menu_in(public, lang)
-    if user_id in _MENU.get("admin_ids", ()):
+    if user_id in _MENU.get("admin_ids", ()) and not in_user_view(user_id):
         commands = list(commands) + list(_MENU.get("admin_only", ()))
     return commands
 
@@ -1583,6 +1584,7 @@ async def publish_commands(application, public, admin_only=(), admin_ids=(), gro
     logger = logging.getLogger(__name__)
     public = list(public)
     _MENU.update(public=public, admin_only=list(admin_only), admin_ids=set(admin_ids))
+    await _start_user_view(application)
 
     # None first: the untagged list is what a client in a fourth language
     # gets, so it goes up even if every tagged one fails after it.
@@ -1626,6 +1628,75 @@ async def publish_commands(application, public, admin_only=(), admin_ids=(), gro
         except Exception:
             logger.warning("Could not publish the operator's command menu to %s.",
                            admin_id, exc_info=True)
+
+
+# ---- User view (3.1.0) ----
+# Both of the operator's accounts are admins in every bot (ADMIN_ID), and an admin does not see what
+# everybody else sees: the admin commands in the menu, the admin-only answers, no flood gate. In user
+# view an admin's account is treated as anybody else's in the four public bots -- menu, commands,
+# limits -- so either account can test as a user without leaving ADMIN_ID (asked for on 2026-12-14).
+# ManagerBot, where the switch is (/userview), stays the operator's. Admin accounts stay out of the
+# statistics either way.
+#
+# The switch is family.settings `user_view:<telegram id>` = "on". Each public bot reads it at start
+# (publish_commands) and every USER_VIEW_POLL_SECONDS, and gives an account that changed its new menu
+# at once; track_activity would also put the menu right on that account's next message.
+USER_VIEW_PREFIX = "user_view:"
+USER_VIEW_POLL_SECONDS = float(os.environ.get("USER_VIEW_POLL_SECONDS") or 20)
+_USER_VIEW: set = set()
+_USER_VIEW_JOB = {"started": False}
+
+
+def in_user_view(user_id) -> bool:
+    return user_id in _USER_VIEW
+
+
+# The accounts switched to user view. Blocking; a database that cannot be read reads as nobody.
+def read_user_view() -> set:
+    found = set()
+    for key, value in family_link.settings_with_prefix(USER_VIEW_PREFIX).items():
+        tail = key[len(USER_VIEW_PREFIX):]
+        if value == "on" and tail.lstrip("-").isdigit():
+            found.add(int(tail))
+    return found
+
+
+async def _apply_user_view(application) -> None:
+    now = await asyncio.to_thread(read_user_view)
+    changed = (now ^ _USER_VIEW) & set(_MENU.get("admin_ids", ()))
+    _USER_VIEW.clear()
+    _USER_VIEW.update(now)
+    for user_id in sorted(changed):
+        lang = None
+        try:
+            lang = await asyncio.to_thread(db.get_user_language, user_id)
+        except Exception:
+            logging.getLogger(__name__).debug("Could not read the language of %s", user_id, exc_info=True)
+        # The menu's signature goes where track_activity looks for it, if this person has state here.
+        held = getattr(application, "user_data", None) or {}
+        data = held.get(user_id) if hasattr(held, "get") else None
+        await refresh_chat_menu(SimpleNamespace(bot=application.bot, user_data=data if data is not None else {}),
+                                user_id, lang)
+
+
+async def _user_view_job(context) -> None:
+    try:
+        await _apply_user_view(context.application)
+    except Exception:
+        logging.getLogger(__name__).debug("Could not read the user view switches", exc_info=True)
+
+
+async def _start_user_view(application) -> None:
+    try:
+        _USER_VIEW.clear()
+        _USER_VIEW.update(await asyncio.to_thread(read_user_view))
+    except Exception:
+        logging.getLogger(__name__).debug("Could not read the user view switches", exc_info=True)
+    if _USER_VIEW_JOB["started"] or getattr(application, "job_queue", None) is None:
+        return
+    _USER_VIEW_JOB["started"] = True
+    application.job_queue.run_repeating(_user_view_job, interval=USER_VIEW_POLL_SECONDS,
+                                        first=USER_VIEW_POLL_SECONDS)
 
 
 # ---- How a long message is laid out ----
