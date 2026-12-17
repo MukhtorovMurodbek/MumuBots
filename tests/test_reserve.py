@@ -237,12 +237,20 @@ def test_the_address_is_never_an_argument():
 
 
 class _Telegram:
-    def __init__(self):
-        self.sent, self.pinned, self.said = [], [], []
+    def __init__(self, pinned_name=None):
+        self.sent, self.pinned, self.said, self.replied_to = [], [], [], []
+        self.pinned_name = pinned_name
 
-    async def send_document(self, chat_id, document, filename, caption, **_):
+    async def send_document(self, chat_id, document, filename, caption, reply_parameters=None, **_):
         self.sent.append((chat_id, filename, caption, document.getvalue()))
-        return type("Sent", (), {"message_id": len(self.sent)})()
+        self.replied_to.append(reply_parameters.message_id if reply_parameters else None)
+        return type("Sent", (), {"message_id": 100 + len(self.sent)})()
+
+    async def get_chat(self, chat_id):
+        if self.pinned_name is None:
+            return type("Chat", (), {"pinned_message": None})()
+        document = type("Document", (), {"file_name": self.pinned_name})()
+        return type("Chat", (), {"pinned_message": type("Message", (), {"message_id": 7, "document": document})()})()
 
     async def pin_chat_message(self, chat_id, message_id, **_):
         self.pinned.append((chat_id, message_id))
@@ -251,18 +259,24 @@ class _Telegram:
         self.said.append(text)
 
 
-def test_the_nightly_copy_is_sent_encrypted_pinned_and_kept_on_the_volume(family, volume, monkeypatch, offline,
-                                                                         tmp_path):
+def test_the_nightly_copy_is_sent_encrypted_kept_on_the_volume_and_answers_the_night_before(
+        family, volume, monkeypatch, offline, tmp_path):
     bot = load(MANAGER, "bot")
+    load(MANAGER, "db").set_setting("backup_chain:nightly:42", "")
     monkeypatch.setattr(bot, "ADMIN_IDS", {42})
-    telegram = _Telegram()
+    telegram = _Telegram(pinned_name="botfamily_2026-12-17_1300.zip.age")
     context = type("Context", (), {"bot": telegram})()
     asyncio.run(bot._nightly_reserve_copy(context))
     (chat, name, caption, data), = telegram.sent
     assert chat == 42 and name.startswith("botfamily_") and name.endswith(".zip.age")
     assert "Nightly reserve copy" in caption and "Encrypted to the offline key" in caption
     assert "Volume: encrypted copy kept" in caption
-    assert telegram.pinned == [(42, 1)]
+    # Not pinned (the operator, 2026-12-17): the first copy since then answers the last pinned one,
+    # and every later one the copy before it.
+    assert telegram.pinned == [] and telegram.replied_to == [7]
+    asyncio.run(bot._nightly_reserve_copy(context))
+    assert telegram.pinned == [] and telegram.replied_to == [7, 101]
+    load(MANAGER, "db").set_setting("backup_chain:nightly:42", "")
     with zipfile.ZipFile(BytesIO(load(MANAGER, "offline_key").decrypt(data, offline))) as opened:
         assert "sticker_bot/user_settings.csv" in opened.namelist()
     copies = load(MANAGER, "reserve_copies")
@@ -355,7 +369,7 @@ def test_an_accepted_shutdown_sends_a_whole_copy_once_the_bots_are_down(family, 
     assert chat == 42 and name.startswith("botfamily_") and name.endswith(".zip.age")
     assert "Copy at shutdown — taken after ConvertBot, StickerBot stopped" in caption
     assert "Encrypted to the offline key" in caption and "Volume: the current copy written again" in caption
-    assert telegram.pinned == [(42, 1)]
+    assert telegram.pinned == [(42, 101)] and telegram.replied_to == [None]
     assert bot._SHUTDOWN_COPY == {"bots": set(), "queued": False}
     with zipfile.ZipFile(BytesIO(load(MANAGER, "offline_key").decrypt(data, offline))) as opened:
         sent = set(opened.namelist())

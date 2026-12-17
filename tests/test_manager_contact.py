@@ -79,6 +79,18 @@ def test_nothing_delivered_is_said():
     assert message.replies == [i18n.t("ru", "contact_not_delivered")]
 
 
+def test_a_pin_by_the_bot_itself_is_not_passed_on():
+    """2026-12-17 22:00: the nightly copy's pin came back as a service message from the bot, and the
+    operator got "Not delivered" for it."""
+    bot, message = Bot(fail_for={1}), Message(text=None)
+    message.pinned_message = Message()
+    me = SimpleNamespace(id=99, first_name="Manager", last_name=None, username="mumu_manager_bot",
+                         language_code=None, is_bot=True)
+    asyncio.run(contact.from_stranger(update_for(message, me), SimpleNamespace(bot=bot), {1}, "@a"))
+    asyncio.run(contact.from_stranger(update_for(message), SimpleNamespace(bot=bot), {1}, "@a"))
+    assert not bot.copies and not message.replies
+
+
 @pytest.mark.parametrize("text, key", [("/start", "contact_welcome"), ("/help", "contact_welcome"),
                                        ("/sql select 1", "contact_welcome"), ("/privacy", "contact_privacy")])
 def test_commands_are_answered_and_never_passed_on(text, key):

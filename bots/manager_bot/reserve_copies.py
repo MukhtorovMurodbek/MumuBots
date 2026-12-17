@@ -3,7 +3,7 @@
 #
 # Two copies, both family_db.py archives (the format /backup has always sent):
 #
-# nightly   the whole database, sent to the operator's Telegram with the nightly report and pinned there (nothing deletes them: they arrive in a Telegram chat, so there is no point in deleting them); also kept on
+# nightly   the whole database, sent to the operator's Telegram with the nightly report, each a reply to the night before (pinned until 3.1.0; nothing deletes them: they arrive in a Telegram chat, so there is no point in deleting them); also kept on
 #           the volume, sealed, as nightly.mumu-reserve.
 # latest    what matters -- every table but the logs and counters (LEAVE_OUT)
 #           -- written to the volume, sealed, as latest.mumu-reserve within

@@ -52,7 +52,7 @@ except ImportError:
 
 from telegram import (
     BotCommand, BotCommandScopeChat, InlineKeyboardButton,
-    InlineKeyboardMarkup, LinkPreviewOptions, Update,
+    InlineKeyboardMarkup, LinkPreviewOptions, ReplyParameters, Update,
 )
 from telegram.constants import ParseMode
 from telegram.ext import (
@@ -2216,15 +2216,20 @@ def _for_telegram(archive: bytes, info: dict, name: str) -> "tuple[bytes, dict, 
     return sealed, numbers, name + ".age", f"Encrypted to the offline key {offline_key.fingerprint(public)}."
 
 
-# Send `archive` to `chat_id` and pin it: (pinned, parts, what went wrong or None).
+# Send `archive` to `chat_id`: (pinned, parts, what went wrong or None).
 #
-# Pinned with no notification, and nothing in this bot ever unpins -- so
-# every backup stays one tap away at the top of this chat, the newest and
-# all the ones before it. Over BACKUP_PART_BYTES it goes as numbered parts,
-# each pinned, joined back with `copy /b` or `cat`.
+# With no `chain` it is pinned with no notification, and nothing in this bot
+# ever unpins -- so every such backup stays one tap away at the top of this
+# chat (/backup, the copy at shutdown). With a `chain` ("nightly") it is not
+# pinned: it answers the previous copy of the same chain instead, so the
+# nightly copies hang together as one thread, each a reply to the night before
+# (the operator, 2026-12-17). Over BACKUP_PART_BYTES it goes as numbered parts,
+# joined back with `copy /b` or `cat`; each part pinned, or each a reply to the
+# part before it.
 async def _deliver_backup(bot, chat_id: int, name: str, archive: bytes, info: dict,
-                          heading: str) -> "tuple[int, int, str | None]":
+                          heading: str, chain: "str | None" = None) -> "tuple[int, int, str | None]":
     parts = _backup_parts(len(archive))
+    previous = await _chain_head(bot, chat_id, chain) if chain else None
     summary = (f"{info['size'] / (1024 * 1024):.1f} MB · {info['tables']} tables · "
                f"~{info['rows']} rows\nsha256 {info['sha256']}")
     pinned = 0
@@ -2235,20 +2240,60 @@ async def _deliver_backup(bot, chat_id: int, name: str, archive: bytes, info: di
             filename = f"{name}.{index:03d}"
             caption = (f"{heading} — part {index} of {len(parts)}\n"
                        + summary + "\n(the checksum is of the joined file)")
+        # A reply to a message that has since been deleted is sent anyway, as a plain message.
+        reply = (ReplyParameters(message_id=previous, allow_sending_without_reply=True)
+                 if previous else None)
         try:
             sent = await bot.send_document(
                 chat_id=chat_id, document=BytesIO(archive[start:end]), filename=filename,
-                caption=caption, read_timeout=300, write_timeout=300)
+                caption=caption, read_timeout=300, write_timeout=300, reply_parameters=reply)
         except Exception as exc:
             logger.exception("Could not send backup part %s", index)
             return pinned, len(parts), (f"part {index} of {len(parts)} could not be sent: "
                                         f"{type(exc).__name__}: {exc}")
+        if chain:
+            previous = sent.message_id
+            await _remember_chain_head(chain, chat_id, sent.message_id)
+            continue
         try:
             await bot.pin_chat_message(chat_id=chat_id, message_id=sent.message_id, disable_notification=True)
             pinned += 1
         except Exception:
             logger.warning("Could not pin backup part %s", index, exc_info=True)
     return pinned, len(parts), None
+
+
+def _chain_key(chain: str, chat_id: int) -> str:
+    return f"backup_chain:{chain}:{chat_id}"
+
+
+# The message the next copy of `chain` answers in `chat_id`: the last one sent, as remembered in
+# family.settings. Before anything is remembered (the first nightly copy since 3.1.0), the chat's
+# pinned message stands in when it is one of these archives: until 3.1.0 every nightly copy was
+# pinned, so that is the night before. None starts a new thread. Never raises.
+async def _chain_head(bot, chat_id: int, chain: str) -> "int | None":
+    try:
+        stored = await asyncio.to_thread(db.get_setting, _chain_key(chain, chat_id))
+        if stored and stored.isdigit():
+            return int(stored)
+    except Exception:
+        logger.debug("Could not read where the %s chain ends", chain, exc_info=True)
+    try:
+        pinned = (await bot.get_chat(chat_id)).pinned_message
+        document = getattr(pinned, "document", None) if pinned else None
+        if document is not None and (document.file_name or "").startswith("botfamily_"):
+            return pinned.message_id
+    except Exception:
+        logger.debug("Could not read the pinned message of %s", chat_id, exc_info=True)
+    return None
+
+
+async def _remember_chain_head(chain: str, chat_id: int, message_id: int) -> None:
+    try:
+        await asyncio.to_thread(db.set_setting, _chain_key(chain, chat_id), str(message_id))
+    except Exception:
+        logger.warning("Could not remember the last %s copy; the next one starts a new thread", chain,
+                       exc_info=True)
 
 
 # The whole shared database, every schema, as the archive family_db.py
@@ -2301,7 +2346,7 @@ async def backup_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 _RESERVE = {"mark": None, "written_at": None, "tried_at": None, "problem": None}
 
 
-# The whole database to every admin, pinned, encrypted to the offline key when
+# The whole database to every admin, pinned (the nightly copy: a reply to the night before), encrypted to the offline key when
 # its public half is set; and, through `keep`, what goes on the volume beside
 # it. The nightly copy and the copy at shutdown are this one function with a
 # different heading and a different `keep`. Never raises: a failure is told to
@@ -2310,7 +2355,8 @@ _RESERVE = {"mark": None, "written_at": None, "tried_at": None, "problem": None}
 # Every copy sent this way is the whole database, so it holds everything the
 # volume's `latest` copy keeps, and the logs `latest` leaves out besides
 # (tests/test_reserve.py checks that the first is inside the second).
-async def _whole_copy_to_operators(context: ContextTypes.DEFAULT_TYPE, what: str, heading: str, keep) -> None:
+async def _whole_copy_to_operators(context: ContextTypes.DEFAULT_TYPE, what: str, heading: str, keep,
+                                   chain: "str | None" = None) -> None:
     taken_at = datetime.now(timezone.utc)
     name = f"botfamily_{taken_at.strftime('%Y-%m-%d_%H%M')}.zip"
     try:
@@ -2332,7 +2378,7 @@ async def _whole_copy_to_operators(context: ContextTypes.DEFAULT_TYPE, what: str
             volume = f"\n⚠️ Not kept on the volume: {type(exc).__name__}: {exc}"
     for admin_id in ADMIN_IDS:
         _, _, problem = await _deliver_backup(
-            context.bot, admin_id, name, sent, sent_info, f"{heading}\n{sealing}" + volume)
+            context.bot, admin_id, name, sent, sent_info, f"{heading}\n{sealing}" + volume, chain=chain)
         if problem:
             await notify_owner(context, f"🗄 The {what} was made but {html.escape(problem)}")
 
@@ -2355,7 +2401,8 @@ async def _keep_nightly(archive: bytes, taken_at: datetime) -> str:
 # The whole database after the nightly report.
 async def _nightly_reserve_copy(context: ContextTypes.DEFAULT_TYPE) -> None:
     await _whole_copy_to_operators(context, "nightly reserve copy",
-                                   "🗄 Nightly reserve copy — for emergencies only", _keep_nightly)
+                                   "🗄 Nightly reserve copy — for emergencies only", _keep_nightly,
+                                   chain="nightly")
 
 
 # Asked for on 2026-11-18: one more copy at every accepted /shutdown, on top
@@ -3569,7 +3616,7 @@ Anyone else who writes here reaches the operator: each message arrives copied,
 /stars — ConvertBot's Stars: paid, refunded, recent
 
 <b>The database</b>
-/backup — the whole database, lossless and restorable, sent here and pinned (it also comes by itself after the nightly report, and after a /shutdown)
+/backup — the whole database, lossless and restorable, sent here and pinned (it also comes by itself after a /shutdown, and after the nightly report: that one unpinned, as a reply to the night before)
 /dbdump &lt;bot&gt; — that bot's own tables as CSVs
 /sql &lt;SELECT …&gt; — read-only query on the shared database
 /decode &lt;code&gt; — what an error code means

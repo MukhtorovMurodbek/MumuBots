@@ -154,6 +154,11 @@ async def from_stranger(update: Update, context: ContextTypes.DEFAULT_TYPE, admi
     chat, user, message = update.effective_chat, update.effective_user, update.message
     if message is None or user is None or chat is None or chat.type != ChatType.PRIVATE:
         return
+    # Not a message to pass on: the bot's own service messages come back to it from the operator's
+    # chat ("Manager pinned a file", 2026-12-17 22:00, answered with "Not delivered" because a
+    # service message cannot be copied), and anyone may pin a message in a private chat.
+    if getattr(user, "is_bot", False) or getattr(message, "pinned_message", None) is not None:
+        return
     lang = i18n.language_of(user)
     command = command_of(message)
     if command == "privacy":
