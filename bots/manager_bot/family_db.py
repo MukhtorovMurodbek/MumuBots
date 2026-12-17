@@ -48,6 +48,12 @@ from pathlib import Path
 
 import psycopg
 
+# Schemas that belong to Postgres itself, or to the Supabase platform,
+# rather than to the family. The Supabase-managed ones are recreated per
+# project, are never the family's own data, and several of them carry
+# things this CSV-merge tool cannot round-trip -- generated columns
+# (auth.identities.email) and views exposed as tables (vault.secrets).
+# list_tables() also always skips pg_% and supabase_%.
 SYSTEM_SCHEMAS = (
     "information_schema",
     "auth", "storage", "realtime", "_realtime", "vault",
@@ -90,6 +96,8 @@ def resolve_dsn(alias_or_url: str) -> str:
 def list_tables(conn, schemas: list[str] | None = None) -> list[tuple[str, str]]:
     sql = (
         "SELECT table_schema, table_name FROM information_schema.tables "
+        # %% rather than %: this statement carries parameters, so psycopg reads
+        # a bare % as the start of a placeholder.
         "WHERE table_type = 'BASE TABLE' AND table_schema NOT LIKE 'pg\\_%%' "
         "AND table_schema NOT LIKE 'supabase\\_%%' "
         "AND table_schema <> ALL(%s)"
@@ -107,6 +115,10 @@ def columns_of(conn, schema: str, table: str) -> list[str]:
     cur = conn.execute(
         "SELECT column_name FROM information_schema.columns "
         "WHERE table_schema = %s AND table_name = %s "
+        # A generated column cannot appear in a COPY column list (either
+        # direction), and a STORED one is recomputed on insert anyway, so
+        # dropping it from both the backup and the restore is necessary and
+        # lossless. Supabase's auth.identities.email is the one that bites.
         "AND is_generated = 'NEVER' "
         "ORDER BY ordinal_position",
         (schema, table),
@@ -118,6 +130,11 @@ def quoted(cols: list[str]) -> str:
     return ", ".join(f'"{c}"' for c in cols)
 
 
+# ---- backup ----
+#
+# `leave_out`: table names (in any schema) not to copy -- the volume's
+# reserve copy skips the logs and counters (reserve_copies.LEAVE_OUT).
+# `say` gets the per-table lines; the bot's frequent copies pass a no-op.
 def backup(dsn: str, out_path: Path, schemas: list[str] | None,
            leave_out: frozenset = frozenset(), say=print) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -126,6 +143,10 @@ def backup(dsn: str, out_path: Path, schemas: list[str] | None,
         "format": "csv-copy-v1",
         "tables": [],
     }
+    # Level 9: CSV is most of what a database is, it compresses several
+    # times over, and the archive is made rarely and kept a long time --
+    # including as a Telegram document, where every megabyte under the 50 MB
+    # ceiling is a part fewer to join back together.
     with closing(psycopg.connect(dsn)) as conn, zipfile.ZipFile(
         out_path, "w", zipfile.ZIP_DEFLATED, compresslevel=9
     ) as zf:
@@ -143,6 +164,7 @@ def backup(dsn: str, out_path: Path, schemas: list[str] | None,
                     buf.write(bytes(block))
             payload = buf.getvalue()
             zf.writestr(f"{schema}/{table}.csv", payload)
+            # minus the header
             rows = max(payload.count(b"\n") - 1, 0)
             manifest["tables"].append(
                 {"schema": schema, "table": table, "columns": cols, "approx_rows": rows}
@@ -154,6 +176,8 @@ def backup(dsn: str, out_path: Path, schemas: list[str] | None,
     say(f"\nWrote {out_path} ({size/1024:.0f} KB, {len(manifest['tables'])} table(s)).")
 
 
+# ---- restore ----
+#
 def restore(dsn: str, archive: Path, mode: str, schemas: list[str] | None, dry_run: bool) -> None:
     with zipfile.ZipFile(archive) as zf:
         manifest = json.loads(zf.read("MANIFEST.json"))
@@ -199,6 +223,11 @@ def restore(dsn: str, archive: Path, mode: str, schemas: list[str] | None, dry_r
                 else:
                     _merge_into(conn, schema, table, cols, usable, data)
                 after = _row_count(conn, schema, table)
+                # Resync from the columns that actually landed, not the ones
+                # the archive happened to carry. A column the target does not
+                # have is not merely empty to pg_get_serial_sequence -- it
+                # raises UndefinedColumn, which would abort the whole restore
+                # transaction *after* every row had been copied into it.
                 restored.append({**entry, "columns": usable})
                 total += max(after - before, 0)
                 print(f"  {schema}.{table}: {before} -> {after} row(s)")
@@ -217,6 +246,8 @@ def _row_count(conn, schema: str, table: str) -> int:
     return conn.execute(f'SELECT count(*) FROM "{schema}"."{table}"').fetchone()[0]
 
 
+# COPY straight in. `usable` may be narrower than the archive's columns,
+# in which case the CSV is re-read through a staging table instead.
 def _copy_into(conn, target: str, all_cols: list[str], usable: list[str], data: bytes) -> None:
     if usable == all_cols:
         with conn.cursor().copy(f"COPY {target} ({quoted(all_cols)}) FROM STDIN ({COPY_OPTS})") as copy:
@@ -229,6 +260,11 @@ def _copy_into(conn, target: str, all_cols: list[str], usable: list[str], data: 
     conn.execute("DROP TABLE _stage")
 
 
+# Additive: load into a staging copy of the table, then insert only the
+# rows the target does not already have. ON CONFLICT DO NOTHING with no
+# conflict target covers every unique constraint the table has at once,
+# which is exactly the "never overwrite, never delete" policy the bots'
+# own db_merge.py already follows.
 def _merge_into(conn, schema: str, table: str, all_cols: list[str], usable: list[str], data: bytes) -> None:
     target = f'"{schema}"."{table}"'
     conn.execute(f"CREATE TEMP TABLE _stage (LIKE {target} INCLUDING DEFAULTS) ON COMMIT DROP")
@@ -242,6 +278,9 @@ def _merge_into(conn, schema: str, table: str, all_cols: list[str], usable: list
     conn.execute("DROP TABLE _stage")
 
 
+# Drops columns the target no longer has. Rare -- it only happens when
+# restoring an archive taken before a schema change -- so this goes
+# through Python's csv module rather than complicating the COPY path.
 def _project_csv(data: bytes, all_cols: list[str], keep: list[str]) -> bytes:
     import csv
 
@@ -259,6 +298,9 @@ def _project_csv(data: bytes, all_cols: list[str], keep: list[str]) -> bytes:
     return out.getvalue().encode("utf-8")
 
 
+# Every bot's tables use BIGSERIAL ids. Copying rows carries their id
+# values across but not the sequence behind them, so without this the very
+# next insert would collide with a restored row.
 def _resync_sequences(conn, entries: list[dict]) -> None:
     for entry in entries:
         schema, table = entry["schema"], entry["table"]

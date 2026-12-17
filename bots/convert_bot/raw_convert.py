@@ -1,3 +1,43 @@
+# Camera RAW: CR2, CR3, NEF, ARW, DNG, RAF, ORF and RW2 to JPG, PNG, WEBP, AVIF,
+# HEIC or TIFF.
+#
+# A photo straight off a camera -- or a phone: an S23 Ultra shoots 50 and
+# 200 MP DNG in Expert RAW -- is a mosaic of single-colour sensor readings and
+# what the camera decided about white balance. Turning it into a picture is
+# LibRaw's job (`rawpy`, MIT, with LibRaw's LGPL/CDDL inside, in a wheel for Linux
+# and Windows, CR3 included). What is asked of it here is what a person who did
+# not ask for anything expects: the camera's own white balance, no automatic
+# brightening, sRGB out, AHD demosaicing and the camera's own orientation.
+# Pillow takes it from there, through the same table every other still picture is
+# written by, so each of the six targets is the one the rest of the bot makes.
+# TIFF is the exception, and on purpose: it comes out at 16 bits per channel, for
+# somebody who means to edit it (Pillow cannot write that, so the file is written
+# here -- uncompressed, which is what an editor wants to open).
+#
+# ## The limit that matters is memory
+#
+# Measured 2026-10-07 on synthetic DNGs, peak resident memory of the decode in a
+# process of its own (8-bit output; 16-bit adds about 20%):
+#
+#  24 MP full   346 MB        24 MP half   147 MB
+#  50 MP full   684 MB        50 MP half   271 MB
+# 100 MP full 1,334 MB       100 MP half   509 MB
+#                            200 MP half   984 MB
+#
+# About 13 MB a megapixel, which is why "the full picture up to 100 MP" in
+# PLANNED.md was wrong for a 1 GB container: a 50 MP photo is most of the host
+# before it is encoded to anything. So:
+#
+# * up to FULL_MP (40) the full picture;
+# * past it, LibRaw's half-size decode -- a quarter of the pixels, no
+#   demosaicing at all -- and the person is told, before they pay, what size
+#   they will get;
+# * past MAX_MP (110) it is refused with a sentence and nothing is charged: even
+#   the half-size decode of a 200 MP file takes a gigabyte.
+#
+# The megapixel count is read from the file's own metadata, without decoding it
+# (`inspect`), so the menu, the quote and the refusal all know it the way they
+# know a JPEG's.
 from __future__ import annotations
 
 import os
@@ -16,12 +56,15 @@ WRITES = frozenset({"jpg", "png", "webp", "avif", "heic", "tiff"})
 
 
 class RawInfo(NamedTuple):
+    # the picture's own size, what a person would call it
     width: int
     height: int
     megapixels: float
+    # will it be decoded at half size
     half: bool
     out_width: int
     out_height: int
+    # what comes out: what the size estimates are about
     out_megapixels: float
 
 
@@ -33,6 +76,10 @@ def _rawpy():
         raise ConversionError("Camera raw photos aren't supported on this host.") from exc
 
 
+# The file opened by LibRaw. `unpack=False` reads the header only:
+# `rawpy.imread` always unpacks -- the whole raw image decoded into memory,
+# about 200 MB for 100 MP -- which a question about the size does not need
+# (review, 2026-10-08).
 def _open(path, src_ext: str, unpack: bool = True):
     rawpy = _rawpy()
     try:
@@ -48,6 +95,8 @@ def _open(path, src_ext: str, unpack: bool = True):
                               f"{_tidy(exc)}") from exc
 
 
+# A megapixel count for a sentence: whole numbers for photos, two places
+# for the small ones a test or a thumbnail can be.
 def _mp(value: float) -> str:
     return f"{value:.0f}" if value >= 10 else f"{value:.2f}"
 
@@ -57,13 +106,17 @@ def _tidy(exc: Exception) -> str:
     return text[:160] or type(exc).__name__
 
 
+# The picture's own width and height, after the camera's turn.
 def _sizes(raw) -> "tuple[int, int]":
     width, height = int(raw.sizes.width), int(raw.sizes.height)
+    # turned a quarter: the sides swap
     if int(getattr(raw.sizes, "flip", 0) or 0) in (5, 6):
         width, height = height, width
     return width, height
 
 
+# Size and plan from the file's header, without decoding a pixel. Raises
+# ConversionError for a file that is not a raw photo.
 def inspect(path, src_ext: str = "dng") -> RawInfo:
     with _open(path, src_ext, unpack=False) as raw:
         width, height = _sizes(raw)
@@ -73,6 +126,9 @@ def inspect(path, src_ext: str = "dng") -> RawInfo:
     return RawInfo(width, height, megapixels, half, out_w, out_h, out_w * out_h / 1_000_000)
 
 
+# The size the way jobs.describe_image gives it for a picture -- None
+# for anything that cannot be read -- but the OUTPUT size, because that is
+# what the estimates of what comes out are about.
 def megapixels(path, src_ext: str) -> "float | None":
     try:
         return inspect(path, src_ext).out_megapixels
@@ -119,6 +175,11 @@ def convert(in_path, src_ext: str, target_ext: str, out_path) -> None:
         raise ConversionError(f"Image conversion failed: {exc}") from exc
 
 
+# ---- 16 bits per channel ----
+#
+# Pillow carries lcms; with it the TIFF says which colours its numbers are,
+# which is what an editor asks about an untagged 16-bit file. Without it the
+# file is still valid and is read as sRGB, which is what it is.
 def _srgb_profile() -> "bytes | None":
     try:
         from PIL import ImageCms
@@ -127,6 +188,8 @@ def _srgb_profile() -> "bytes | None":
         return None
 
 
+# An uncompressed baseline TIFF of an (height, width, 3) uint16 array: one
+# strip, little-endian, written without making a second copy of the pixels.
 def _write_tiff16(rgb, out_path) -> None:
     import numpy as np
     height, width, channels = rgb.shape
@@ -139,10 +202,12 @@ def _write_tiff16(rgb, out_path) -> None:
     rgb = np.ascontiguousarray(rgb.astype("<u2", copy=False))
 
     SHORT, LONG, RATIONAL, UNDEFINED = 3, 4, 5, 7
+    # (tag, type, count, value) -- value is an int, or bytes for anything over 4 bytes
     tags = [
         (256, LONG, 1, width), (257, LONG, 1, height),
         (258, SHORT, 3, struct.pack("<3H", 16, 16, 16)),
         (259, SHORT, 1, 1), (262, SHORT, 1, 2),
+        # strip offset, filled in below
         (273, LONG, 1, None),
         (277, SHORT, 1, 3), (278, LONG, 1, height), (279, LONG, 1, data_bytes),
         (282, RATIONAL, 1, struct.pack("<II", 72, 1)), (283, RATIONAL, 1, struct.pack("<II", 72, 1)),
@@ -175,6 +240,8 @@ def _write_tiff16(rgb, out_path) -> None:
         rgb.tofile(out)
 
 
+# inspect(), or None for a file that cannot be read -- for the menu, which
+# would rather say nothing than refuse a file the converter might still take.
 def describe(path, src_ext: str) -> "RawInfo | None":
     try:
         return inspect(Path(path), src_ext)

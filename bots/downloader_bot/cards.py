@@ -1,3 +1,12 @@
+# Renders a plain, consistent 'quote card' image for text-based Reddit/
+# Twitter posts -- the actual reason to download these instead of just
+# screenshotting: no UI chrome, no notification banners caught mid-shot, no
+# light/dark-mode mismatch, and it's already square-ish and clean enough to
+# repost as-is.
+#
+# Uses Pillow's built-in scalable default font (load_default(size=...),
+# Pillow >=10.1) instead of bundling a .ttf -- works identically wherever
+# this bot ends up hosted, no font files to ship or find on the host OS.
 from functools import lru_cache
 from io import BytesIO
 
@@ -17,6 +26,8 @@ ACCENT = {
 }
 
 
+# Cached: there are exactly four sizes in this file, and rebuilding the
+# same four font objects for every card is work with no result.
 @lru_cache(maxsize=8)
 def _font(size: int) -> ImageFont.FreeTypeFont:
     return ImageFont.load_default(size=size)
@@ -43,6 +54,11 @@ def _wrap(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, ma
     return lines
 
 
+# platform: "reddit" or "twitter" (picks the accent color).
+# source: e.g. "r/aww" or "@handle" -- shown large, in the accent color.
+# author: e.g. "u/someone" or "Display Name" -- shown small, muted.
+# body: the post/tweet text, wrapped and truncated to MAX_BODY_LINES.
+# meta: an optional footer line, e.g. score/like counts.
 def render_card(platform: str, source: str, author: str, body: str, meta: str = "") -> bytes:
     font_source = _font(34)
     font_author = _font(26)
@@ -50,6 +66,7 @@ def render_card(platform: str, source: str, author: str, body: str, meta: str = 
     font_meta = _font(26)
 
     scratch = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+    # 16 for the accent bar
     max_text_width = WIDTH - PADDING * 2 - 16
 
     body = (body or "").strip() or "(no text)"

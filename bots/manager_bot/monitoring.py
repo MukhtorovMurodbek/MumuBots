@@ -1,3 +1,15 @@
+# ManagerBot's own logging / crash tracking / activity tracking.
+#
+# This is the monitoring half of the other four bots' shared_features.py,
+# copied here without the halves ManagerBot has no use for (donations, the
+# sibling-bot cross-promotion, i18n -- ManagerBot has exactly one user and
+# speaks one language). family_link.py looks for a module named either
+# `shared_features` or `monitoring` and uses whichever it finds, which is why
+# this file keeps the same function names.
+#
+# Keeping ManagerBot on the same vocabulary matters: a bot that watches the
+# others should be watched by exactly the same machinery, so "ManagerBot has
+# been quietly crashing" is as visible as it would be for any of them.
 import asyncio
 import gc
 import logging
@@ -23,6 +35,8 @@ _LOG_FORMAT ="%(asctime)s %(name)s %(levelname)s %(message)s"
 _recent_errors: deque[tuple[str, str]] = deque(maxlen=10)
 _error_count = 0
 
+# Set by family_link.attach(); see shared_features.py in any of the other
+# bots for the same hook.
 _event_hook = None
 
 
@@ -40,6 +54,8 @@ def emit_event(level: str, kind: str, message: str, details: str | None = None) 
         logging.getLogger(__name__).debug("Family event hook failed", exc_info=True)
 
 
+# Files on a laptop, stdout only in the cloud -- see the identical
+# reasoning in the other four bots' shared_features.py.
 def _log_to_files() -> bool:
     override = os.environ.get("LOG_TO_FILES")
     if override is not None:
@@ -82,13 +98,34 @@ def setup_logging(bot_file: str) -> None:
 
 TRANSIENT_NETWORK_ERRORS = (NetworkError, RetryAfter)
 
+# ---- Transient network conditions vs. actual faults ----
+# A long poll losing its connection, a read timing out, Telegram asking the bot to slow down: PTB retries all of these itself and the bot keeps working, so
+# waking the operator with a traceback for each one is noise that trains anyone to ignore the channel that also carries real crashes.
+#
+# The catch is PTB's class hierarchy: BadRequest *subclasses* NetworkError,
+# and a BadRequest is a genuine fault -- a malformed API call, a bug in the bot -- so a
+# plain `isinstance(exc, NetworkError)` would swallow exactly the errors most
+# worth hearing about. It has to be excluded explicitly.
+#
+# How many blips in a row before saying something. Reset by any update that
+# arrives, since one arriving proves the connection is working again. Roughly
+# a few minutes of a dead link at a 30-second poll.
 NETWORK_ALERT_AFTER = int(os.environ.get("NETWORK_ALERT_AFTER", "20"))
 
+# consecutive, since the last update actually arrived
 _network_blips = 0
+# since this process started
 _network_blips_total = 0
 _network_alerted = False
 
 
+# PTB raises Telegram's HTTP 413 -- "Request Entity Too Large" -- as a plain
+# NetworkError, so it matched the tuple above and was filed as a flaky
+# connection. It is the opposite: permanent, and the same upload fails every
+# time. That is how two successful ConvertBot conversions of a 200 MP photo
+# vanished -- result converted, upload refused, error handler said "retried
+# by PTB", user told nothing, credit kept. Anything whose text says the
+# payload is too big is a real failure, whatever class it arrived as.
 PERMANENT_NETWORK_MESSAGES = ("entity too large", "file is too big", "too big", "too large")
 
 
@@ -99,6 +136,9 @@ def is_transient_network_error(exc: BaseException) -> bool:
     return not any(marker in text for marker in PERMANENT_NETWORK_MESSAGES)
 
 
+# Counted and logged, never reported as a crash -- until there have been
+# enough in a row to mean the connection is gone rather than flaky, which is
+# worth exactly one message.
 def note_network_blip(exc: BaseException) -> None:
     global _network_blips, _network_blips_total, _network_alerted
     _network_blips += 1
@@ -116,6 +156,8 @@ def note_network_blip(exc: BaseException) -> None:
         )
 
 
+# An update arrived, so the connection works. Called from track_activity,
+# which runs before every other handler.
 def note_network_ok() -> None:
     global _network_blips, _network_alerted
     if _network_blips and _network_alerted:
@@ -124,15 +166,29 @@ def note_network_ok() -> None:
     _network_alerted = False
 
 
+# this many Conflicts ...
 CONFLICT_ALERT_COUNT = 3
+# ... inside this many seconds means a second copy
 CONFLICT_ALERT_WINDOW_S = 120
+# seconds with no Conflict at all before it may alert again
 CONFLICT_QUIET_RESET_S = 600
 
+# Monotonic times of the most recent Conflicts (only the last few matter), when
+# the latest was, and whether this run has been reported. Per process: every
+# bot is its own process in the base edition, and the combined edition loads a
+# separate copy of this module per bot, the same as _network_blips above.
 _conflict_times: "deque[float]" = deque(maxlen=CONFLICT_ALERT_COUNT)
 _conflict_last: "float | None" = None
 _conflict_alerted = False
 
 
+# A Conflict from the long poll (no update behind it). Counted and logged
+# as a warning, never a crash -- until CONFLICT_ALERT_COUNT of them arrive
+# within CONFLICT_ALERT_WINDOW_S, which is a second copy polling the same
+# token and is worth exactly one report. After that it stays quiet until
+# CONFLICT_QUIET_RESET_S pass with no Conflict, then counts afresh.
+#
+# The log line carries numbers only: no token, and not the text of the error.
 def note_conflict(exc: BaseException) -> None:
     global _conflict_last, _conflict_alerted
     now = time.monotonic()
@@ -183,10 +239,25 @@ def error_summary() -> str:
     return "\n".join(lines) + blips
 
 
+# Register with Application.add_error_handler in each bot's main() --
+# this is PTB's global hook for exceptions that escape a handler callback
+# uncaught (i.e. actual crashes, not the try/except'd, user-facing errors
+# already handled inline elsewhere).
+#
+# A dropped long poll reaches here too, and is not a crash -- see
+# is_transient_network_error above. Nor is a single Conflict from the long
+# poll -- see note_conflict.
 async def error_handler(update, context) -> None:
+    # Only a failure with no update behind it is the long poll. A network
+    # error raised while handling somebody's message means that person asked
+    # for something and did not get it, and that is not a blip however
+    # transient its cause: it is counted, logged with its traceback, and
+    # reported like any other failure.
     if update is None and is_transient_network_error(context.error):
         note_network_blip(context.error)
         return
+    # The same reasoning for a Conflict: only the poll's own is counted, one
+    # raised while handling an update is reported like any other failure.
     if update is None and isinstance(context.error, Conflict):
         note_conflict(context.error)
         return
@@ -219,8 +290,16 @@ async def _flush_activity_job(context) -> None:
         logging.getLogger(__name__).debug("Activity flush failed; will retry", exc_info=True)
 
 
+# ---- Active-user tracking, buffered -- see shared_features.py for the reasoning ----
+# ManagerBot has one user, so the saving here is small in absolute terms. It is
+# kept identical anyway: the whole point of this file is that ManagerBot is
+# measured by exactly the same machinery as the bots it watches, and a
+# divergence here is a divergence in what /status means.
+#
 async def track_activity(update, context) -> None:
     note_network_ok()
+    # See shared_features: this is what lets an evolving message tell whether
+    # it is still the last thing in the chat.
     live_message.note_update(update)
     user = update.effective_user
     if not user:
@@ -233,6 +312,10 @@ WORKER_THREADS = int(os.environ.get("WORKER_THREADS", "4"))
 GC_THRESHOLD = int(os.environ.get("GC_GEN0_THRESHOLD", "5000"))
 
 
+# Call from post_init -- see shared_features.py for why the default
+# executor is worth capping, why everything imported at startup is worth
+# freezing out of the garbage collector's reach, and why an idle process
+# should not be sweeping its heap every few seconds.
 async def tune_runtime(application) -> None:
     asyncio.get_running_loop().set_default_executor(
         ThreadPoolExecutor(max_workers=WORKER_THREADS, thread_name_prefix="worker")
@@ -242,6 +325,8 @@ async def tune_runtime(application) -> None:
     gc.set_threshold(GC_THRESHOLD, 20, 20)
 
 
+# One line in ManagerBot's main(). ManagerBot refuses to start without a
+# job queue at all (see bot.py), so there is no degraded path here.
 def attach_maintenance(app) -> None:
     app.job_queue.run_repeating(
         _flush_activity_job, interval=ACTIVITY_FLUSH_SECONDS, first=ACTIVITY_FLUSH_SECONDS
@@ -252,6 +337,7 @@ def attach_maintenance(app) -> None:
     )
 
 
+# Register as Application.post_stop.
 async def flush_on_shutdown(application) -> None:
     try:
         await asyncio.to_thread(_flush_activity_now)
@@ -286,9 +372,29 @@ def _read_first_int(path: str, key: str | None = None) -> int | None:
     return None
 
 
+# ---- What this process actually costs to run ----
+# A usage-billed host charges for resident memory and CPU seconds, and until
+# this was on /status there was no way to tell whether a change to either had
+# helped, hurt, or done nothing. Every number here is read from the kernel,
+# free, and only when someone asks.
+#
+# The largest memory reading this process has seen, for when the cgroup keeps no peak
+# of its own (kernels before 5.19 have no memory.peak).
 _service_rss_seen = 0
 
 
+# The same four readings process_footprint() prints, as numbers, and "scope":
+# "service" when they are the whole service's (the cgroup's counters, workers
+# included) and "process" when they are only this process's.
+#
+# Separated out because a sentence is what a person wants and a number is
+# what a threshold and a database row want, and building the sentence twice
+# to parse it back would be the kind of thing that breaks silently in one
+# language and not another.
+#
+# Any of them may be None: /proc is Linux, the cgroup file is a container,
+# and `resource` is not on Windows. A missing number means "not measurable
+# here", never zero -- zero would read as "free" to every caller.
 def footprint_numbers() -> dict:
     global _service_rss_seen
     resident = _read_first_int("/proc/self/status", "VmRSS:")
@@ -301,6 +407,9 @@ def footprint_numbers() -> dict:
         usage = resource.getrusage(resource.RUSAGE_SELF)
         cpu = usage.ru_utime + usage.ru_stime
         if resident is None:
+            # ru_maxrss is kilobytes on Linux and bytes on macOS/BSD, and it
+            # is a high-water mark rather than a live reading -- so it stands
+            # in for the peak, and there is no live number to report.
             scale = 1 if sys.platform == "darwin" else 1024
             peak = usage.ru_maxrss * scale // 1024
     except Exception:
@@ -312,6 +421,9 @@ def footprint_numbers() -> dict:
         "cpu_seconds": None if cpu is None else int(cpu),
         "scope": "process",
     }
+    # Where the container's own counters can be read, they are the service's: this process, the
+    # conversion worker, ffmpeg and the big-file children, which is what the limit is held
+    # against. /proc/self is only the bots' process, a fraction of it.
     used = resources.memory_used_mb()
     if used is not None:
         _service_rss_seen = max(_service_rss_seen, used)
@@ -325,6 +437,9 @@ def footprint_numbers() -> dict:
     return numbers
 
 
+# One line: resident memory, its high-water mark, and CPU seconds burned
+# since startup. Read /proc where it exists (Linux, which is what the
+# deployed containers are) and fall back to getrusage elsewhere.
 def process_footprint() -> str:
     numbers = footprint_numbers()
     parts = []
@@ -352,17 +467,66 @@ def process_footprint() -> str:
         resources.own_folder(family_link._bot_id))
 
 
+# ---- What it costs over time, and when that stops being normal ----
+# /status answers "what is this process using right now", which on its own
+# tells nobody whether right now is unusual. This keeps a rolling window --
+# updates handled, distinct people, and the four kernel readings -- writes one
+# row per window into family.usage_samples, and raises an event when a window
+# is far enough from the others to be worth a message at 3am.
+#
+# Three things are worth being told about, and they are different questions:
+#
+# memory headroom   the container is close to the limit it will be killed
+#                   for crossing. The only one of the three that is an
+#                   emergency.
+# an activity spike a window with far more updates than the recent norm.
+#                   Could be a launch, could be one script. Either way it is better heard from the bot than from the bill.
+# monthly reach     how many distinct people used it in thirty days, which
+#                   is the number that decides whether the plan it is on is
+#                   still the right one. Slow-moving, so it is checked once
+#                   a day and only ever mentioned when it crosses.
+#
+# Everything here is a count. No user ids, no chat ids, no text.
+#
+# How long a bot has to be quiet before that quiet could have been sleep.
+# The same name and the same default as shared_features.py in the four public
+# bots, because /idle's arithmetic compares this against the sleepable seconds
+# those bots measured with it -- two different numbers would make the answer
+# quietly wrong rather than loudly broken.
 SLEEP_AFTER_SECONDS = int(os.environ.get("SLEEP_AFTER_SECONDS") or 300)
 
 USAGE_SAMPLE_MINUTES = int(os.environ.get("USAGE_SAMPLE_MINUTES") or 15)
+# How full the container has to be before it is worth saying so. 0.85 rather
+# than 0.95: the point is to arrive before the OOM kill, not with it.
 USAGE_MEMORY_WARN_RATIO = float(os.environ.get("USAGE_MEMORY_WARN_RATIO") or 0.85)
+# The same for CPU: a window whose CPU seconds come to this share of the service's vCPUs.
 USAGE_CPU_WARN_RATIO = float(os.environ.get("USAGE_CPU_WARN_RATIO") or 0.85)
+# A window counts as a spike when it is this many times the median of the
+# recent ones AND clears the floor. The floor is what stops "2 updates, then
+# 12" from being an incident on a quiet bot -- which, on a bot this quiet, is
+# most of the time.
 USAGE_SPIKE_FACTOR = float(os.environ.get("USAGE_SPIKE_FACTOR") or 6.0)
 USAGE_SPIKE_FLOOR = int(os.environ.get("USAGE_SPIKE_FLOOR") or 60)
+# Distinct people in thirty days, past which the operator is told once. Not a
+# limit and nothing is refused; it is the number that means "the smallest
+# plan that fits may no longer be the smallest plan that fits".
 USAGE_MONTHLY_USERS_WARN = int(os.environ.get("USAGE_MONTHLY_USERS_WARN") or 400)
+# How long a host waits for silence before it stops charging for a container.
+# Railway sleeps a service after roughly five minutes with no *outbound*
+# traffic, so a gap between updates is only worth anything from the five-minute
+# mark onwards -- which is why this is subtracted from every gap rather than
+# the gaps simply being added up. Nothing in the bots sleeps yet; this measures
+# what sleeping *would* have saved, so the decision is made on this family's
+# own traffic rather than on a guess.
 SLEEP_AFTER_SECONDS = int(os.environ.get("SLEEP_AFTER_SECONDS") or 300)
+# A window where more than this fraction of the jobs failed is worth being told
+# about -- a job being a conversion, a download, a pack edit: whatever the bot
+# is for. The floor is again what stops one failure out of one being an
+# outage.
 USAGE_FAILURE_WARN_RATIO = float(os.environ.get("USAGE_FAILURE_WARN_RATIO") or 0.5)
 USAGE_FAILURE_FLOOR = int(os.environ.get("USAGE_FAILURE_FLOOR") or 4)
+# How many recent windows the spike test compares against, and how long an
+# alarm of one kind stays quiet after firing.
 _USAGE_WINDOW_MEMORY = 24
 _ALARM_QUIET_SECONDS = {"memory": 3600, "spike": 3600, "monthly_users": 86400,
                         "failures": 1800, "cpu": 3600}
@@ -371,6 +535,10 @@ _usage_updates = 0
 _usage_users: set[int] = set()
 _usage_recent: "deque[int]" = deque(maxlen=_USAGE_WINDOW_MEMORY)
 _usage_alarmed: dict[str, float] = {}
+# The gap clock. monotonic() rather than time(): this measures a duration, and
+# a clock that can be stepped by NTP would make one negative. The last update
+# is the real one, never moved at a window's end; the window's own start is
+# what keeps each window to its own share of a long quiet stretch.
 _usage_last_update = time.monotonic()
 _usage_window_start = _usage_last_update
 _usage_sleepable = 0.0
@@ -379,10 +547,16 @@ _usage_jobs_ok = 0
 _usage_jobs_failed = 0
 
 
+# How much of this window, up to `now`, the host would have been asleep
+# for: the quiet since the last update, from SLEEP_AFTER_SECONDS into it,
+# and only the part of that inside this window.
 def _asleep_in_window(now: float) -> float:
     return max(0.0, now - max(_usage_last_update + SLEEP_AFTER_SECONDS, _usage_window_start))
 
 
+# One update happened. Called from track_activity, so it is on the path
+# of every update there is -- it adds an int to a set and increments a
+# couple of counters, and must never do anything more expensive than that.
 def note_usage_update(user_id: int | None) -> None:
     global _usage_updates, _usage_last_update, _usage_sleepable, _usage_max_gap
     _usage_updates += 1
@@ -395,6 +569,14 @@ def note_usage_update(user_id: int | None) -> None:
         _usage_users.add(user_id)
 
 
+# One unit of the thing this bot is for finished -- a conversion, a
+# download, a pack edit. Two counters and nothing else.
+#
+# What is deliberately NOT here: what was converted, which link, whose it
+# was, or why it failed. The question this answers is "is the bot still
+# working", and that needs a ratio, not a record. Per-route detail already
+# lives where it belongs -- DownloaderBot's provider health, and every
+# bot's error log.
 def note_job(ok: bool) -> None:
     global _usage_jobs_ok, _usage_jobs_failed
     if ok:
@@ -411,9 +593,15 @@ def _alarm_due(kind: str) -> bool:
     return True
 
 
+# The CPU reading at the last sample: (cpu_seconds, time.monotonic()). cpu_seconds is a running
+# total since the process, or the service, started, so a window's own CPU is the difference
+# between two samples.
 _usage_cpu_last: "tuple[float, float] | None" = None
 
 
+# (CPU seconds used, seconds elapsed) since the previous sample, or None for the first
+# sample, for a reading that is missing, or for a total that went down (a restart began
+# it again). Called once per window.
 def _cpu_window(numbers: dict) -> "tuple[float, float] | None":
     global _usage_cpu_last
     cpu = numbers.get("cpu_seconds")
@@ -434,6 +622,8 @@ def _median(values) -> float:
     return (ordered[middle - 1] + ordered[middle]) / 2
 
 
+# One line for /status: what the recent windows looked like, so the
+# number above it has something to be compared with.
 def usage_trend_line() -> str:
     if not _usage_recent:
         return ""
@@ -443,6 +633,7 @@ def usage_trend_line() -> str:
             f"quiet for {quiet // 60}m {quiet % 60}s")
 
 
+# Distinct people in the last thirty days, if this bot's db can say.
 def _monthly_users() -> int | None:
     counter = getattr(db, "count_active_users_since", None)
     if counter is None:
@@ -453,6 +644,7 @@ def _monthly_users() -> int | None:
         return None
 
 
+# Blocking; runs in the same thread as the sample write.
 def _check_usage_alarms(numbers: dict, updates: int, users: int,
                         jobs_ok: int = 0, jobs_failed: int = 0) -> None:
     jobs = jobs_ok + jobs_failed
@@ -479,6 +671,9 @@ def _check_usage_alarms(numbers: dict, updates: int, users: int,
             "Either something is holding more than it should, or this service has "
             "outgrown its plan.",
         )
+    # CPU, only where the reading is the service's own: the cgroup's counters, or this process
+    # when it holds every bot. And only from the one bot that reports memory (the others
+    # have it blanked), so a service is not told about five times.
     window = numbers.get("cpu_window")
     if (window and numbers.get("rss_mb") is not None
             and (numbers.get("scope") == "service" or resources.holds_whole_service())):
@@ -516,12 +711,22 @@ def _check_usage_alarms(numbers: dict, updates: int, users: int,
         )
 
 
+# One window: write the row, then decide whether to say anything.
+#
+# The counters are taken and reset first, so a slow database cannot make
+# the next window count this one's updates twice.
 def _sample_usage_now() -> None:
     global _usage_updates, _usage_users
     updates, users = _usage_updates, len(_usage_users)
     _usage_updates, _usage_users = 0, set()
     numbers = footprint_numbers()
     global _usage_sleepable, _usage_max_gap, _usage_jobs_ok, _usage_jobs_failed
+    # The window ends with a gap in progress. Its share of this window is
+    # counted now, and the next window counts from here -- so a bot quiet for
+    # six hours reports each window's own part of it, not six hours in one.
+    # The gap itself goes on: the host would have gone to sleep once, five
+    # minutes in, not again at the start of every window. (Until 2.0.0 the
+    # clock was restarted here, and a bot quiet for days read as 67% asleep.)
     global _usage_window_start
     now = time.monotonic()
     trailing = now - _usage_last_update
@@ -552,6 +757,9 @@ async def _usage_sample_job(context) -> None:
     await asyncio.to_thread(_sample_usage_now)
 
 
+# How this service's data is kept safe, in a line or two for the operator: where the data
+# key came from, and whether the backups are encrypted to the offline key
+# (private/runbooks/data-protection.md). Only what needs doing is flagged.
 def data_protection_lines() -> "list[str]":
     import offline_key
     lines = []

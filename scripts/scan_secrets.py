@@ -1,4 +1,13 @@
 #!/usr/bin/env python3
+# Refuse a commit (or a CI run) that would publish a secret.
+#
+# python scripts/scan_secrets.py            # every tracked file (CI)
+# python scripts/scan_secrets.py --staged   # what is about to be committed (the pre-commit hook)
+# python scripts/scan_secrets.py --install  # put the pre-commit hook in this clone's .git/hooks
+#
+# Looks for bot tokens, passwords in connection strings, age private keys, private-key blocks,
+# cookie lines, and files that must never be tracked (.env, key files, cookie files, Telegram
+# sessions). Prints where, never the value. Exit 1 when anything is found.
 from __future__ import annotations
 
 import argparse
@@ -22,6 +31,7 @@ DSN = re.compile(r"postgres(?:ql)?://([^:/\s\"'@<>]+):([^@\s\"'<>]+)@([A-Za-z0-9
 PLACEHOLDER_PASSWORD = re.compile(r"^(postgres|password|pass|pw|p|secret\w*|stub|test|x+|changeme|"
                                   r"CHANGE-ME|YOUR[-_]PASSWORD|\*+|\[.*\]|\{.*\}|\$\w+)$", re.I)
 PLACEHOLDER_HOST = re.compile(r"(^|\.)(example|invalid|test|localhost|local)$|^(host|db|localhost|127\.0\.0\.1)$", re.I)
+# the documentation's made-up example begins this way
 EXAMPLE_TOKENS = {"8123456789:AA"}
 
 

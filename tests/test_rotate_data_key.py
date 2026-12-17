@@ -54,7 +54,7 @@ def world():
     lifecycle = load(ANON, "lifecycle")
     lifecycle._write_state([("user", "1002", {"lang": "uz"}),
                             ("conversation", "anon|1002:1002", {"step": 2})])
-    # /pause's waitlist is gone since 3.0.1, but a database 3.0.0 ran on still has its table, and the
+    # /pause's waitlist is gone after 3.0.0, but a database 3.0.0 ran on still has its table, and the
     # rotation re-seals what it finds there.
     vault = load(ANON, "vault")
     with connect() as conn:

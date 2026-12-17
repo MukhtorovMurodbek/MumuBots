@@ -13,11 +13,11 @@ Essentials:
 - User-facing text goes in `i18n.py` in en, uz and ru.
 - Child processes run as `python main.py --module <key>`; module paths are computed relative to
   `bots/` (see `convert_bot/jobs.py`, `shared/big_files.py`).
-- Code carries no comments or docstrings (only tool directives: `noqa`, `type:`; and the docstrings
-  argparse prints). The *why* goes in the same-named `.md` beside the file, under the function or class
-  it belongs to; fix any note a change makes untrue in the same change, and add a new file to its
-  folder's README.md. Notes for files under a `security/` folder, and main.py's secret-store notes, go in
-  `private/<same path>.md` (gitignored; the public summary is `shared/security/README.md`).
+- The *why* lives in comments beside the code it explains (since 2026-12-17; until then it was in a
+  same-named `.md` per file). Fix any comment a change makes untrue in the same change, and add a new
+  file to the list in README.md ("The tree"). Keep the number of `.md` files down: no new notes files.
+  Notes for files under a `security/` folder, and main.py's secret-store notes, stay in
+  `private/<same path>.md` (gitignored; the public summary is README.md's Security section).
 - Texts people read (bot messages, buttons, menus, LEGAL.md, README, notes): no I/me/my/we or you/your,
   and a person is named by role (a pack's creator, an inbox holder, the operator); say what happens
   ("The file has been converted."); imperatives are fine. In en, uz and ru.

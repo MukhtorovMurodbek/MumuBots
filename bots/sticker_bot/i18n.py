@@ -1,3 +1,20 @@
+# Translation strings for StickerBot's end-user-facing text (English,
+# Uzbek, Russian). Deliberately duplicated per bot -- same "no shared files
+# between bots" independence as shared_features.py -- but the STRINGS content
+# here is specific to this bot's own commands and flows.
+#
+# Admin-only output (/whois, /messageas, /dbdump, /status, /crashtest) is
+# intentionally NOT translated -- only the operator ever sees it, same
+# reasoning as downloader_bot's i18n.py.
+#
+# The keys below split into two groups:
+#   - "Shared" keys (donate flow, sibling-bot blurb) exist under the exact
+#     same names in every bot's i18n.py, since shared_features.py is
+#     duplicated byte-identical across the family and calls t() with these
+#     names regardless of which bot it's running in.
+#   - Bot-specific keys, everything below the shared block, for this bot's
+#     own bot.py (plus video_sticker.py/import_utils.py error text) strings
+#     only.
 import asyncio
 
 import db
@@ -5,6 +22,9 @@ import db
 SUPPORTED_LANGUAGES = ("en", "uz", "ru")
 LANGUAGE_LABELS = {"en": "English 🇬🇧", "uz": "O'zbekcha 🇺🇿", "ru": "Русский 🇷🇺"}
 
+# What every /start shows, whether or not the user already has a language.
+# Deliberately not part of STRINGS: it is trilingual on purpose, so there
+# is no single `lang` to look it up under.
 LANGUAGE_PROMPT = (
     "👋 Welcome! / Xush kelibsiz! / Добро пожаловать!\n\n"
     "Please choose a language / Iltimos, tilni tanlang / "
@@ -15,6 +35,7 @@ STRINGS = {
     "en": {
         "whomade_someone": "someone who keeps their name private",
         "flood_wait": "Too fast — wait about {seconds} s and carry on.",
+        # ---- shared keys (same name in every bot's i18n.py) ----
         "sibling_blurb": "Also part of this bot family, see below \U0001f447",
         "donation_nudge": (
             "💙 Find this bot useful? /donate helps pay for hosting. Totally optional."
@@ -72,6 +93,7 @@ STRINGS = {
         "bot_description": (
             "Send a picture, a GIF or a video and this bot builds it into a sticker pack on the sender's own Telegram account.\n\nShare a pack for someone else to add to, or bulk-import one from another Telegram pack or a WhatsApp export.\n\nEnglish, Uzbek and Russian. /privacy says what is kept."
         ),
+        # ---- shared policy keys (/privacy, /terms, /deletemydata) ----
         "privacy_heading": "🔒 Privacy",
         "privacy_kept_heading": "What this bot keeps:",
         "privacy_stored": "• the Telegram ID and language\n• the packs made: name, title, and the creator's display name and username at the time\n• who can add to the packs, share links with their limits, and invited @usernames (sealed; until they use the bot, 30 days at most)\n• which packs are public, and that the bot was used in a group, so its /packs can list them: 90 days from the last use there, or until leaving the group\n• a timestamp each time the bot is used, to count users\n• daily button-tap counts for the whole bot, not per person\n• daily counts of stickers added and packs made, by kind, for the whole bot, not per person\n• donations: the amount and Telegram's payment ID\n• whatever the bot is in the middle of doing in the chat, until it's done",
@@ -154,6 +176,7 @@ STRINGS = {
         "cancel_button_rename": "✏️ Renaming a pack",
         "cancel_item_editing": "editing \"{title}\"",
         "cancel_button_editing": "📦 Editing a pack",
+        # ---- stickerbot-specific keys ----
         "start_intro": (
             "Hey! This bot turns images, GIFs, videos and stickers into Telegram sticker packs.\n\n"
         ),
@@ -297,6 +320,7 @@ STRINGS = {
         ),
         "import_bad_zip": "That doesn't look like a valid .zip/.wastickers file.",
         "import_zip_no_images": "No usable images found inside that zip.",
+        # 2.2.0: per-sticker replies, emoji by reply, public packs, group chats.
         "status_line_open": '📝 {verb} "{title}"',
         "sticker_added_to": '✅ Added to “{title}” as #{n} with {emoji}. Reply to this with an emoji to change it.',
         "sticker_added_unnumbered": '✅ Added to “{title}” with {emoji}.',
@@ -357,6 +381,7 @@ STRINGS = {
         "group_adding": '⏳ Adding...',
         "helppage_groups": "👥 In group chats\n\nAdd the bot to a group, then:\n• /packs lists the packs open for adding there, numbered.\n• Reply to a picture, GIF, video or sticker with /add 2 (the number), or /add and a pack's link. /add on its own uses the pack last added to there. /add on a sticker that is already in the pack asks whether to add it again: nothing is deleted in a group.\n• To change a sticker's emoji, reply to it with /emoji 😎; a reply to the bot's “Added” message needs only the emoji. (In a group the bot reacts only to commands and to replies to its own messages.) In a private chat with the bot an emoji alone, as a reply to any sticker of the packs, does it too.\n\nWho can add: a pack's creator and its co-editors, anywhere. Public packs (/mypacks → a pack → 🔒/🌐) also take stickers from anybody in a group where their creator or a co-editor uses the bot. Private packs, the default, are not listed; post a pack's co-edit link in the group to let people in.",
         "help_btn_groups": '👥 In groups',
+        # 2.2.0: /done optional; co-edit link limits and invitations.
         "pack_created_link": "📦 The pack is made: https://t.me/addstickers/{pack_name}",
         "coedit_link_expired": "That co-editing link has expired. Ask the pack's creator for a new one.",
         "coedit_link_full": "That pack already has as many co-editors as its creator allows. Ask the creator to raise the limit.",
@@ -453,6 +478,7 @@ STRINGS = {
         "bot_description": (
             "Rasm, GIF yoki video yuboring — bot undan yuboruvchining o'z Telegram hisobiga tegishli stiker to'plamini yig'adi.\n\nTo'plamni boshqa birov ham to'ldira olishi uchun havolasini ulashing yoki boshqa Telegram to'plamidan hamda WhatsApp arxividan ko'chirib oling.\n\nIngliz, o'zbek va rus tillarida. /privacy nima saqlanishini aytadi."
         ),
+        # ---- shared policy keys (/privacy, /terms, /deletemydata) ----
         "privacy_heading": "🔒 Maxfiylik",
         "privacy_kept_heading": "Bu bot nimalarni saqlaydi:",
         "privacy_stored": "• Telegram ID raqami va til\n• yaratilgan to'plamlar: nomi, sarlavhasi va o'sha paytdagi muallif ismi va username'i\n• to'plamlarga kim qo'sha olishi, cheklovlari bilan ulashish havolalari va taklif qilingan @username'lar (shifrlangan; ular botdan foydalanguncha, ko'pi bilan 30 kun)\n• qaysi to'plamlar ochiq va botdan guruhda foydalanilgani — guruhdagi /packs ularni ko'rsatishi uchun: u yerdagi oxirgi foydalanishdan 90 kun yoki guruhdan chiqilguncha\n• botdan har safar foydalanilgan vaqt — foydalanuvchilarni sanash uchun\n• butun bot bo'yicha kunlik tugma bosishlar soni, odamlar bo'yicha emas\n• butun bot bo'yicha kunlik qo'shilgan stikerlar va yaratilgan to'plamlar soni, turi bo'yicha, odamlar bo'yicha emas\n• xayriyalar: miqdor va Telegram to'lov ID si\n• bot chatda hozir bajarayotgan ish, u tugaguncha",
@@ -647,6 +673,7 @@ STRINGS = {
         ),
         "import_bad_zip": "Bu haqiqiy .zip/.wastickers fayliga o'xshamayapti.",
         "import_zip_no_images": "Bu zip ichida ishlatsa bo'ladigan rasm topilmadi.",
+        # 2.2.0: per-sticker replies, emoji by reply, public packs, group chats.
         "status_line_open": '📝 "{title}" {verb}',
         "sticker_added_to": "✅ “{title}” to'plamiga #{n} sifatida {emoji} bilan qo'shildi. Emojini o'zgartirish uchun shu xabarga emoji bilan javob bering.",
         "sticker_added_unnumbered": "✅ “{title}” to'plamiga {emoji} bilan qo'shildi.",
@@ -707,6 +734,7 @@ STRINGS = {
         "group_adding": "⏳ Qo'shilmoqda...",
         "helppage_groups": "👥 Guruhlarda\n\nBotni guruhga qo'shing, keyin:\n• /packs u yerda qo'shish mumkin bo'lgan to'plamlarni raqamlab chiqaradi.\n• Rasm, GIF, video yoki stikerga /add 2 (raqam) yoki /add va to'plam havolasi bilan javob bering. Faqat /add — o'sha yerda oxirgi marta qo'shilgan to'plamga qo'shadi. To'plamda allaqachon bor stikerga /add yozilsa, uni yana qo'shish-qo'shmaslik so'raladi: guruhda hech narsa o'chirilmaydi.\n• Stiker emojisini o'zgartirish uchun unga /emoji 😎 bilan javob bering; botning “Qo'shildi” xabariga faqat emojining o'zi yetadi. (Guruhda bot faqat buyruqlarga va o'z xabarlariga berilgan javoblarga munosabat bildiradi.) Bot bilan shaxsiy chatda to'plamlardagi istalgan stikerga emojining o'zi bilan javob berish ham yetadi.\n\nKim qo'sha oladi: to'plam muallifi va hammualliflari — hamma joyda. Ochiq to'plamlarga (/mypacks → to'plam → 🔒/🌐) muallifi yoki hammuallifi botdan foydalanadigan guruhdagi har kim qo'sha oladi. Shaxsiy to'plamlar (odatiy holat) ro'yxatda ko'rinmaydi; odamlarga ruxsat berish uchun hammualliflik havolasini guruhga yuboring.",
         "help_btn_groups": '👥 Guruhlarda',
+        # 2.2.0: /done optional; co-edit link limits and invitations.
         "pack_created_link": "📦 To'plam tayyor: https://t.me/addstickers/{pack_name}",
         "coedit_link_expired": "Bu hammualliflik havolasining muddati tugagan. To'plam muallifidan yangisini so'rang.",
         "coedit_link_full": "Bu to'plamda muallifi ruxsat bergan miqdordagi hammualliflar allaqachon bor. Muallifdan chegarani oshirishni so'rang.",
@@ -807,6 +835,7 @@ STRINGS = {
         "bot_description": (
             "Пришлите картинку, GIF или видео — бот соберёт из этого стикерпак на аккаунте отправителя.\n\nДайте ссылку, чтобы паком мог пополнять кто-то ещё, или перенесите стикеры из другого пака Telegram либо из архива WhatsApp.\n\nАнглийский, узбекский и русский. /privacy — что хранит бот."
         ),
+        # ---- shared policy keys (/privacy, /terms, /deletemydata) ----
         "privacy_heading": "🔒 Конфиденциальность",
         "privacy_kept_heading": "Что бот хранит:",
         "privacy_stored": "• Telegram ID и язык\n• созданные наборы: имя, название, а также имя и username автора на тот момент\n• кто может добавлять в наборы, ссылки для соавторов с их ограничениями и приглашённые @username (в зашифрованном виде; пока человек не воспользуется ботом, максимум 30 дней)\n• какие наборы открыты и что ботом пользовались в группе — чтобы /packs там их показывал: 90 дней с последнего использования там или до выхода из группы\n• время каждого использования бота — чтобы считать пользователей\n• дневное число нажатий кнопок по всему боту, не по людям\n• дневное число добавленных стикеров и созданных наборов, по видам, по всему боту, не по людям\n• пожертвования: сумма и ID платежа в Telegram\n• то, что бот сейчас делает в чате, пока это не закончится",
@@ -1030,6 +1059,7 @@ STRINGS = {
         ),
         "import_bad_zip": "Это не похоже на настоящий файл .zip/.wastickers.",
         "import_zip_no_images": "Внутри этого zip-файла не найдено пригодных изображений.",
+        # 2.2.0: per-sticker replies, emoji by reply, public packs, group chats.
         "status_line_open": '📝 {verb} «{title}»',
         "sticker_added_to": '✅ Добавлено в «{title}» как №{n} с {emoji}. Ответьте на это сообщение эмодзи, чтобы его поменять.',
         "sticker_added_unnumbered": '✅ Добавлено в «{title}» с {emoji}.',
@@ -1090,6 +1120,7 @@ STRINGS = {
         "group_adding": '⏳ Добавляю...',
         "helppage_groups": "👥 В группах\n\nДобавьте бота в группу, затем:\n• /packs показывает пронумерованные паки, в которые там можно добавлять.\n• Ответьте на картинку, GIF, видео или стикер командой /add 2 (номер) или /add со ссылкой на пак. Просто /add — в пак, в который там добавляли в последний раз. /add на стикер, который уже есть в паке, спросит, добавить ли его ещё раз: в группе ничего не удаляется.\n• Чтобы поменять эмодзи стикера, ответьте на него командой /emoji 😎; на «Добавлено» от бота достаточно ответить самим эмодзи. (В группе бот реагирует только на команды и на ответы на его сообщения.) В личном чате с ботом хватит и одного эмодзи в ответ на любой стикер из паков.\n\nКто может добавлять: автор пака и соавторы — везде. В открытые паки (/mypacks → пак → 🔒/🌐) может добавлять любой участник группы, где ботом пользуется автор или соавтор. Личные паки (по умолчанию) в списке не видны; чтобы пустить людей, отправьте в группу ссылку для соавторов.",
         "help_btn_groups": '👥 В группах',
+        # 2.2.0: /done optional; co-edit link limits and invitations.
         "pack_created_link": '📦 Набор создан: https://t.me/addstickers/{pack_name}',
         "coedit_link_expired": "Срок этой ссылки для соавторов истёк. Попросите у автора набора новую.",
         "coedit_link_full": "В этом наборе уже столько соавторов, сколько разрешил автор. Попросите его поднять предел.",
@@ -1133,6 +1164,9 @@ STRINGS = {
 }
 
 
+# Every problem a person can run into ends with its code, and the code is what
+# puts a "Report the issue" button under it -- see problems.py. Imported here,
+# below the tables, because it is pure data and nothing above needs it.
 import problems  # noqa: E402
 
 _BOT = "sticker_bot"
@@ -1145,6 +1179,10 @@ def t(lang: str | None, key: str, **kwargs) -> str:
     return text + problems.code_line(problems.code_for(_BOT, key))
 
 
+# Cached in context.user_data to avoid a DB round-trip on every handler
+# call. Falls back to "en" for a user who hasn't chosen a language yet
+# (only reachable outside /start's first-run gate, e.g. someone who sends
+# a sticker before ever running /start).
 async def get_lang(user_id: int, context) -> str:
     cached = context.user_data.get("lang")
     if cached:
@@ -1193,6 +1231,25 @@ COMMAND_MENU = {
     },
 }
 
+# ---- The slash menu, in the other two languages ----
+# English lives in BOT_COMMANDS in bot.py, where the menu can be read by
+# reading the file. These are the same commands for a client whose language is
+# Uzbek or Russian; shared_features.publish_commands() sends one list per
+# language and Telegram picks the matching one.
+#
+# Deliberately absent: /language, /en, /uz and /rus. Each of the three is
+# written in the language it switches TO, and /language is written in all
+# three at once, because they are the way back for somebody who chose the
+# wrong one. Translating them would make the menu of a Russian client offer
+# three lines of Russian, one of which is the only route out.
+#
+# A command missing from here keeps its English description rather than
+# vanishing from that language's menu -- a half-translated menu is a menu
+# with commands missing, and a missing command reads as a bot that cannot do
+# the thing. Kept honest by tests/test_menu.py, which fails on a command that
+# has no entry here and on an entry naming a command that no longer exists.
+#
+# The group-chat menu (group_mode.GROUP_COMMANDS), in the other two languages.
 GROUP_COMMAND_MENU = {
     "uz": {"packs": "Bu yerda qo'sha oladigan to'plamlar", "add": "Rasmga javob: to'plamga qo'shish",
            "emoji": "Stikerga javob: emojisini o'zgartirish", "help": "Guruhda qanday ishlaydi"},

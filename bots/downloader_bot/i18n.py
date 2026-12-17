@@ -1,3 +1,21 @@
+# Translation strings for DownloaderBot's end-user-facing text (English,
+# Uzbek, Russian). Deliberately duplicated per bot -- same "no shared files
+# between bots" independence as shared_features.py -- but the STRINGS content
+# here is specific to this bot's own commands and flows.
+#
+# Admin-only output (/dbdump, /status) is intentionally NOT translated -- see
+# build_status_text/error_summary/detect_host_environment in
+# shared_features.py, left as plain English since only the operator reads them. Text baked into rendered card images (cards.py) is also left in
+# English -- Pillow's built-in bitmap font (ImageFont.load_default) has no
+# Cyrillic glyphs, so translating it there would just draw tofu boxes.
+#
+# The keys below split into two groups:
+#   - "Shared" keys (donate flow, sibling-bot blurb) exist under the exact
+#     same names in every bot's i18n.py, since shared_features.py is
+#     duplicated byte-identical across the family and calls t() with these
+#     names regardless of which bot it's running in.
+#   - Bot-specific keys, everything below the shared block, for this bot's
+#     own bot.py strings only.
 import asyncio
 
 import db
@@ -5,6 +23,9 @@ import db
 SUPPORTED_LANGUAGES = ("en", "uz", "ru")
 LANGUAGE_LABELS = {"en": "English 🇬🇧", "uz": "O'zbekcha 🇺🇿", "ru": "Русский 🇷🇺"}
 
+# What every /start shows, whether or not the user already has a language.
+# Deliberately not part of STRINGS: it is trilingual on purpose, so there
+# is no single `lang` to look it up under.
 LANGUAGE_PROMPT = (
     "👋 Welcome! / Xush kelibsiz! / Добро пожаловать!\n\n"
     "Please choose a language / Iltimos, tilni tanlang / "
@@ -24,6 +45,7 @@ STRINGS = {
             "Need more? Anyone who has ever donated, any amount, gets a much higher limit for good: /donate"
         ),
         "flood_wait": "Too fast — wait about {seconds} s and carry on.",
+        # ---- shared keys (same name in every bot's i18n.py) ----
         "sibling_blurb": "Also part of this bot family, see below \U0001f447",
         "donation_nudge": (
             "💙 Find this bot useful? /donate helps pay for hosting. Totally optional."
@@ -87,6 +109,7 @@ STRINGS = {
             "It fetches what is already public — it is not a way around a private account. "
             "English, Uzbek and Russian. /privacy says what it keeps."
         ),
+        # ---- shared policy keys (/privacy, /terms, /deletemydata) ----
         "privacy_heading": "🔒 Privacy",
         "privacy_kept_heading": "What this bot keeps:",
         "privacy_stored": (
@@ -176,6 +199,7 @@ STRINGS = {
         "privacy_feedback": (
             "It reaches the operator with the bot's name and the chosen language — no name, username or ID. No reply is possible. A copy is kept for 30 days."
         ),
+        # ---- downloader_bot-specific keys ----
         "start_greeting": (
             "Hey! Send a link (Instagram, TikTok, Pinterest, Reddit, or Twitter/X) and it gets downloaded right here.\n\n"
         ),
@@ -241,6 +265,7 @@ STRINGS = {
         "merge_no_photos": "📄 A PDF needs at least two photos. The files are in the chat above.",
         "merge_failed": "😕 Couldn't pack them into one file. The files above are fine — send the link again to retry.",
         "unknown_command": "That command isn't recognized. Send /help to see what this bot can do.",
+        # 2.2.0: the quality picker and group chats (bot.py).
         "quality_paid_note": '⚡ — over {free} MB: paid with ⚡ credit (/settings, large files).',
         "copyright_note": "<i>This material may be protected by copyright. If it infringes someone's rights, report it: <a href=\"{url}\">details and contact</a>.</i>",
         "copyright_note_plain": "<i>This material may be protected by copyright.</i>",
@@ -356,6 +381,7 @@ STRINGS = {
             "Instagram, TikTok, Pinterest, Reddit yoki X havolasini tashlang."
         ),
         "bot_description": "Ochiq postning havolasini yuboring — fayl qaytib keladi. Buyruq shart emas.\n\nInstagram, TikTok, Pinterest, Reddit va X. Karusel to'liq keladi, matnli post esa chiroyli kartochka bo'lib qaytadi.\n\nBot faqat ochiq bo'lgan narsani oladi — yopiq akkauntlarni chetlab o'tmaydi. Ingliz, o'zbek va rus tillarida. Nima saqlanishi: /privacy",
+        # ---- shared policy keys (/privacy, /terms, /deletemydata) ----
         "privacy_heading": "🔒 Maxfiylik",
         "privacy_kept_heading": "Bu bot nimalarni saqlaydi:",
         "privacy_stored": "• Telegram ID raqami, til, izoh va sifat sozlamalari\n• mualliflik huquqi izohi /disclaimer bilan o'chirilgan chat: kim tasdiqlagani va qachon\n• havolalar: har biri yuklanayotganda, keyin tugmalari ishlashi uchun oxirgi beshtasi (ℹ️ Ma'lumot tugmasi uchun yuborilgan faylning o'lchami, kodeklari va hajmi bilan) va sifati so'ralgan oxirgi beshtasi (video nomi bilan); botdan 12 soat foydalanilmasa o'chiriladi\n• oxirgi yuklama — 10 daqiqa, tugmalari va xuddi shu havola qayta yuborilganda ishlashi uchun; keyingi havola, /deletemydata yoki qayta ishga tushish uni ertaroq o'chiradi, 12 soatdan ortiq hech qachon qolmaydi\n• yuborilgan postlarning Telegram fayl ID lari — kim so'raganiga emas, postning shifrlangan nomiga bog'langan, postni qayta yuklamay yuborish uchun; post hali ochiqligi kamida 12 soatda bir tekshiriladi, 90 kun ishlatilmasa o'chiriladi\n• har bir yuklama uchun bitta yozuv, faqat vaqti bilan — kunlik limit uchun; 2 kundan keyin o'chiriladi\n• botdan har safar foydalanilgan vaqt — foydalanuvchilarni sanash uchun\n• butun bot bo'yicha kunlik tugma bosishlar soni, odamlar bo'yicha emas\n• butun bot bo'yicha kunlik yetkazilgan havolalar soni, sayt va media turi bo'yicha, odamlar bo'yicha emas\n• xayriyalar: miqdor va Telegram to'lov ID si\n• bot chatda hozir bajarayotgan ish, u tugaguncha\n• guruhda: uning ID si va /settings, bot guruhdan chiqquncha. U har bir xabarda havola qidiradi, qolganidan hech narsa saqlamaydi; yuklangan havola uni yuborgan odamniki hisoblanadi (limit yozuvi va 10 daqiqalik oxirgi yuklama)\n• admin bo'lgan kanalda: uning ID si, sozlamalari va bot nomi yozuvining tili, bot kanaldan chiqquncha. U yangi postlarda havola qidiradi va ulardan hech narsa saqlamaydi; media postning o'ziga qo'yiladi, hech kimning limiti ishlatilmaydi\n\nBoshqa hollarda media saqlanmaydi: yuklanadi, yuboriladi va o'chiriladi.",
@@ -486,6 +512,7 @@ STRINGS = {
         "merge_no_photos": "📄 PDF uchun kamida ikkita rasm kerak. Fayllar yuqoridagi chatda.",
         "merge_failed": "😕 Ularni bitta faylga jamlab bo'lmadi. Yuqoridagi fayllar joyida — qayta urinish uchun havolani yana yuboring.",
         "unknown_command": "Bunday buyruq yo'q. Bot nimalar qila olishini bilish uchun /help yuboring.",
+        # 2.2.0: the quality picker and group chats (bot.py).
         "quality_paid_note": '⚡ — {free} MB dan katta: ⚡ kredit bilan pullik (/settings, katta fayllar).',
         "copyright_note": "<i>Bu material mualliflik huquqi bilan himoyalangan bo'lishi mumkin. Agar u kimningdir huquqlarini buzsa, xabar bering: <a href=\"{url}\">batafsil va aloqa</a>.</i>",
         "copyright_note_plain": "<i>Bu material mualliflik huquqi bilan himoyalangan bo'lishi mumkin.</i>",
@@ -619,6 +646,7 @@ STRINGS = {
             "Бот достаёт то, что и так открыто, — это не обход закрытого аккаунта. Английский, "
             "узбекский и русский. /privacy — что бот хранит."
         ),
+        # ---- shared policy keys (/privacy, /terms, /deletemydata) ----
         "privacy_heading": "🔒 Конфиденциальность",
         "privacy_kept_heading": "Что бот хранит:",
         "privacy_stored": (
@@ -771,6 +799,7 @@ STRINGS = {
         "merge_no_photos": "📄 Для PDF нужно хотя бы два фото. Файлы — в чате выше.",
         "merge_failed": "😕 Не удалось собрать их в один файл. Файлы выше в порядке — пришлите ссылку снова, чтобы повторить.",
         "unknown_command": "Такой команды нет. Отправьте /help, чтобы увидеть, что умеет бот.",
+        # 2.2.0: the quality picker and group chats (bot.py).
         "quality_paid_note": '⚡ — больше {free} МБ: платно, ⚡ кредитом (/settings, большие файлы).',
         "copyright_note": "<i>Этот материал может быть защищён авторским правом. Если он нарушает чьи-то права, сообщите: <a href=\"{url}\">подробности и контакт</a>.</i>",
         "copyright_note_plain": "<i>Этот материал может быть защищён авторским правом.</i>",
@@ -832,6 +861,9 @@ STRINGS = {
 }
 
 
+# Every problem a person can run into ends with its code, and the code is what
+# puts a "Report the issue" button under it -- see problems.py. Imported here,
+# below the tables, because it is pure data and nothing above needs it.
 import problems  # noqa: E402
 
 _BOT = "downloader_bot"
@@ -844,6 +876,10 @@ def t(lang: str | None, key: str, **kwargs) -> str:
     return text + problems.code_line(problems.code_for(_BOT, key))
 
 
+# Cached in context.user_data to avoid a DB round-trip on every handler
+# call. Falls back to "en" for a user who hasn't chosen a language yet
+# (only reachable outside /start's first-run gate, e.g. someone who sends
+# a link before ever running /start).
 async def get_lang(user_id: int, context) -> str:
     cached = context.user_data.get("lang")
     if cached:
@@ -886,6 +922,25 @@ COMMAND_MENU = {
     },
 }
 
+# ---- The slash menu, in the other two languages ----
+# English lives in BOT_COMMANDS in bot.py, where the menu can be read by
+# reading the file. These are the same commands for a client whose language is
+# Uzbek or Russian; shared_features.publish_commands() sends one list per
+# language and Telegram picks the matching one.
+#
+# Deliberately absent: /language, /en, /uz and /rus. Each of the three is
+# written in the language it switches TO, and /language is written in all
+# three at once, because they are the way back for somebody who chose the
+# wrong one. Translating them would make the menu of a Russian client offer
+# three lines of Russian, one of which is the only route out.
+#
+# A command missing from here keeps its English description rather than
+# vanishing from that language's menu -- a half-translated menu is a menu
+# with commands missing, and a missing command reads as a bot that cannot do
+# the thing. Kept honest by tests/test_menu.py, which fails on a command that
+# has no entry here and on an entry naming a command that no longer exists.
+#
+# The group-chat menu (bot.py's GROUP_COMMANDS), in the other two languages.
 GROUP_COMMAND_MENU = {
     "uz": {"settings": "Bu guruhda nima yuklanadi", "help": "Guruhda qanday ishlaydi",
            "disclaimer": "Fayllar ostidagi mualliflik huquqi izohi (adminlar)"},

@@ -1,3 +1,38 @@
+# Translation strings for AnonBot's end-user-facing text (English, Uzbek,
+# Russian). Deliberately duplicated per bot -- same "no shared files between
+# bots" independence as shared_features.py -- but the STRINGS content here is
+# specific to this bot's own commands and flows.
+#
+# Admin-only output (/dbdump, /status) is intentionally NOT translated -- see
+# build_status_text/error_summary/detect_host_environment in
+# shared_features.py, and bot.py's dbdump_command/status_command, left as
+# plain English since only the operator reads them.
+#
+# The keys below split into two groups:
+#   - "Shared" keys (donate flow, sibling-bot blurb) exist under the exact
+#     same names in every bot's i18n.py, since shared_features.py is
+#     duplicated byte-identical across the family and calls t() with these
+#     names regardless of which bot it's running in.
+#   - Bot-specific keys, everything below the shared block, for this bot's
+#     own bot.py strings only.
+#
+# ---- The slash menu, in the other two languages ----
+# English lives in BOT_COMMANDS in bot.py, where the menu can be read by
+# reading the file. These are the same commands for a client whose language is
+# Uzbek or Russian; shared_features.publish_commands() sends one list per
+# language and Telegram picks the matching one.
+#
+# Deliberately absent: /language, /en, /uz and /rus. Each of the three is
+# written in the language it switches TO, and /language is written in all
+# three at once, because they are the way back for somebody who chose the
+# wrong one. Translating them would make the menu of a Russian client offer
+# three lines of Russian, one of which is the only route out.
+#
+# A command missing from here keeps its English description rather than
+# vanishing from that language's menu -- a half-translated menu is a menu
+# with commands missing, and a missing command reads as a bot that cannot do
+# the thing. Kept honest by tests/test_menu.py, which fails on a command that
+# has no entry here and on an entry naming a command that no longer exists.
 import asyncio
 
 import db
@@ -5,6 +40,9 @@ import db
 SUPPORTED_LANGUAGES = ("en", "uz", "ru")
 LANGUAGE_LABELS = {"en": "English 🇬🇧", "uz": "O'zbekcha 🇺🇿", "ru": "Русский 🇷🇺"}
 
+# What every /start shows, whether or not the user already has a language.
+# Deliberately not part of STRINGS: it is trilingual on purpose, so there
+# is no single `lang` to look it up under.
 LANGUAGE_PROMPT = (
     "👋 Welcome! / Xush kelibsiz! / Добро пожаловать!\n\n"
     "Please choose a language / Iltimos, tilni tanlang / "
@@ -15,6 +53,7 @@ STRINGS = {
     "en": {
         "maintenance_note": "🔧 AnonBot is closed for a short repair. Conversations are safe, but nothing sent now is delivered or kept. Please write again later.",
         "flood_wait": "Too fast — wait about {seconds} s and carry on.",
+        # ---- shared keys (same name in every bot's i18n.py) ----
         "sibling_blurb": "Also part of this bot family, see below \U0001f447",
         "donation_nudge": (
             "💙 Find this bot useful? /donate helps pay for hosting. Totally optional."
@@ -72,6 +111,7 @@ STRINGS = {
         "bot_description": (
             "Get a link, post it anywhere, and anyone can write to it anonymously. Answers go in threaded conversations, several at once.\n\nThe bot knows who talks to whom, so replies reach the right thread, but never stores what anyone writes. /privacy\n\nEnglish, Uzbek and Russian."
         ),
+        # ---- shared policy keys (/privacy, /terms, /deletemydata) ----
         "privacy_heading": "🔒 Privacy",
         "privacy_kept_heading": "What this bot keeps:",
         "privacy_stored": (
@@ -144,6 +184,7 @@ STRINGS = {
         "privacy_feedback": (
             "It reaches the operator with the bot's name and the chosen language — no name, username or ID. No reply is possible. A copy is kept for 30 days."
         ),
+        # ---- anon_bot-specific keys ----
         "start_greeting": "Hey! This bot runs anonymous-question inboxes.\n\n",
         "help_brief": (
             "How it works:\n\n• /link gives a permanent link. Whoever taps it can write here anonymously.\n• To answer, reply to the message (swipe it).\n• Got someone's link? Tap it and write.\n• Reactions reach the other person (standard emoji only).\n• Ideas or problems: /feedback\n\nMain commands: /link · /conversations · /cancel\nEverything else: the full guide, below or /fullhelp.\n\n"
@@ -191,6 +232,7 @@ STRINGS = {
         ),
         "resume_message": "Resumed — the link takes new conversations again.",
         "stats_message": "{followers} distinct guest(s) have written here, across {conversations} conversation(s) total.",
+        # ---- /conversations: the inbox holder's own view of the inbox ----
         "convs_title": "📥 Inbox",
         "convs_title_archived": "\U0001f5c4 Archived conversations",
         "convs_summary": "{open} open \u00b7 {archived} archived",
@@ -222,6 +264,7 @@ STRINGS = {
         "jump_no_anchor": (
             "The start of conversation #{conv_number} can't be found any more — it was silent for over {days} days."
         ),
+        # ---- /which: which conversation does this message belong to ----
         "which_needs_reply": (
             "Reply to a message with /which to see which conversation it's from."
         ),
@@ -231,6 +274,7 @@ STRINGS = {
         "which_owner": "That message is in conversation #{conv_number}.",
         "which_follower": "That message is in the conversation that starts here.",
         "which_follower_no_anchor": "That message is in a conversation opened {started}.",
+        # ---- how long ago, without a date and without a timezone ----
         "rel_now": "just now",
         "rel_minutes": "{n} min ago",
         "rel_hours": "{n} h ago",
@@ -366,6 +410,7 @@ STRINGS = {
             "Istalgan odam anonim yoza oladigan doimiy havola."
         ),
         "bot_description": "Havola oling, uni istalgan joyga joylang — istalgan odam unga anonim yoza oladi. Javoblar alohida suhbatlarda, bir nechtasida birdaniga beriladi.\n\nBot javoblar to'g'ri suhbatga borishi uchun kim kim bilan gaplashayotganini biladi, lekin yozilgan narsani hech qachon saqlamaydi. /privacy\n\nO'zbek, ingliz va rus tillarida.",
+        # ---- shared policy keys (/privacy, /terms, /deletemydata) ----
         "privacy_heading": "🔒 Maxfiylik",
         "privacy_kept_heading": "Bu bot nimalarni saqlaydi:",
         "privacy_stored": "• Telegram ID raqami va til\n• quti havolasi, agar yaratilgan bo'lsa\n• kim kim bilan gaplashayotgani: har bir suhbat ortidagi ikki ID va raqam sifatida — javoblar to'g'ri suhbatga borishi uchun\n• qaysi xabar qaysi suhbatga tegishli (xabar ID si bo'yicha) va qachon yetkazilgani\n• kimlar bloklangani\n• bir martalik e'lon ko'rsatilgani — u faqat bir marta ko'rsatilishi uchun\n• botdan har safar foydalanilgan vaqt — foydalanuvchilarni sanash uchun\n• butun bot bo'yicha kunlik tugma bosishlar soni, odamlar bo'yicha emas\n• butun bot bo'yicha kunlik yetkazilgan xabarlar soni, odamlar bo'yicha emas\n• xayriyalar: miqdor va Telegram to'lov ID si\n\nXabarlar va reaksiyalar hech qachon saqlanmaydi: ular to'g'ridan-to'g'ri o'tadi va faqat ikki Telegram chatida qoladi, har kim o'z nusxasini o'chira oladi. Yagona istisno — /feedback, quyida.\n\nAnonim — suhbatning ikkinchi tomoni uchun anonim degani: u yozuvchining ismi, username yoki ID raqamini hech qachon ko'rmaydi. Botning o'zi esa kim kim bilan bog'langanini biladi — javoblar shunday ishlaydi.",
@@ -459,6 +504,7 @@ STRINGS = {
         "pause_message": "To'xtatildi — /resume yubormaguningizcha yangi suhbat boshlanmaydi. Boshlanganlari ishlayveradi.",
         "resume_message": "Qayta yoqildi — havola yana yangi suhbatlarni qabul qiladi.",
         "stats_message": "Bu yerga {followers} nafar mehmon yozgan, jami {conversations} ta suhbat.",
+        # ---- /conversations ----
         "convs_title": "📥 Quti",
         "convs_title_archived": "\U0001f5c4 Arxivlangan suhbatlar",
         "convs_summary": "{open} ta ochiq \u00b7 {archived} ta arxivda",
@@ -486,6 +532,7 @@ STRINGS = {
             "📍 #{conv_number}-suhbat shu yerdan boshlanadi. Unda yozish uchun shu xabarga javob qiling."
         ),
         "jump_no_anchor": "#{conv_number}-suhbat boshini endi topib bo'lmaydi — u {days} kundan ortiq jim turgan.",
+        # ---- /which ----
         "which_needs_reply": (
             "Xabarga /which bilan javob qiling — u qaysi suhbatdan ekani ko'rsatiladi."
         ),
@@ -495,6 +542,7 @@ STRINGS = {
         "which_owner": "Bu xabar #{conv_number}-suhbatga tegishli.",
         "which_follower": "Bu xabar shu yerdan boshlanadigan suhbatga tegishli.",
         "which_follower_no_anchor": "Bu xabar {started} ochilgan suhbatga tegishli.",
+        # ---- qancha vaqt oldin ----
         "rel_now": "hozir",
         "rel_minutes": "{n} daq. oldin",
         "rel_hours": "{n} soat oldin",
@@ -618,6 +666,7 @@ STRINGS = {
         "bot_description": (
             "Получите ссылку, разместите её где угодно — и по ней смогут писать анонимно. Ответы идут в отдельных беседах, сразу в нескольких.\n\nБот знает, кто с кем говорит, чтобы ответы попадали в нужную беседу, но никогда не хранит написанное. /privacy\n\nНа русском, английском и узбекском."
         ),
+        # ---- shared policy keys (/privacy, /terms, /deletemydata) ----
         "privacy_heading": "🔒 Конфиденциальность",
         "privacy_kept_heading": "Что бот хранит:",
         "privacy_stored": (
@@ -735,6 +784,7 @@ STRINGS = {
         ),
         "resume_message": "Возобновлено — ссылка снова принимает новые беседы.",
         "stats_message": "Сюда писали {followers} разных гостей, всего {conversations} беседы(бесед).",
+        # ---- /conversations ----
         "convs_title": "📥 Беседы",
         "convs_title_archived": "\U0001f5c4 Беседы в архиве",
         "convs_summary": "{open} открытых \u00b7 {archived} в архиве",
@@ -766,6 +816,7 @@ STRINGS = {
         "jump_no_anchor": (
             "Начало беседы #{conv_number} больше не найти — в ней было тихо больше {days} дней."
         ),
+        # ---- /which ----
         "which_needs_reply": (
             "Ответьте на сообщение командой /which — будет показано, из какой оно беседы."
         ),
@@ -775,6 +826,7 @@ STRINGS = {
         "which_owner": "Это сообщение относится к беседе #{conv_number}.",
         "which_follower": "Это сообщение относится к беседе, которая начинается здесь.",
         "which_follower_no_anchor": "Это сообщение относится к беседе, открытой {started}.",
+        # ---- как давно ----
         "rel_now": "только что",
         "rel_minutes": "{n} мин. назад",
         "rel_hours": "{n} ч. назад",
@@ -859,6 +911,9 @@ STRINGS = {
 }
 
 
+# Every problem a person can run into ends with its code, and the code is what
+# puts a "Report the issue" button under it -- see problems.py. Imported here,
+# below the tables, because it is pure data and nothing above needs it.
 import problems  # noqa: E402
 
 _BOT = "anon_bot"
@@ -871,6 +926,10 @@ def t(lang: str | None, key: str, **kwargs) -> str:
     return text + problems.code_line(problems.code_for(_BOT, key))
 
 
+# Cached in context.user_data to avoid a DB round-trip on every handler
+# call. Falls back to "en" for a user who hasn't chosen a language yet
+# (only reachable outside /start's first-run gate, e.g. someone who sends
+# a link before ever running /start).
 async def get_lang(user_id: int, context) -> str:
     cached = context.user_data.get("lang")
     if cached:

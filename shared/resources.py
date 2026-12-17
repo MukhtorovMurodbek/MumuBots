@@ -1,3 +1,20 @@
+# What the machine this service runs on allows, and what a bot may count on.
+#
+# Since 2.2.0 a service (a Railway service, a container) may be given its own memory and CPU,
+# and may run all five bots or only some of them. Every size a bot picks for itself -- how many
+# conversions at once, how many downloads, how big an archive may be -- comes from here, so that
+# one rule decides it and a larger machine is used without anybody editing a number.
+#
+# Pure reads, never raising: any error is `None`, or the fallback named in the function. Nothing
+# here changes anything and nothing personal is logged. The container's limits come from the
+# cgroup files the kernel keeps (`CGROUP`; tests point it at a scratch folder), and the operator can always say otherwise:
+#
+# MUMU_MEMORY_MB          the service's memory in MB (a positive whole number)
+# MUMU_CPUS               the service's vCPUs (a positive number, 0.5 is half a core)
+# MUMU_MEMORY_RESERVE_MB  what is kept back for the bots themselves (default a quarter, at most 1024)
+# MUMU_SERVICE_BOTS       the bots this service runs, comma-separated folders; main.py sets it
+#
+# A bad value is ignored, as if it were not set.
 import logging
 import math
 import os
@@ -7,10 +24,15 @@ logger = logging.getLogger(__name__)
 
 CGROUP = Path("/sys/fs/cgroup")
 
+# The bots, in the order main.py lists them, and how much of the memory left over after the
+# reserve each is planned for. ConvertBot's work is the heavy one (a video, a 200 MP photo),
+# DownloaderBot's is next (yt-dlp, an album PDF), StickerBot's small; AnonBot and ManagerBot
+# only relay messages, so their work is planned for nothing.
 ALL_BOTS = ("sticker_bot", "convert_bot", "downloader_bot", "anon_bot", "manager_bot")
 WEIGHTS = {"convert_bot": 4, "downloader_bot": 2, "sticker_bot": 1}
 
 _MB = 1024 * 1024
+# A cgroup that has no limit reports a number near 2^63, "the whole machine".
 _NO_LIMIT = 1 << 62
 
 
@@ -21,6 +43,7 @@ def _read(*parts: str) -> "str | None":
         return None
 
 
+# A whole number from a cgroup file; None for a missing file, "max" or nonsense.
 def _read_int(*parts: str) -> "int | None":
     text = _read(*parts)
     if text is None:
@@ -31,6 +54,7 @@ def _read_int(*parts: str) -> "int | None":
         return None
 
 
+# The positive number in the environment variable `name`, else None.
 def _override(name: str, whole: bool = False) -> "float | int | None":
     try:
         text = (os.environ.get(name) or "").strip()
@@ -48,6 +72,7 @@ def _bytes_to_mb(value: "int | None") -> "int | None":
     return None if value is None or value < 0 else value // _MB
 
 
+# The cgroup's memory limit in MB, v2 first and then v1. None: none, or unreadable.
 def _limit_from_cgroup() -> "int | None":
     for parts in (("memory.max",), ("memory", "memory.limit_in_bytes")):
         value = _read_int(*parts)
@@ -56,6 +81,8 @@ def _limit_from_cgroup() -> "int | None":
     return None
 
 
+# The memory this service may use, in MB: MUMU_MEMORY_MB, else the cgroup's limit
+# (v2 `memory.max`, v1 `memory.limit_in_bytes`). None when neither says.
 def memory_limit_mb() -> "int | None":
     try:
         return _override("MUMU_MEMORY_MB", whole=True) or _limit_from_cgroup()
@@ -72,7 +99,9 @@ def _cpu_count() -> int:
     return os.cpu_count() or 1
 
 
+# The cgroup's CPU quota as a number of vCPUs; None when there is none.
 def _cpu_quota() -> "float | None":
+    # v2: "<quota> <period>"
     text = _read("cpu.max")
     if text is not None:
         fields = text.split()
@@ -85,6 +114,7 @@ def _cpu_quota() -> "float | None":
             except ValueError:
                 pass
         return None
+    # v1: -1 means none
     quota = _read_int("cpu", "cpu.cfs_quota_us")
     period = _read_int("cpu", "cpu.cfs_period_us")
     if quota is not None and period and quota > 0 and period > 0:
@@ -92,6 +122,8 @@ def _cpu_quota() -> "float | None":
     return None
 
 
+# The vCPUs this service may use: MUMU_CPUS, else the cgroup quota or the CPUs
+# this process may run on, whichever is smaller. At worst the CPU count, at least 1.
 def cpu_limit() -> float:
     try:
         override = _override("MUMU_CPUS")
@@ -170,6 +202,8 @@ def reset_memory_peak() -> None:
     _window_peak_mb = None
 
 
+# CPU seconds the whole service has used since it started (v2 `cpu.stat`'s
+# usage_usec, v1 `cpuacct/cpuacct.usage` in nanoseconds). None when unreadable.
 def cpu_used_seconds() -> "float | None":
     try:
         text = _read("cpu.stat")
@@ -184,6 +218,8 @@ def cpu_used_seconds() -> "float | None":
         return None
 
 
+# The bot folders this service runs: MUMU_SERVICE_BOTS (main.py sets it), else all
+# five -- the cautious answer, since each bot then plans for sharing the machine.
 def service_bots() -> "list[str]":
     try:
         found = [name.strip() for name in (os.environ.get("MUMU_SERVICE_BOTS") or "").split(",")]
@@ -193,6 +229,9 @@ def service_bots() -> "list[str]":
         return list(ALL_BOTS)
 
 
+# This bot's part of what the service has for work: its weight over the weights of the
+# bots the service runs. 0 for a bot with no weight. A bot that asks is counted among them
+# even if the list forgot it, so a share never passes 1.
 def share(folder: "str | None") -> float:
     try:
         weight = WEIGHTS.get(folder or "", 0)
@@ -205,10 +244,15 @@ def share(folder: "str | None") -> float:
         return 0.0
 
 
+# What is kept back from `limit` for the bots themselves, their database pool and the
+# interpreters: MUMU_MEMORY_RESERVE_MB, else a quarter, at most 1024.
 def memory_reserve_mb(limit: int) -> int:
     return _override("MUMU_MEMORY_RESERVE_MB", whole=True) or min(1024, limit // 4)
 
 
+# The memory this bot's work (conversions, downloads) may count on, in MB: what is left of
+# the service's memory after the reserve, times the bot's share. None when the limit is not
+# known (a laptop), and the bot keeps the numbers it always had.
 def job_memory_mb(folder: "str | None") -> "int | None":
     try:
         limit = memory_limit_mb()
@@ -219,6 +263,9 @@ def job_memory_mb(folder: "str | None") -> "int | None":
         return None
 
 
+# The folder of the bot this copy of the module belongs to. main.py loads a bot's modules as
+# `<folder>.<module>`; a module loaded on its own (the tests' mirror) falls back on the bot id
+# family_link holds ("convertbot" -> "convert_bot").
 def own_folder(bot_id: "str | None" = None) -> "str | None":
     try:
         package = __name__.partition(".")[0] if "." in __name__ else ""
@@ -232,6 +279,8 @@ def own_folder(bot_id: "str | None" = None) -> "str | None":
     return None
 
 
+# True when this process runs every bot of the service. False in a bot's own process
+# (MUMU_PROCESSES=separate, where main.py sets MUMU_CHILD).
 def holds_whole_service() -> bool:
     return not os.environ.get("MUMU_CHILD")
 
@@ -289,6 +338,7 @@ def _display_name(folder: str) -> str:
     return "".join(part.capitalize() for part in folder.split("_"))
 
 
+# Where the numbers in describe() came from.
 def _where() -> str:
     set_by = [name for name, whole in (("MUMU_MEMORY_MB", True), ("MUMU_CPUS", False))
               if _override(name, whole=whole)]
@@ -299,6 +349,7 @@ def _where() -> str:
     return "not known here"
 
 
+# One line for /status: the limits this service has and this bot's share of them.
 def describe(folder: "str | None") -> str:
     try:
         limit = memory_limit_mb()

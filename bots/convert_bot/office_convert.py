@@ -1,3 +1,6 @@
+# Office files -- PowerPoint, Word, Excel and their OpenDocument twins -- through LibreOffice, run headless, one fresh process and one fresh profile per conversion.
+#
+# What LibreOffice writes directly: a deck as PPTX, PPT, ODP or PDF; a text document as DOCX, DOC, ODT, RTF or PDF; a spreadsheet as XLSX, XLS, ODS or PDF; and a PDF as an editable PPTX or ODP (its PDF import makes text boxes and shapes, not pictures). Everything else goes through one of those: a deck's pictures and text come from its PDF (doc_convert), an old spreadsheet's CSV or JSON from its XLSX (data_convert).
 from __future__ import annotations
 
 import os
@@ -12,6 +15,7 @@ PRESENTATIONS = ("pptx", "ppt", "odp")
 TEXT_DOCUMENTS = ("doc", "odt", "rtf")
 SPREADSHEETS = ("xls", "ods")
 
+# What LibreOffice writes itself, by the kind of file it opened.
 _DIRECT = {
     "impress": ("pdf", "pptx", "ppt", "odp"),
     "writer": ("pdf", "docx", "doc", "odt", "rtf"),
@@ -19,8 +23,10 @@ _DIRECT = {
     "pdf": ("pptx", "odp"),
 }
 
+# Targets only LibreOffice writes: any conversion into one of these comes here.
 ONLY_HERE = ("pptx", "ppt", "odp", "doc", "odt", "rtf", "xls", "ods")
 
+# The export filter by name where the bare extension would pick a less compatible one.
 _FILTERS = {
     "pptx": "pptx:Impress MS PowerPoint 2007 XML",
     "docx": "docx:MS Word 2007 XML",
@@ -29,8 +35,11 @@ _FILTERS = {
 
 SOFFICE_TIMEOUT_S = int(os.environ.get("CONVERT_OFFICE_TIMEOUT_SECONDS") or 600)
 
+# Exit status of a first start on a new profile: it was made, start again.
 _RESTART = 81
 
+# A new profile with macros off and nothing fetched from outside: whatever arrives in a
+# document stays inert. Written before the first start, so it is in force from the start.
 _PROFILE_SETTINGS = """<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
@@ -42,6 +51,7 @@ _PROFILE_SETTINGS = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
+# LibreOffice's own program, soffice.bin, where it can be found: started directly it is one process, which a timeout can stop, where the `soffice` launcher would leave it running.
 def soffice_path() -> "str | None":
     explicit = os.environ.get("CBOT_SOFFICE")
     candidates = [explicit] if explicit else []
@@ -62,6 +72,7 @@ def soffice_path() -> "str | None":
     return None
 
 
+# Whether this LibreOffice can open a PDF as slides (its pdfimport library is a separate part on some systems).
 def has_pdf_import() -> bool:
     binary = soffice_path()
     if not binary:
@@ -84,12 +95,15 @@ def family_of(src_ext: str) -> "str | None":
     return None
 
 
+# Whether this conversion is LibreOffice's to do.
 def handles(src_ext: str, target_ext: str) -> bool:
     src_ext, target_ext = formats.normalise(src_ext), formats.normalise(target_ext)
     if src_ext in PRESENTATIONS or src_ext in TEXT_DOCUMENTS or src_ext in SPREADSHEETS:
         return True
     if target_ext in ONLY_HERE:
         return family_of(src_ext) is not None
+    # A Word document's PDF -- and its pages as pictures -- keep the layout only when Word's own
+    # rules lay it out; without LibreOffice doc_convert re-flows it.
     return src_ext == "docx" and target_ext in ("pdf", "png", "jpg") and formats.met("office")
 
 
@@ -100,6 +114,8 @@ def _run(binary: str, source: Path, target_ext: str, out_dir: Path, profile: Pat
     if infilter:
         command.append(f"--infilter={infilter}")
     command += ["--convert-to", _FILTERS.get(target_ext, target_ext), "--outdir", str(out_dir), str(source)]
+    # Only what it needs: none of the bots' tokens or database addresses reach a program that is
+    # opening somebody else's document.
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(profile),
            "TMPDIR": str(profile), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "SAL_USE_VCLPLUGIN": "svp"}
     for attempt in range(2):
@@ -122,6 +138,7 @@ def _run(binary: str, source: Path, target_ext: str, out_dir: Path, profile: Pat
         return
 
 
+# `in_path` written as `target_ext` by LibreOffice; the path of what it wrote, inside work_dir.
 def soffice(in_path, src_ext: str, target_ext: str, work_dir, infilter: "str | None" = None) -> Path:
     binary = soffice_path()
     if not binary:
@@ -133,11 +150,13 @@ def soffice(in_path, src_ext: str, target_ext: str, work_dir, infilter: "str | N
     for folder in (profile / "user", inbox, outbox):
         folder.mkdir(parents=True, exist_ok=True)
     (profile / "user" / "registrymodifications.xcu").write_text(_PROFILE_SETTINGS, encoding="utf-8")
+    # A plain name: the result is named after the source, and a user's file name stays out of argv.
     source = inbox / f"source.{src_ext}"
     shutil.copyfile(in_path, source)
     _run(binary, source, target_ext, outbox, profile, infilter)
     produced = outbox / f"source.{target_ext}"
     if not produced.is_file() or produced.stat().st_size == 0:
+        # LibreOffice says nothing and exits 0 when it can't open a file at all.
         raise ConversionError(
             f"LibreOffice couldn't open that .{src_ext}. It may be damaged, password-protected, "
             "or not really a ." + src_ext + " file."
@@ -164,7 +183,10 @@ def convert(in_path, src_ext: str, target_ext: str, work_dir, stem: str = "conve
         report(2, 2)
         return Result(out_path)
 
+    # A PDF's tables become an XLSX first (`doc_convert._to_xlsx`), and Calc saves that as XLS: no
+    # second table reader, and the old format comes out the way Calc writes it.
     if family == "pdf" and target_ext == "xls":
+        # Pictures, text and HTML of a deck or a document come from its PDF.
         import doc_convert
         xlsx = doc_convert.convert(in_path, "pdf", "xlsx", work_dir, f"{stem}-tables").path
         report(1, 2)
@@ -197,6 +219,7 @@ def convert(in_path, src_ext: str, target_ext: str, work_dir, stem: str = "conve
     raise ConversionError(f"Nothing here converts a .{src_ext} to .{target_ext}.")
 
 
+# A two-page PDF opened as slides, saved as PPTX, then as PDF again, and its text read back: main.py --check runs it, so an image whose LibreOffice can't do the conversions offered fails the build. SystemExit on failure.
 def selftest() -> None:
     import tempfile
     import pymupdf
@@ -221,6 +244,7 @@ def selftest() -> None:
         if pages != 2 or "Office check slide 2" not in text:
             print(f"  FAIL  LibreOffice: the round trip came back as {pages} page(s): {text[:120]!r}")
             raise SystemExit(1)
+        # Writer and Calc are packages of their own: one document and one spreadsheet each way.
         (folder / "check.html").write_text("<p>Office check document</p>", encoding="utf-8")
         (folder / "check.csv").write_text("name,score\nOffice check,1\n", encoding="utf-8")
         try:

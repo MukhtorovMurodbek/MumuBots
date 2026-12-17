@@ -1,3 +1,37 @@
+# Translation strings for ConvertBot's end-user-facing text (English,
+# Uzbek, Russian). Deliberately duplicated per bot -- same "no shared files
+# between bots" independence as shared_features.py -- but the STRINGS content
+# here is specific to this bot's own commands and flows.
+#
+# Admin-only output (/stars, /dbdump, /status) is intentionally NOT
+# translated -- only the operator reads it, same reasoning as
+# downloader_bot's i18n.py.
+#
+# The keys below split into two groups:
+#   - "Shared" keys (donate flow, sibling-bot blurb) exist under the exact
+#     same names in every bot's i18n.py, since shared_features.py is
+#     duplicated byte-identical across the family and calls t() with these
+#     names regardless of which bot it's running in.
+#   - Bot-specific keys, everything below the shared block, for this bot's
+#     own bot.py/convert_utils.py strings only.
+#
+# ---- The slash menu, in the other two languages ----
+# English lives in BOT_COMMANDS in bot.py, where the menu can be read by
+# reading the file. These are the same commands for a client whose language is
+# Uzbek or Russian; shared_features.publish_commands() sends one list per
+# language and Telegram picks the matching one.
+#
+# Deliberately absent: /language, /en, /uz and /rus. Each of the three is
+# written in the language it switches TO, and /language is written in all
+# three at once, because they are the way back for somebody who chose the
+# wrong one. Translating them would make the menu of a Russian client offer
+# three lines of Russian, one of which is the only route out.
+#
+# A command missing from here keeps its English description rather than
+# vanishing from that language's menu -- a half-translated menu is a menu
+# with commands missing, and a missing command reads as a bot that cannot do
+# the thing. Kept honest by tests/test_menu.py, which fails on a command that
+# has no entry here and on an entry naming a command that no longer exists.
 import asyncio
 
 import db
@@ -5,6 +39,9 @@ import db
 SUPPORTED_LANGUAGES = ("en", "uz", "ru")
 LANGUAGE_LABELS = {"en": "English 🇬🇧", "uz": "O'zbekcha 🇺🇿", "ru": "Русский 🇷🇺"}
 
+# What every /start shows, whether or not the user already has a language.
+# Deliberately not part of STRINGS: it is trilingual on purpose, so there
+# is no single `lang` to look it up under.
 LANGUAGE_PROMPT = (
     "👋 Welcome! / Xush kelibsiz! / Добро пожаловать!\n\n"
     "Please choose a language / Iltimos, tilni tanlang / "
@@ -21,6 +58,7 @@ STRINGS = {
         "animation_too_many_frames": "That animation has {frames} frames; at most {max} can be converted. Nothing was charged. Try a shorter one.",
         "transfer_waiting": "⏳ Another big file is being moved. This one starts right after.",
         "flood_wait": "Too fast — wait about {seconds} s and carry on.",
+        # ---- shared keys (same name in every bot's i18n.py) ----
         "sibling_blurb": "Also part of this bot family, see below \U0001f447",
         "donation_nudge": "⚡ Converting bigger files often? /recharge tops up credit ahead of time.",
         "donate_unknown_currency": 'Unknown currency "{currency}" — try xtr or usd.',
@@ -72,6 +110,7 @@ STRINGS = {
             "Converts pictures, raw photos, video, audio, documents, slides, spreadsheets, subtitles, archives — about 100 formats."
         ),
         "bot_description": "Send a file and pick what to turn it into. Pictures, raw, video, audio, documents, slides, spreadsheets, subtitles, archives — about 100 formats in, 60 out.\n\nAn iPhone HEIC becomes a JPG. Several pictures become one PDF. A PDF becomes pictures or text. /formats has the rest.\n\nAnything under 3 MB is free. Above that it is priced by size in ⚡ credit, bought with Stars and shown before the choice. If the bot fails, the credit comes back.\n\nEnglish, Uzbek and Russian. /privacy says what is kept.",
+        # ---- shared policy keys (/privacy, /terms, /deletemydata) ----
         "privacy_heading": "🔒 Privacy",
         "privacy_kept_heading": "What this bot keeps:",
         "privacy_stored": "• the Telegram ID and language\n• the file sent: deleted once converted, or up to 15 minutes after each conversion when \"keep file\" is on; anything a crash leaves behind is swept up automatically\n• the ⚡ balance, and every top-up, charge and return: the amount, what it was for, and Telegram's payment ID for anything paid\n• a timestamp each time the bot is used, to count users\n• daily button-tap counts for the whole bot, not per person\n• daily counts of conversions, by format, for the whole bot, not per person\n• whatever the bot is in the middle of doing in the chat, until it's done",
@@ -168,6 +207,7 @@ STRINGS = {
         ),
         "cancel_item_conversion": "the .{ext} file waiting to be converted",
         "cancel_button_conversion": "🔄 The file waiting to convert",
+        # ---- convert_bot-specific keys ----
         "start_greeting": "Hey! Send a file and it gets converted to another format.\n\n",
         "help_text": "Send a file and it gets converted to another format.\n\nCommands:\n/convert - start a conversion (or just send a file)\n/formats - every format read and written\n/balance (or /mystars) - ⚡ credit and what it was spent on\n/recharge (or /donate) - top up ⚡ credit\n/cancel - stop the current step\n/feedback - write to the operator of these bots (anonymous)\n/paysupport - trouble with a payment\n/en, /uz, /rus - switch language (or /language)\n/privacy - what is kept, and for how long\n/terms - what this bot may be used for\n/deletemydata - delete all stored data\n/start - start over\n/fullhelp - this guide (/help - the short one)\n\nPrice in ⚡ credit:\n{pricing}\n\n⚠️ Payments are final — Stars are NOT refunded, and ⚡ credit can NOT be withdrawn. ⚡ is taken when a conversion STARTS and comes back only if the bot fails it.\n\n",
         "convert_start_prompt": (
@@ -280,6 +320,7 @@ STRINGS = {
             "That can't be converted — send a file, or see /formats. Name a format (\"heic\") to see what it becomes."
         ),
         "unknown_command": "That command isn't recognized. Send /start to see what this bot does.",
+        # ---- /formats, and the two-level format menu ----
         "category_document": "document",
         "category_presentation": "presentation",
         "category_data": "data",
@@ -321,6 +362,7 @@ STRINGS = {
         "batch_mixed_formats": (
             "These files are different formats — send them one at a time. Several pictures can become one PDF."
         ),
+        # ---- convert_utils.py pricing-table strings ----
         "price_free": "Free",
         "price_not_supported": "not supported",
         "price_cloud_api_note": "(cloud Bot API's 20 MB download ceiling)",
@@ -389,6 +431,7 @@ STRINGS = {
             "Rasm, kamera raw, video, audio, hujjat, taqdimot, jadval, subtitr va arxivlarni 100 ga yaqin format orasida o'giradi."
         ),
         "bot_description": "Fayl yuboring va qaysi formatga o'girishni tanlang. Rasm, kamera raw, video, audio, hujjat, taqdimot, jadval, subtitr, arxiv — 100 ga yaqin formatdan 60 ga yaqin formatga.\n\niPhone'dagi HEIC rasm — JPG ga. Bir nechta rasm — bitta PDF ga. PDF — rasm yoki matnga. Hammasi: /formats\n\n3 MB gacha bepul. Kattaroq fayl hajmiga qarab Stars bilan sotib olinadigan ⚡ kreditda to'lanadi, narx oldindan ko'rsatiladi. Bot xato qilsa, ⚡ balansga qaytadi.\n\nIngliz, o'zbek va rus tillarida. Nima saqlanishi: /privacy",
+        # ---- shared policy keys (/privacy, /terms, /deletemydata) ----
         "privacy_heading": "🔒 Maxfiylik",
         "privacy_kept_heading": "Bu bot nimalarni saqlaydi:",
         "privacy_stored": "• Telegram ID raqami va til\n• yuborilgan fayl: o'girilgach o'chiriladi, «faylni saqlash» yoqilgan bo'lsa, har bir konvertatsiyadan keyin 15 daqiqagacha saqlanadi; nosozlikdan qolgan fayllar avtomatik tozalanadi\n• ⚡ balans va har bir to'ldirish, yechish va qaytarish: miqdor, nima uchunligi va to'langanlar uchun Telegram to'lov ID si\n• botdan har safar foydalanilgan vaqt — foydalanuvchilarni sanash uchun\n• butun bot bo'yicha kunlik tugma bosishlar soni, odamlar bo'yicha emas\n• butun bot bo'yicha kunlik konvertatsiyalar soni, format bo'yicha, odamlar bo'yicha emas\n• bot chatda hozir bajarayotgan ish, u tugaguncha",
@@ -575,6 +618,7 @@ STRINGS = {
         "unknown_order": "Noma'lum buyurtma.",
         "unrecognized_message": "Buni o'girib bo'lmaydi — fayl yuboring yoki /formats ni ko'ring. Format nomini yozing (\"heic\") — u nimaga aylanishi aytiladi.",
         "unknown_command": "Bunday buyruq yo'q. Bot nimalar qila olishini bilish uchun /start yuboring.",
+        # ---- /formats ----
         "category_document": "hujjat",
         "category_presentation": "taqdimot",
         "category_data": "ma'lumot",
@@ -668,6 +712,7 @@ STRINGS = {
             "Конвертирует картинки, raw-фото, видео, аудио, документы, презентации, таблицы, субтитры и архивы — около 100 форматов."
         ),
         "bot_description": "Пришлите файл и выберите, во что его превратить. Картинки, raw-фото, видео, аудио, документы, презентации, таблицы, субтитры и архивы — около 100 форматов на вход, 60 на выход.\n\nHEIC с iPhone становится JPG. Набор картинок — одним PDF. PDF — картинками или текстом. Весь список — /formats\n\nВсё меньше 3 МБ — бесплатно. Дороже — цена по размеру файла в ⚡ кредите, купленном за Stars, и видна до выбора. Сбой по вине бота — кредит вернётся.\n\nАнглийский, узбекский и русский. /privacy — что хранится.",
+        # ---- shared policy keys (/privacy, /terms, /deletemydata) ----
         "privacy_heading": "🔒 Конфиденциальность",
         "privacy_kept_heading": "Что бот хранит:",
         "privacy_stored": "• Telegram ID и язык\n• присланный файл: удаляется после конвертации или хранится до 15 минут после каждой, если включено «сохранить файл»; остатки после сбоев убираются автоматически\n• ⚡ баланс и каждое пополнение, списание и возврат: сумма, за что и ID платежа в Telegram для оплаченного\n• время каждого использования бота — чтобы считать пользователей\n• дневное число нажатий кнопок по всему боту, не по людям\n• дневное число конвертаций по форматам, по всему боту, не по людям\n• то, что бот сейчас делает в чате, пока это не закончится",
@@ -874,6 +919,7 @@ STRINGS = {
             "Это не конвертируется — пришлите файл или загляните в /formats. Назовите формат («heic»), чтобы узнать, во что он превращается."
         ),
         "unknown_command": "Такой команды нет. Отправьте /start, чтобы увидеть, что умеет бот.",
+        # ---- /formats ----
         "category_document": "документ",
         "category_presentation": "презентация",
         "category_data": "данные",
@@ -927,6 +973,9 @@ STRINGS = {
 }
 
 
+# Every problem a person can run into ends with its code, and the code is what
+# puts a "Report the issue" button under it -- see problems.py. Imported here,
+# below the tables, because it is pure data and nothing above needs it.
 import problems  # noqa: E402
 
 _BOT = "convert_bot"
@@ -939,14 +988,22 @@ def t(lang: str | None, key: str, **kwargs) -> str:
     return text + problems.code_line(problems.code_for(_BOT, key))
 
 
+# Targets that are not a file extension: `ocrpdf` is a searchable PDF, whose file
+# is `<name>.pdf`. Their name is a string of its own, never the pseudo-extension.
 _TARGET_NAMES = {"ocrpdf": "target_ocrpdf"}
 
 
+# What a target format is called on a button or in a sentence: its
+# extension in capitals (PNG), or for a pseudo-target its name.
 def target_label(lang: str | None, ext: str | None) -> str:
     key = _TARGET_NAMES.get(ext or "")
     return t(lang, key) if key else (ext or "?").upper()
 
 
+# Cached in context.user_data to avoid a DB round-trip on every handler
+# call. Falls back to "en" for a user who hasn't chosen a language yet
+# (only reachable outside /start's first-run gate, e.g. someone who sends
+# a file before ever running /start).
 async def get_lang(user_id: int, context) -> str:
     cached = context.user_data.get("lang")
     if cached:

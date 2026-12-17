@@ -1,3 +1,13 @@
+# The texts the people writing to the contact bot read (contact.py), and ManagerBot's public profile
+# and menu, in en, uz and ru. The operator's own texts stay in English in bot.py: they have one reader.
+#
+# ---- `language_of()` ----
+# Telegram's language_code, cut to two letters; anything but uz or ru is en. The language is not
+# stored: nothing about a sender is.
+#
+# ---- `t()` ----
+# A missing key in uz or ru falls back to en. No problem code is added, unlike the public bots'
+# `t()`: these texts are not error messages.
 SUPPORTED_LANGUAGES = ("en", "uz", "ru")
 
 STRINGS = {

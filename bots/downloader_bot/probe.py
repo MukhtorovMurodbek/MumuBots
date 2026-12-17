@@ -48,6 +48,8 @@ import net
 import platforms
 import resolvers
 
+# The sample links live in resolvers.py, so this CLI and the `probe` family-bus
+# command ask exactly the same questions of exactly the same posts.
 SAMPLES = list(resolvers.SAMPLES.values())
 
 GREEN, RED, YELLOW, DIM, OFF = "\033[32m", "\033[31m", "\033[33m", "\033[2m", "\033[0m"

@@ -195,7 +195,7 @@ def test_free_conversion_never_reads_the_wallet(monkeypatch):
     assert asyncio.run(runner.ConvertRunner.charge(None, job)) == 0
 
 
-# ── tables retired in 3.0.1 ────────────────────────────────────────────────────
+# ── tables retired after 3.0.0 ─────────────────────────────────────────────────
 
 def test_the_lease_and_waitlist_tables_go_at_start(family):
     lifecycle = load(STICKER, "lifecycle")

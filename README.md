@@ -18,21 +18,82 @@ The public bots speak English, Uzbek and Russian, and take optional Telegram Sta
 
 | Where | What |
 |---|---|
-| [bots/](bots/README.md) | one folder per bot: its handlers, tables, texts and own modules |
-| [shared/](shared/README.md) | code every bot gets its own copy of; [shared/security/](shared/security/README.md) holds the keys and the walls |
-| [scripts/](scripts/README.md) | operator scripts, run by hand |
-| [tests/](tests/README.md) | the test suite |
-| [main.py](main.py) · [notes](main.md) | the launcher: loads every bot, runs them, supervises processes |
+| `bots/<bot>_bot/` | one folder per bot (below); its name is also the bot's database schema |
+| `shared/` | code every bot gets its own copy of (below); `shared/security/` holds the keys and the walls |
+| `scripts/` | operator scripts, run by hand |
+| `tests/` | the test suite; each file says what it checks in its first lines |
+| [main.py](main.py) | the launcher: loads every bot, runs them, supervises processes |
 | [.env.example](.env.example) | every setting, with what it does |
 | [LEGAL.md](LEGAL.md) | privacy policy and terms; every public bot's `/privacy` and `/terms` link here |
 | [LICENSE](LICENSE) · [LICENSING.md](LICENSING.md) | AGPL-3.0-or-later, and why |
-| [Dockerfile](Dockerfile) · [notes](Dockerfile.md), [start.sh](start.sh) · [notes](start.md) | the image, and what it starts: the volume handed to the bots' user, then the bots without privileges |
+| [Dockerfile](Dockerfile), [start.sh](start.sh) | the image, and what it starts: the volume handed to the bots' user, then the bots without privileges |
 | `docker-compose.yml`, `railway.json` | a local Postgres, the Railway service |
 
-Every code file has a same-named `.md` beside it: the notes that explain it (why it is written the way it is,
-and the requests behind it), in the same order as the code, under the function or class they belong to. Each
-folder's `README.md` lists its files and links one layer up and down. `.env.example` keeps its notes inline,
-because they are the settings' documentation.
+The code carries its own notes, as comments beside what they explain (why it is written the way it is, and
+the requests behind it). Notes on the files under `security/` folders are kept privately.
+
+Every bot folder has the same core: `bot.py` (the handlers and `main()`, which builds the Application and
+starts polling), `db.py` (the bot's tables, in its own schema), `i18n.py` (its texts in English, Uzbek and
+Russian) and `db_merge.py` (a one-off merge of two databases, run with `main.py --module`; not ManagerBot).
+The rest is the bot's own:
+
+**StickerBot** (`bots/sticker_bot/`, settings prefix `SBOT_`): Makes Telegram sticker packs out of pictures, GIFs, videos and other stickers, in a private chat or in a group.
+- `group_mode.py`: StickerBot in group chats, and retagging a sticker by replying to it
+- `sticker_ops.py`: adding a sticker and changing its emoji, for private chats and groups alike
+- `image_utils.py`: any picture as a PNG that Telegram accepts as a static sticker
+- `video_sticker.py`: GIFs and videos as video stickers that fit Telegram's limits
+- `emoji_utils.py`: telling an emoji message from anything else
+- `import_utils.py`: copying stickers in from another pack, or from a WhatsApp pack file
+
+**ConvertBot** (`bots/convert_bot/`, settings prefix `CBOT_`): Converts files between formats, and reads the text in pictures and scanned PDFs, on its own machine.
+- `formats.py`: what can be converted to what, and what this host can actually do
+- `jobs.py`: the conversion queue, and what happens to the ⚡ credit
+- `convert_runner.py`: the Telegram side of one conversion job
+- `convert_worker.py`: one conversion, in a process of its own, walled in
+- `convert_utils.py`: the image, audio and video conversions, and the price table
+- `doc_convert.py`: documents: PDF, Word, EPUB, Markdown, HTML
+- `office_convert.py`: Office files through LibreOffice, one fresh process and profile per job
+- `ocr_convert.py`: text from pictures and scanned PDFs, recognised on this machine
+- `data_convert.py`: structured data: CSV, JSON, XML, YAML, spreadsheets
+- `archive_convert.py`: archives: opened, checked and packed again
+- `raw_convert.py`: camera RAW photos
+
+**DownloaderBot** (`bots/downloader_bot/`, settings prefix `DBOT_`): Sends back the media behind a link to a public post, in a private chat, a group or a channel.
+- `platforms.py`: which site a link belongs to, and the two pages read for their text
+- `resolvers.py`: a link turned into files, through whichever route still works
+- `video.py`: the yt-dlp route
+- `net.py`: one HTTP client for the process, and the check that only public addresses are fetched
+- `routewatch.py`: a daily check of every download route
+- `delivery_cache.py`: the last download, kept for ten minutes for its buttons
+- `sent_files.py`: Telegram's file ids of posts already sent, so a post goes again without a download
+- `large_files.py`: downloads over 48 MB: off until switched on, then paid for
+- `merge.py`: an album as one PDF or ZIP
+- `cards.py`: a text post as a picture
+- `groups.py`: what a group's settings are, and how a tap changes them
+- `channels.py`: the same for a channel
+- `probe.py`: a command-line check of every route against sample links
+
+**AnonBot** (`bots/anon_bot/`, settings prefix `ABOT_`): Anonymous inboxes: a permanent link anyone can write to, and a threaded conversation after that.
+- `anon_logic.py`: the parts that need no Telegram: cutting long messages, the flood limit
+
+**ManagerBot** (`bots/manager_bot/`, settings prefix `MBOT_`): The operator's bot: status, usage, problem reports, broadcasts, backups, restarts. Since 3.0.0 it is also the family's contact bot: anybody else who writes to it reaches the operator. Its texts file holds only what the people writing in read; the operator's texts stay in English.
+- `contact.py`: the contact bot: a stranger's message to the operator, and the reply back
+- `monitoring.py`: ManagerBot's own logging, crash and activity tracking
+- `family_db.py`: the whole database as an archive (`/backup`), and loading one back
+- `reserve_copies.py`: the nightly and the volume's reserve copies
+
+**shared/** (each bot imports these by bare name, `import family_link`; ManagerBot does not get `shared_features`, see `NOT_FOR` in main.py):
+- `family_link.py`: the family bus: commands and events between ManagerBot and the others, the ⚡ wallet, heartbeats, usage
+- `shared_features.py`: what every public bot does the same way: `/donate`, `/balance`, `/privacy`, `/feedback`, the flood limit, monitoring
+- `lifecycle.py`: surviving a redeploy: saving and handing over work in progress
+- `problems.py`: every problem a person can run into, by code, with its text and what the operator is told
+- `live_message.py`: one progress message that keeps updating while it is the last thing in the chat
+- `big_files.py`: files past the Bot API's limits, moved over MTProto
+- `pricing.py`: what a job costs the machine, and what it is sold for in ⚡
+- `resources.py`: what the machine allows, and what each bot may count on
+- `security/`: the data key, the offline key for backups, the erasure notes, the walls around programs that open strangers' files, and the scrubbing of secrets from logs (see Security below)
+
+**scripts/**: `scan_secrets.py` refuses a commit or a CI run that would publish a secret (`--install` puts it in a clone's pre-commit hook). `security/`: `backup_key.py` makes the offline key pair for backups, or prints the public half of one; `encrypt_personal_data.py` the one-off migration that sealed personal data already stored in plain form; `rotate_data_key.py` re-seals everything under a new data key, in one transaction; `restore_reserve.py` restores the database from a reserve copy, and forgets again whoever erased since. Each says how it is run with `--help`.
 
 ## How it fits together
 
@@ -90,7 +151,7 @@ python main.py                     # runs every bot that has a token
 4. Put the data key in a file on a volume and point `DATA_KEY_FILE` at it, never in a variable
    (Railway keeps every deployment's variables). Set `BACKUP_PUBLIC_KEY` to the offline key's public
    half. Keep a copy of both private keys somewhere safe: sealed data cannot be read without the data
-   key, nor backups without the other. [shared/security/](shared/security/README.md) says what each key does.
+   key, nor backups without the other. The Security section below says what each key does.
 
 Run a single replica: two copies polling the same token split its updates between them.
 To split the bots across services, give each service the same image and its own `BOTS=` list.
@@ -110,7 +171,7 @@ To split the bots across services, give each service the same image and its own 
 | A new shared module | `shared/<name>.py`; add it to `NOT_FOR` in `main.py` for bots that must not get it |
 | How the bots are started or supervised | `main.py` |
 | A one-off operator script | `scripts/` |
-| Why a piece of code is the way it is | the same-named `.md` beside it, under that function or class |
+| Why a piece of code is the way it is | a comment beside it |
 
 Rules that keep the bots apart:
 
@@ -149,6 +210,45 @@ explains why (in short: ConvertBot depends on PyMuPDF, which is AGPL). What the 
 people, and their terms of use, are in [LEGAL.md](LEGAL.md).
 
 ## Security
+
+How the bots keep what they hold about people, and their own keys, out of reach. The notes on these files and the operator's runbooks are kept privately, outside this repository. `shared/security/` holds:
+
+- `vault.py`: sealing personal data with the data key: keyed pseudonyms for ids, AES-256-GCM for what must be read back
+- `offline_key.py`: encrypting backups to an offline key (the standard age format); the bots hold only its public half
+- `reserve.py`: the erasure notes that keep a restored copy from bringing back someone who used `/deletemydata`
+- `sandbox.py`: the walls around the programs that open strangers' files
+- `redact.py`: secrets scrubbed from logs, alerts and problem reports
+
+**Personal data at rest.** Anything that identifies a person is sealed before it is stored. Ids that are only
+compared become keyed pseudonyms (HMAC-SHA256); what has to be read back (an id a message must be delivered to,
+a username on a payment, saved conversation state) is encrypted with AES-256-GCM, each kind under its own
+purpose. The keys come from one data key, which lives in a file on the server's volume and never in an
+environment variable of the hosting platform, so a copy of the database alone shows no names.
+
+**Backups.** Every reserve copy and every backup sent to the operator is encrypted to an offline key (X25519,
+in the standard `age` format). The bots hold only the public half, so nothing on the server can open a copy.
+In production a backup that cannot be encrypted is not sent, unless the operator explicitly allows plain
+backups. No copy older than 30 days is restored, and
+the erasure notes make a restore forget again everyone who used `/deletemydata` since the copy was made.
+
+**Strangers' files.** Files people send are opened only by programs walled in for that one job: ffmpeg and
+ffprobe, LibreOffice, and the conversion worker. They run with no secrets in their environment, can read only
+the system's own folders and the job's folder and write only the latter, and cannot open internet connections
+or trace other processes (Landlock and a seccomp filter, on Linux). A conversion that runs past its time limit
+is killed. Archives are checked against path tricks and zip bombs before they are opened.
+
+**The running bots.** Tokens, the database address and the keys are taken out of the process environment at
+start, so no program the bots start inherits them; the process cannot be read or traced by other processes of
+the same user and leaves no core dump. Logs, alerts and problem reports have secrets removed before they are
+written or sent. Connections to a database that is not on the same machine must be encrypted (TLS). The image
+starts as root only to hand everything to an unprivileged user with no capabilities.
+
+**Fetching links.** DownloaderBot fetches only public addresses: every name is resolved and checked, the
+connection goes to the checked address, and every redirect is checked again.
+
+**The repository.** A commit or a CI run that would publish a token, a key or a cookie file is refused
+(`scripts/scan_secrets.py`); CI pins its actions by commit and audits the
+dependencies.
 
 Never commit `.env`, cookie files or the data key; `.gitignore` excludes them. A vulnerability is reported
 privately, never in a public issue: [.github/SECURITY.md](.github/SECURITY.md) says how.

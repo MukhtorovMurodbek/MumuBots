@@ -1,3 +1,30 @@
+# Structured data: CSV, TSV, JSON, YAML, XLSX and XML -- and the plain-text
+# form of a subtitle file, which has nowhere better to live.
+#
+# This is the corner of the bot that no general-purpose converter bothers with,
+# and it is cheap: everything here is the standard library plus `openpyxl`,
+# `PyYAML` and `defusedxml`, all pure wheels. Somebody who has a CSV and needs
+# a spreadsheet, or a JSON export and needs a table they can read, currently
+# opens a website and pastes their data into it. They should not have to.
+#
+# ## One intermediate, two shapes
+#
+# Every format here is read into an ordinary Python object -- lists, dicts,
+# strings, numbers -- and written out of one. That is enough for the pairs
+# where both sides are nested (JSON, YAML, XML).
+#
+# The other five formats are *tables* and cannot hold a nested object, so
+# `as_table()` is the narrow place where a nested thing either flattens or is
+# refused with a sentence saying why. Silently writing `[object Object]` into a
+# cell, which is what most converters do, is worse than not converting.
+#
+# ## XML is parsed with defusedxml and nothing else
+#
+# The standard library's XML parsers will expand entities, which makes a
+# fourteen-line file into gigabytes of memory ("billion laughs") and can be
+# pointed at a local file or a URL ("XXE"). Neither is theoretical and both
+# arrive as an ordinary-looking upload from a stranger. `defusedxml` refuses
+# all of it, and `formats.py` does not offer XML at all when it is missing.
 from __future__ import annotations
 
 import csv
@@ -17,6 +44,7 @@ class Table(NamedTuple):
     rows: list[list]
 
 
+# What convert() below can write -- see doc_convert.WRITES.
 WRITES = frozenset({"json", "yaml", "xlsx", "csv", "tsv", "md", "html", "pdf", "txt"})
 
 
@@ -43,6 +71,15 @@ def _check_size(rows: int, columns: int) -> None:
         )
 
 
+# ---------- reading ----------
+#
+# What has been read so far, checked as it is read.
+#
+# The limits in _check_size are about what a table may be, and they used to
+# be asked after every row was already in memory: a file of a hundred million
+# blank lines was read whole -- gigabytes of empty lists -- before it was
+# told it was over 100,000 rows. Asked row by row, a file over the limit is
+# refused at the limit.
 class _Budget:
     def __init__(self):
         self.rows = 0
@@ -51,6 +88,7 @@ class _Budget:
     def add(self, row) -> None:
         self.rows += 1
         self.cells += len(row)
+        # + the header row
         if self.rows > formats.MAX_ROWS + 1:
             raise ConversionError(
                 f"That is over the {formats.MAX_ROWS:,}-row limit for one conversion.")
@@ -69,6 +107,8 @@ def _read_delimited(in_path, src_ext: str) -> Table:
             budget.add(row)
             rows.append(row)
     except csv.Error as exc:
+        # A cell past the csv module's 128 KB field limit is the usual one. It
+        # is the file, not the bot: a refusal, not a fault to page the operator about.
         raise ConversionError(f"That isn't a CSV this can read: {exc}.") from exc
     if not rows:
         raise ConversionError("That file is empty.")
@@ -77,18 +117,30 @@ def _read_delimited(in_path, src_ext: str) -> Table:
     return Table(headers, rows[1:])
 
 
+# Every sheet in the workbook, named.
+#
+# All of them rather than the first: a workbook with three sheets converted
+# to "a CSV" would silently be a third of the answer, and which third would
+# depend on which tab happened to be open when it was saved.
 def _read_xlsx(in_path) -> list[tuple[str, Table]]:
     try:
         import openpyxl
     except ImportError as exc:      # pragma: no cover - formats.py gates this
         raise ConversionError("Spreadsheets aren't supported on this host.") from exc
     try:
+        # read_only streams the sheet rather than building the whole object
+        # model; data_only hands back what a formula evaluated to last time it
+        # was calculated, which is the number the user can see in the cell.
         book = openpyxl.load_workbook(in_path, read_only=True, data_only=True)
     except Exception as exc:
         raise ConversionError(f"Couldn't read that spreadsheet: {exc}") from exc
     sheets = []
     try:
         for sheet in book.worksheets:
+            # Blank rows dropped as they stream past, and the limits asked as
+            # they go: Excel reports a sheet with a formatted column as a
+            # million rows, and reading them all in first was the biggest
+            # thing this function held.
             rows = []
             budget = _Budget()
             for row in sheet.iter_rows(values_only=True):
@@ -116,6 +168,22 @@ def _read_json(in_path):
         raise ConversionError("That JSON is nested too deeply to convert.") from exc
 
 
+# Refuse a YAML document that is small on disk and enormous once read.
+#
+# YAML lets a value be named once and used many times -- an anchor and its
+# aliases -- and a loader keeps one object however often it is used. That is
+# cheap to read and ruinous to write: every alias is written out in full, so
+# a nine-line file of nested lists that each name the one before nine times
+# is nine to the ninth power values once it is JSON. A file under 500 bytes
+# that way took 573 MB and five seconds to write at seven levels, and each
+# level more is nine times that. A loop -- an anchor that contains its own
+# alias -- is the same thing without end.
+#
+# So the values are counted as they would be written, by walking the object
+# and not remembering what has been seen, and a document with more than the
+# limit a table has (MAX_CELLS) is refused. Anchors are still fine: the
+# ordinary use of them, a shared block in a config file, expands to a few
+# times the size of the file.
 def _refuse_expansion(obj) -> None:
     seen = 0
     stack = [obj]
@@ -139,6 +207,9 @@ def _read_yaml(in_path):
     except ImportError as exc:      # pragma: no cover - formats.py gates this
         raise ConversionError("YAML isn't supported on this host.") from exc
     try:
+        # safe_load and never load(): the full loader constructs arbitrary
+        # Python objects named in the document, which from a stranger's file
+        # is remote code execution.
         obj = yaml.safe_load(_read_text(in_path))
     except Exception as exc:
         raise ConversionError(f"That isn't valid YAML: {exc}") from exc
@@ -146,6 +217,11 @@ def _read_yaml(in_path):
     return obj
 
 
+# An XML element as dicts and lists, attributes prefixed with `@`.
+#
+# The same shape `xmltodict` produces, which is the one most people expect
+# when they ask for XML as JSON: repeated children become a list, an
+# element with only text becomes that text.
 def _element_to_object(element):
     node = {}
     for name, value in element.attrib.items():
@@ -182,6 +258,13 @@ def _read_xml(in_path):
         raise ConversionError("That XML is nested too deeply to convert.") from exc
 
 
+# ---------- the two shapes ----------
+#
+# (object, sheets) -- one of the two is always None.
+#
+# A spreadsheet is the only source that can be several tables at once, and
+# keeping that in the return type is what stops the rest of this file from
+# having to know about worksheets.
 def _load(in_path, src_ext: str):
     if src_ext in _DELIMITERS:
         return None, [("", _read_delimited(in_path, src_ext))]
@@ -196,6 +279,7 @@ def _load(in_path, src_ext: str):
     raise ConversionError(f"Nothing here reads a .{src_ext} file.")
 
 
+# What a nested value looks like in a cell that can only hold a string.
 def _cell(value):
     if value is None:
         return ""
@@ -204,6 +288,18 @@ def _cell(value):
     return value
 
 
+# A nested object as one table, or a refusal that says why not.
+#
+# Three shapes flatten honestly and the rest do not:
+#
+# a list of objects   the ordinary shape of an export -- one row each,
+#                     columns being the union of the keys, in the order
+#                     they were first seen.
+# a list of lists     already a table; the columns get numbers.
+# an object           two columns, key and value.
+#
+# Anything else -- a bare number, a list of lists of objects -- has no
+# table in it, and saying so is more useful than inventing one.
 def as_table(obj) -> Table:
     if isinstance(obj, list) and obj and all(isinstance(item, dict) for item in obj):
         headers: list[str] = []
@@ -222,6 +318,8 @@ def as_table(obj) -> Table:
                                for row in obj])
 
     if isinstance(obj, dict):
+        # A single object with one list of objects inside it is what almost
+        # every API export looks like: {"items": [...]}. Use the list.
         lists = [value for value in obj.values()
                  if isinstance(value, list) and value and all(isinstance(item, dict) for item in value)]
         if len(lists) == 1:
@@ -240,6 +338,7 @@ def _table_to_object(table: Table) -> list[dict]:
     return [dict(zip(table.headers, row)) for row in table.rows]
 
 
+# Whatever was loaded, as a nested object.
 def _object_of(obj, sheets) -> object:
     if obj is not None:
         return obj
@@ -249,12 +348,14 @@ def _object_of(obj, sheets) -> object:
             for index, (name, table) in enumerate(sheets)}
 
 
+# Whatever was loaded, as one or more tables.
 def _tables_of(obj, sheets) -> list[tuple[str, Table]]:
     if sheets is not None:
         return sheets
     return [("", as_table(obj))]
 
 
+# ---------- writing ----------
 def _write_delimited(table: Table, out_path, target_ext: str) -> None:
     with open(out_path, "w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter=_DELIMITERS[target_ext])
@@ -270,6 +371,8 @@ def _write_xlsx(sheets: list[tuple[str, Table]], out_path) -> None:
     book = openpyxl.Workbook()
     book.remove(book.active)
     for index, (name, table) in enumerate(sheets):
+        # Excel's own rules, and it rejects the file rather than the sheet
+        # name: 31 characters, and none of : \ / ? * [ ].
         title = re.sub(r"[:\\/?*\[\]]", "-", name or f"Sheet{index + 1}")[:31]
         sheet = book.create_sheet(title=title)
         sheet.append(table.headers)
@@ -311,10 +414,14 @@ def _write_yaml(obj, out_path) -> None:
         yaml.safe_dump(obj, handle, allow_unicode=True, sort_keys=False, default_flow_style=False)
 
 
+# ---------- the dispatcher ----------
 def convert(in_path, src_ext: str, target_ext: str, work_dir, stem: str = "converted") -> Result:
     try:
         return _convert(in_path, src_ext, target_ext, work_dir, stem)
     except RecursionError as exc:
+        # Reading a deeply nested file is guarded where it is read; this is
+        # writing one out, which walks the same depth again. Either way it is
+        # the file's shape, not a fault in the bot.
         raise ConversionError("That file is nested too deeply to convert.") from exc
 
 
@@ -345,6 +452,8 @@ def _convert(in_path, src_ext: str, target_ext: str, work_dir, stem: str) -> Res
         if len(tables) == 1:
             _write_delimited(tables[0][1], out_path, target_ext)
             return Result(out_path)
+        # A workbook is several tables and a CSV is one. Every sheet, named,
+        # in a zip -- rather than picking one and not saying which.
         produced = []
         for index, (name, table) in enumerate(tables, start=1):
             safe = re.sub(r"[^\w.-]", "_", name) or f"sheet{index}"
@@ -388,6 +497,13 @@ def _convert(in_path, src_ext: str, target_ext: str, work_dir, stem: str) -> Res
     raise ConversionError(f"Nothing here converts a .{src_ext} to .{target_ext}.")
 
 
+# ---------- subtitles, as plain text ----------
+# ffmpeg converts between the subtitle formats themselves; this is the one
+# subtitle target it has no encoder for, because "the words with none of the
+# timings" is not a subtitle format. It is, however, the thing people most
+# often want out of a subtitle file: a transcript.
+#
+# <i>, {\an8}
 _TAG_RE = re.compile(r"<[^>]+>|\{[^}]*\}")
 _TIMING_RE = re.compile(r"^\s*[\d:.,]+\s*-->\s*[\d:.,]+")
 _INDEX_RE = re.compile(r"^\s*\d+\s*$")
@@ -401,6 +517,7 @@ def subtitle_to_text(in_path, src_ext: str, out_path) -> None:
         for line in source.splitlines():
             match = _ASS_EVENT_RE.match(line.strip())
             if match:
+                # ASS puts hard line breaks in the text itself.
                 lines.append(_TAG_RE.sub("", match.group(1)).replace("\\N", " ").strip())
     else:
         for line in source.splitlines():

@@ -1,5 +1,12 @@
+# The production image. Railway builds it from this file; the build runs `main.py --check`, so an image that
+# cannot load every bot is never built.
 FROM python:3.11-slim-bookworm
 
+# LibreOffice, in its -nogui build (no X11 or GTK), does ConvertBot's PowerPoint, Word and Excel files:
+# PPT/PPTX/ODP, DOC/ODT/RTF, XLS/ODS, and a PDF opened as slides (the PDF import is in libreoffice-core-nogui).
+# The fonts are what decks and documents are laid out in: Carlito and Caladea measure the same as Calibri and
+# Cambria, Liberation as Arial, Times New Roman and Courier New, so the text breaks where it did in Office;
+# DejaVu covers Cyrillic and Noto CJK Korean, Chinese and Japanese, which would otherwise come out as boxes.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg libarchive-tools tini \
     tesseract-ocr-eng tesseract-ocr-rus tesseract-ocr-uzb tesseract-ocr-uzb-cyrl \
@@ -21,11 +28,16 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 COPY . .
+# The code stays root's: the bots' user can write only data/, so nothing that takes over a bot can change the
+# code it runs.
 RUN python -m compileall -q main.py bots shared \
  && python main.py --check \
  && useradd --create-home --uid 10001 bots \
  && mkdir -p data && chown -R bots /app/data \
  && chmod 755 /app/start.sh
 
+# tini (process 1) stays root, so its environment -- every variable the host sets, tokens included -- can't be
+# read by the bots' user. start.sh hands the volume to that user and starts the bots as `bots`, with every
+# capability dropped and no way to gain one back.
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/start.sh"]
 CMD ["python", "main.py"]

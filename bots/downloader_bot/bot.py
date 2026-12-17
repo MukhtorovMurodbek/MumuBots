@@ -1,3 +1,39 @@
+# Media downloader bot -- 4th bot in the family (see ARCHITECTURE.md).
+#
+# Commands:
+#   /start, /help   - greeting + how it works
+#   /caption on|off - toggle the "via @thisbot" credit caption
+#   /lossless on|off- send downloads as uncompressed files
+#   /donate         - support hosting costs (voluntary)
+#   /en, /uz, /rus  - switch language (English/Uzbek/Russian); also asked
+#                     once, trilingually, on first /start
+#   /providers      - operator-only: which download route is currently working
+#
+# Paste a link at any time (no command needed). Instagram, TikTok, Twitter/X,
+# Pinterest and Reddit all go through resolvers.py, which tries several
+# independent ways of getting the media and remembers which ones work -- read
+# that file's docstring first, because the reason it exists (a datacenter IP
+# gets a login page where a phone gets the post) is the single most important
+# thing to know about this bot.
+#
+# Reddit and Twitter/X keep one thing resolvers.py does not do: a post with no
+# media in it is rendered as a clean card image (cards.py) instead of a wall of
+# text, which is the actual point of "downloading" one of those.
+#
+# One video site is deliberately not mentioned in /help, /start, or the bot's command
+# menu (BOT_COMMANDS below) -- its links are handled if pasted but never advertised, and
+# its name is not written out anywhere in the public tree (platforms.UNADVERTISED). It
+# is also the site most likely to be refusing this server on any given day; advertising
+# it would be promising something the bot cannot keep. It is not to be added to the help
+# text without the operator's decision.
+#
+# Requires: python-telegram-bot[job-queue]>=21.3, yt-dlp>=2024.1, httpx,
+#           Pillow, python-dotenv>=1.0
+# Env vars: DBOT_TOKEN, DBOT_USERNAME (no @), DBOT_ADMIN_ID (optional,
+#           comma-separated, gates /messageas, /dbdump, /status, /providers),
+#           DATABASE_URL and DB_SCHEMA (the shared family database, and this
+#           bot's schema in it), SIBLING_BOTS. Download limits, concurrency and
+#           the per-site cookie/proxy settings are documented in .env.example.
 import asyncio
 import contextlib
 import contextvars
@@ -12,6 +48,7 @@ from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 
+# main.py gives each bot its settings; this only reads a .env if one is present.
 try:
     from dotenv import load_dotenv
     load_dotenv()
@@ -25,6 +62,11 @@ from telegram import (
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, Forbidden
 
+# For any message whose text is an error. yt-dlp's failures quote their own
+# documentation URLs, and Telegram turns the first link in a message into a
+# preview card -- so a one-line "couldn't download that" arrived as a
+# full-width GitHub repository with a logo, which looks far more like the bot
+# breaking than like the site saying no.
 NO_PREVIEW = {"link_preview_options": LinkPreviewOptions(is_disabled=True)}
 from telegram.ext import (
     ApplicationBuilder,
@@ -155,13 +197,19 @@ logger = logging.getLogger(__name__)
 START_TIME = datetime.now(timezone.utc)
 
 BOT_TOKEN = os.environ.get("DBOT_TOKEN")
+# Without the @, which is also taken off if it was written with one -- the
+# one-process edition always allowed it, and a link built from "@name" is broken.
 BOT_USERNAME = (os.environ.get("DBOT_USERNAME") or "").strip().lstrip("@") or None
 
 
+# this bot's id within SIBLING_BOTS
 BOT_NAME = "downloaderbot"
 
+# The key the stored file ids are filed under comes from the token (sent_files.py).
 sent_files.configure(BOT_TOKEN)
 
+# Operator-only admin tools (/messageas, /dbdump, /status) -- comma-separated
+# Telegram user ids. Empty/unset means disabled for everyone.
 ADMIN_IDS = {int(x) for x in os.environ.get("DBOT_ADMIN_ID", "").split(",") if x.strip()}
 
 
@@ -169,10 +217,19 @@ def _is_admin(user_id: int) -> bool:
     return user_id in ADMIN_IDS
 
 
+# How an operator-only command answers everybody else: exactly the way a
+# misspelling does.
+#
+# The intent was always to avoid confirming the command exists, and a bare
+# `return` looked like the way to do that. It is not: a bot that answers
+# every command it has and ignores precisely one has just pointed at the
+# interesting one, and to the person who typed it the bot simply looks
+# broken. Giving back the same sentence a typo gets makes the operator-only commands indistinguishable from commands that were never there.
 async def _deny(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await unknown_command(update, context)
 
 
+# Telegram's long-poll window -- see the note in main().
 POLL_TIMEOUT = int(os.environ.get("POLL_TIMEOUT", "30"))
 
 
@@ -192,6 +249,24 @@ def _max_concurrent_downloads() -> int:
 MAX_CONCURRENT_DOWNLOADS = _max_concurrent_downloads()
 
 
+# ---- How many downloads may be in flight at once ----
+# This is the bot in the family with real resource spikes: yt-dlp holding a
+# video, ffmpeg muxing it, and the finished file being uploaded back, all at
+# once. There was no limit at all, so ten people pasting links in the same
+# minute meant ten simultaneous downloads -- and on a container sized for
+# one, that is the OOM kill that ARCHITECTURE.md gives as the reason this bot
+# runs in a container of its own.
+#
+# Three at a time -- two at most for any one person, see MAX_PER_USER below --
+# keeps the box responsive and costs a busy user a few seconds of queueing, which the "Downloading..." message already accounts for. The
+# semaphore is created lazily because it must belong to the running loop.
+#
+# Three is for a small container. On a larger one (2.2.0) it follows the machine: about
+# 400 MB of the bot's share of the memory for each (yt-dlp holding a video, ffmpeg muxing
+# it), and two for every vCPU, from three up to eight. DBOT_MAX_CONCURRENT_DOWNLOADS says
+# otherwise; with the memory unknown (a laptop) it is three.
+#
+# Said once, when the bot starts.
 def log_capacity() -> None:
     job_memory = resources.job_memory_mb("downloader_bot")
     logger.info("DownloaderBot runs up to %d downloads at once and %d album PDF(s) (%s MB for its work).",
@@ -208,6 +283,10 @@ def _slots() -> asyncio.Semaphore:
     return _download_slots
 
 
+# The "is it still public?" question for a stored file id (resolvers.lookup, in
+# _resend_by_file_id) downloads nothing and takes no download slot, but it asks
+# the same routes the downloads use: a few at a time, so that many old posts sent
+# at once cannot run those routes into their rate limits.
 MAX_CONCURRENT_LOOKUPS = 2
 
 _lookup_slots: asyncio.Semaphore | None = None
@@ -220,14 +299,42 @@ def _lookups() -> asyncio.Semaphore:
     return _lookup_slots
 
 
+# ...and no more than MAX_PER_USER of them to any one person.
+#
+# This was one each, behind a Lock, and it was never the thing that made
+# somebody wait. Every bot in the family has python-telegram-bot process
+# updates one at a time, and handle_link ran the whole download before it
+# returned -- so a second link was not even read until the first had been
+# fetched, muxed and uploaded, and nor was anybody else's. The per-person
+# lock only ever guarded a queue that could not form.
+#
+# Each link is now its own task (see _spawn_download), so the handler returns
+# at once and the limits below are what actually decide. Three slots for the
+# box, two for any one person: somebody pasting a batch gets two moving at
+# once, and the third slot is always there for the next person to arrive.
 MAX_PER_USER = max(1, int(os.environ.get("DBOT_MAX_PER_USER") or 2))
 
+# Links one person may have waiting or in flight before a new one is refused.
+# Past that it is a backlog rather than a queue, and each waiting link is a
+# status message sitting in their chat saying nothing is happening.
 MAX_PENDING_PER_USER = max(1, int(os.environ.get("DBOT_MAX_PENDING_PER_USER") or 5))
 
+# The temporary storage limit is the product of two numbers already here:
+# every download holds at most DBOT_MAX_DOWNLOAD_MB on disk (video.py's
+# ceiling, 48 MB by default), and only MAX_CONCURRENT_DOWNLOADS hold one at a
+# time -- a link waiting for a slot has written nothing. So the work directory
+# never holds more than about 3 x 48 = 144 MB, however many links arrive.
+# What that cannot know is whether the disk has that much left, so a
+# download also refuses to start with less than MIN_FREE_MB free.
 MIN_FREE_MB = int(os.environ.get("DBOT_MIN_FREE_MB") or 300)
 
 LARGE_ROOM_MB = int(os.environ.get("DBOT_LARGE_ROOM_MB") or 1024)
 
+# The last deliveries are kept a while (delivery_cache.py). They live in the
+# work directory too, so they are kept only while the disk still has what the
+# downloads themselves need. And they give way: a download that needs more than
+# that (a large file, a merge) first deletes kept files, least recently used first
+# (_make_room), so a kept delivery does not make a download refuse for space.
 delivery_cache.configure(resolvers._WORK_DIR)
 
 
@@ -235,6 +342,8 @@ def _cache_floor_mb() -> int:
     return MIN_FREE_MB + MAX_CONCURRENT_DOWNLOADS * video.MAX_DOWNLOAD_MB
 
 
+# A download is about to take up to `mb` MB: kept files go first, until the
+# disk has that and MIN_FREE_MB more, or none are left.
 def _make_room(mb: int) -> None:
     delivery_cache.make_room(mb, MIN_FREE_MB)
 
@@ -256,6 +365,15 @@ MERGE_MAX_MB = int(os.environ.get("DBOT_MERGE_MAX_MB") or 48)
 _user_slots: "dict[int, asyncio.Semaphore]" = {}
 _user_pending: "dict[int, int]" = {}
 
+# The same link again while the first is still going (handle_link): the links
+# a person has queued or running, as (chat id, person id, platform, canonical
+# link) -> when it was marked (time.monotonic). The copy gets a 👌 and no job:
+# no allowance check, no record, no status message. A mark is made when the
+# link is accepted and cleared when its job ends (_spawn_download's finally) or
+# when the link is refused before a job starts, so the dict never holds more
+# than the jobs in flight. IN_FLIGHT_MAX_SECONDS is the belt and braces: a mark
+# older than that is ignored and overwritten, in case one was somehow never
+# cleared, so that a link can never be stuck for good.
 _in_flight: "dict[tuple[int, int, str, str], float]" = {}
 IN_FLIGHT_MAX_SECONDS = 3600
 
@@ -265,11 +383,20 @@ def _already_in_flight(key) -> bool:
     return marked is not None and time.monotonic() - marked < IN_FLIGHT_MAX_SECONDS
 
 
+# Take a link's mark down, only if it is still the one this job made: a job
+# that ran past IN_FLIGHT_MAX_SECONDS may find its mark replaced by a newer copy
+# of the link, and that mark is the newer job's to clear.
 def _clear_in_flight(key, stamp) -> None:
     if _in_flight.get(key) == stamp:
         _in_flight.pop(key, None)
 
 
+# The one answer to a link that is already being fetched: a 👌 on the copy.
+# A reaction rather than a line of text because it cannot spam back during a
+# paste storm and needs no translation (the first link's own status message is
+# already on screen). Switching to text later is a change to this function
+# only. Never raises: a reaction that cannot be set (an old message, a chat
+# that does not allow it) is nothing the person needs to hear about.
 async def _answer_duplicate(update: Update) -> None:
     try:
         await update.effective_message.set_reaction("👌")
@@ -286,6 +413,8 @@ async def _user_slot(user_id: int):
         async with slot:
             yield
     finally:
+        # Dropped as soon as it is idle: one dict entry per person who has
+        # ever pasted a link is a slow leak on a process that runs for months.
         if slot._value >= MAX_PER_USER and not slot._waiters:  # noqa: SLF001 - no public API
             _user_slots.pop(user_id, None)
 
@@ -302,6 +431,17 @@ def _free_mb() -> "int | None":
         return None
 
 
+# Run one link's whole download in a task of its own.
+#
+# `work` is a coroutine function. The update travels with the task so that
+# anything escaping it reaches the error handler attributed to the person
+# it happened to -- which, since the handler stopped filing network errors
+# with an update as blips, means it is reported rather than swallowed.
+#
+# `in_flight` is the mark handle_link made for this link (see _in_flight),
+# cleared in the same finally that lowers the pending count: whatever the
+# job did, the next copy of the link is a job of its own. The redo and merge
+# buttons pass none.
 def _spawn_download(context, update, work, in_flight=None) -> None:
     user_id = update.effective_user.id
     _user_pending[user_id] = _user_pending.get(user_id, 0) + 1
@@ -322,6 +462,10 @@ def _spawn_download(context, update, work, in_flight=None) -> None:
     context.application.create_task(run(), update=update)
 
 
+# The short version unless asked for the long one -- the family's help
+# template (shared_features, "/help in two lengths"). Both end with the
+# sibling-bots pointer; the per-command pages (HELP_PAGES below) are the
+# buttons under the help, not a line in it.
 def build_help_text(lang: str, full: bool = False) -> str:
     if not full:
         text = i18n.t(lang, "help_brief").rstrip("\n")
@@ -331,13 +475,20 @@ def build_help_text(lang: str, full: bool = False) -> str:
     return text + "\n\n" + blurb if blurb else text
 
 
+# ---------- /help <name> and the buttons under /help: a page for each part with options ----------
+# The mechanism is in shared_features ("A page for each command"). Every
+# number on a page is read from the module that owns it when the page is shown
+# -- by attribute, never copied -- so a page says what the code does now.
+# "download" is not a command: it is the page for sending a link.
 def _help_large_prices(lang: str, key: str) -> str:
     return i18n.t(lang, key, free_mb=large_files.FREE_MAX_MB, max=large_files.LARGE_MAX_MB,
                   first=large_files.first_price(), top=large_files.top_price())
 
 
 def _help_page_download(lang: str) -> str:
+    # Looked at when the page is shown: large_files.CONFIGURED can turn off at runtime.
     if db.DOWNLOADS_PER_DAY > 0 and db.DOWNLOADS_PER_HOUR > 0:
+        # The same arithmetic as db.download_allowance.
         quota = i18n.t(lang, "helppage_download_quota",
                        per_day=db.DOWNLOADS_PER_DAY, per_hour=db.DOWNLOADS_PER_HOUR,
                        donor_day=int(db.DOWNLOADS_PER_DAY * db.DONOR_MULTIPLIER),
@@ -361,10 +512,31 @@ def _help_page_settings(lang: str) -> str:
 
 HELP_PAGES = {"download": _help_page_download, "settings": _help_page_settings}
 HELP_ALIASES = {}
+# "download" is not a command, so its button says what the page is about
+# rather than "/download"; "settings" is one, and keeps its name.
 HELP_LABELS = {"download": "help_btn_download"}
 
 
+# Public command menu (the "/" button in Telegram's chat UI) -- set on
+# startup via set_my_commands() below instead of pasting into @BotFather by
+# hand. The operator-only /dbdump is deliberately left off. Language-switch
+# commands are described in the language they switch to (self-explanatory
+# by script/language, since Telegram's command menu itself isn't per-user).
 BOT_COMMANDS = [
+    # Order is deliberate: what this is, how to change language, what the bot
+    # does, how to stop it, help, money, then the policies. /language sits
+    # second on purpose -- somebody reading a menu in the
+    # wrong language needs the way out before anything else.
+    #
+    # /en, /uz and /rus are NOT here and still work. They are the way back for
+    # somebody who cannot read the menu at all, so they must never stop
+    # working -- but three lines for what /language already does is three
+    # lines of noise for everybody who can read it.
+    #
+    # /caption and /lossless are gone from here and still work. Both are one
+    # switch each, and "lossless" is a word for people who already know what
+    # it means; /settings says what it is in a word everybody knows and shows
+    # both switches with their current state on them.
     BotCommand("start", "What this bot does, and how to start"),
     BotCommand("language", "Choose the language / Tilni tanlash / Выбрать язык"),
     BotCommand("settings", "Captions and file quality"),
@@ -381,6 +553,10 @@ BOT_COMMANDS = [
     BotCommand("deletemydata", "Delete all stored data"),
 ]
 
+# The same menu, in the operator's own chat, with the commands only the operator can run. Kept out of BOT_COMMANDS on purpose -- a stranger should not be offered
+# /dbdump -- but hidden from the operator too, which was the accident. See
+# publish_commands() in shared_features.py. English, like the rest of the
+# admin output: the only person who sees this list wrote the bot.
 ADMIN_COMMANDS = [
     BotCommand("status", "🔒 Uptime, host, errors, active users"),
     BotCommand("providers", "🔒 Which download route works, which is resting"),
@@ -389,6 +565,16 @@ ADMIN_COMMANDS = [
 ]
 
 
+# Works whether the update came from a command or a button tap. A tap
+# evolves the tapped message in place -- so choosing a language turns the
+# picker itself into the instructions rather than leaving a stale picker
+# sitting above them -- while a command has no earlier bot message to reuse
+# and so always sends fresh.
+#
+# "In place" only holds while that message is still the last thing in the
+# chat; once the user has said anything since, the answer is sent fresh
+# instead of being written somewhere they have scrolled past. See
+# live_message.py.
 async def _reply(update: Update, text: str, **kwargs):
     if update.message:
         return await LiveMessage.reply_to(update.message, text, **kwargs)
@@ -403,6 +589,21 @@ async def _continue_start(update: Update, context: ContextTypes.DEFAULT_TYPE, la
     )
 
 
+# /start prints the instructions -- except the very first one, which
+# asks for a language first.
+#
+# v0.7.0 made every /start the language picker, which put a three-button
+# detour in front of the one command every Telegram user types by reflex,
+# for the sake of a choice that is made once. The 0.6.0 shape is back, and
+# the picker has moved to a command of its own:
+#
+# * No language on record -- a brand-new user -- and /start does exactly
+#   what /language does: greet in all three languages and ask. Picking
+#   one prints the instructions (see _apply_language), so the first
+#   /start still ends where every later one begins. This is the only
+#   time /start asks.
+# * A language on record, and /start prints the instructions in it.
+#   Anyone who wants the picker back asks for it by name: /language.
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lang = await asyncio.to_thread(get_user_language, update.effective_user.id)
     if lang is None:
@@ -412,8 +613,18 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _continue_start(update, context, lang)
 
 
+# /language -- the picker on demand, which is what /start used to be.
+#
+# Same trilingual greeting and same three buttons, with a tick on the
+# language in force so a returning user can see which one they are on
+# before deciding to change it. The tap that follows runs through
+# _apply_language exactly as /en, /uz and /rus do, so it ends where they
+# end: at the instructions, in the language just chosen.
 async def language_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lang = await asyncio.to_thread(get_user_language, update.effective_user.id)
+    # Keep the cached language warm even though the picker itself is
+    # trilingual -- the next handler this user hits would otherwise pay for
+    # a database read that /language had already done.
     if lang:
         context.user_data["lang"] = lang
     await update.message.reply_text(i18n.LANGUAGE_PROMPT, reply_markup=language_keyboard(lang))
@@ -431,10 +642,27 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                     reply_markup=help_keyboard(lang, full, (), HELP_PAGES, HELP_LABELS))
 
 
+# Everything this bot could be waiting on -- which is only ever the
+# shared donation prompt. Spelled out anyway, and with the same signature
+# the other three bots use, so that the day this bot grows a state of its
+# own there is somewhere obvious for it to go.
 async def _cancel_items(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str) -> list[CancelItem]:
     return cancel_items(context, lang)
 
 
+# This bot asks the fewest questions in the family -- a link needs no
+# follow-up, and /caption and /lossless answer themselves with buttons --
+# so the only thing /cancel usually has to catch is a donation amount it
+# asked for. It exists anyway, because "does /cancel work here?" should not
+# depend on which of the five bots is open, and
+# because a forced reply left over from /donate is exactly the kind of
+# thing that needs a way out. Downloads already in flight are not
+# affected: those are the bot working, not the bot waiting on a reply.
+#
+# With one thing pending the question below is a formality here, and it is
+# asked anyway: /cancel means the same thing in all four bots, and "it
+# confirms except in DownloaderBot, where it just does it" is precisely
+# the kind of per-bot exception this family keeps trying to stop growing.
 async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lang = await i18n.get_lang(update.effective_user.id, context)
     if await ask_cancel_choice(update, context, await _cancel_items(update, context, lang), lang):
@@ -442,6 +670,7 @@ async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await finish_cancel(update, context, lang, [])
 
 
+# A tap on one of /cancel's buttons.
 async def cancel_choice_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     lang = await i18n.get_lang(update.effective_user.id, context)
@@ -458,9 +687,14 @@ async def cancel_choice_callback(update: Update, context: ContextTypes.DEFAULT_T
     await finish_cancel_choice(update, context, lang, stopped)
 
 
+# The single path every language change goes through -- /en, /uz, /rus
+# and a tap on the picker alike -- so all four end the same way: with the
+# instructions, printed in the language just chosen.
 async def _apply_language(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str):
     await asyncio.to_thread(set_user_language, update.effective_user.id, lang)
     context.user_data["lang"] = lang
+    # The menu follows the choice too -- Telegram otherwise shows it in the
+    # language of the phone.
     await refresh_chat_menu(context, update.effective_user.id, lang)
     await _continue_start(update, context, lang)
 
@@ -482,6 +716,7 @@ async def set_language_rus(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _set_language(update, context, "ru")
 
 
+# A tap on the picker -- same effect as /en, /uz or /rus.
 async def language_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     lang = query.data.split(":", 1)[1]
@@ -501,6 +736,8 @@ def _caption_keyboard(lang: str, enabled: bool) -> InlineKeyboardMarkup:
 
 
 async def caption_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # /caption on|off still works directly for muscle memory, but bare
+    # /caption now offers buttons instead of just stating the syntax.
     lang = await i18n.get_lang(update.effective_user.id, context)
     if not context.args or context.args[0].lower() not in ("on", "off"):
         current = await asyncio.to_thread(get_caption_enabled, update.effective_user.id)
@@ -540,6 +777,20 @@ def _lossless_keyboard(lang: str, enabled: bool) -> InlineKeyboardMarkup:
     )
 
 
+# /lossless [on|off] -- send downloads as files instead of as media.
+#
+# Telegram re-encodes anything a bot sends as a photo or a video: that
+# compression is what makes it play or preview inline in the chat, and
+# there is no way to ask for one without the other. Sent as a *document*
+# the bytes arrive exactly as they left the source -- the original
+# resolution, bitrate and container -- at the cost of a tap to open, and
+# no preview in the chat list.
+#
+# So this is off by default and per-user, the same shape as /caption:
+# almost everyone wants the version that plays, and the people who do not
+# want it badly enough to say so. The bot's upload ceiling is unchanged
+# either way (20 MB, or 50 MB behind a local Bot API server), and a file
+# too big is too big in either form.
 async def lossless_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lang = await i18n.get_lang(update.effective_user.id, context)
     if not context.args or context.args[0].lower() not in ("on", "off"):
@@ -587,6 +838,9 @@ def _large_status(lang: str, enabled: bool) -> str:
                   max=large_files.LARGE_MAX_MB)
 
 
+# The large-files switch, from /settings, or from the button under a
+# refusal for a file over the free ceiling (`large:offer`). Off by default:
+# these cost credit, and credit is never spent without a yes.
 async def large_toggle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     lang = await i18n.get_lang(update.effective_user.id, context)
@@ -603,6 +857,14 @@ async def large_toggle_callback(update: Update, context: ContextTypes.DEFAULT_TY
                         reply_markup=_large_keyboard(lang, enabled))
 
 
+# Both switches this bot has, on one screen, with their state on them.
+#
+# /caption and /lossless still work and still do exactly this one at a
+# time. What they were not was findable: a menu entry saying "lossless" is
+# a word for somebody who already knows what it means, and the two of them
+# were 2 of the 15 lines in a menu whose other 13 are about the bot or the
+# law. One entry called settings is what a person looks for when they want
+# to change something.
 async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lang = await i18n.get_lang(update.effective_user.id, context)
     caption_on = await asyncio.to_thread(get_caption_enabled, update.effective_user.id)
@@ -618,6 +880,8 @@ async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text += "\n\n" + i18n.t(lang, "note_settings_line",
                              state=i18n.t(lang, "caption_state_on" if note_on else "caption_state_off"))
     rows += ((InlineKeyboardButton(i18n.t(lang, "note_settings_button"), callback_data=NOTE_PREFIX + "show"),),)
+    # The third switch only where it can do anything: with the MTProto route
+    # set up (large_files.py).
     if large_files.CONFIGURED:
         large_on = await asyncio.to_thread(get_large_files_enabled, update.effective_user.id)
         text += "\n\n" + _large_status(lang, large_on)
@@ -626,6 +890,8 @@ async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(text, reply_markup=keyboard)
 
 
+# /dbdump -- exports every table in this bot's own database as one
+# zip of CSVs. Operator-only.
 async def dbdump_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_admin(update.effective_user.id):
         return await _deny(update, context)
@@ -640,6 +906,9 @@ async def dbdump_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await status.delete(context.bot)
 
 
+# /messageas <user_id> <text> -- sends a message to that user as this
+# bot. Only works if the user has messaged the bot before (Telegram
+# doesn't let bots cold-message anyone). Operator-only for obvious reasons.
 async def messageas_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_admin(update.effective_user.id):
         return await _deny(update, context)
@@ -657,6 +926,9 @@ async def messageas_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"⚠️ Couldn't send it: {exc}")
 
 
+# /status -- uptime, hosting environment, any crashes since this
+# process started, and active-user counts. Operator-only, same reasoning as
+# /dbdump: this is operational info, not something every user should see.
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_admin(update.effective_user.id):
         return await _deny(update, context)
@@ -668,6 +940,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         + "\n" + _sent_files_status_line())
 
 
+# One line for the operator: counts only, never whose or what.
 def _cache_status_line() -> str:
     stats = delivery_cache.stats()
     if not stats["enabled"]:
@@ -676,6 +949,8 @@ def _cache_status_line() -> str:
             f"{stats['hits']} hits / {stats['misses']} misses since start")
 
 
+# The file-id store (sent_files.py), for the operator: counts since the bot started,
+# never whose or what.
 def _sent_files_status_line() -> str:
     stats = sent_files.stats()
     if not stats["enabled"]:
@@ -686,6 +961,10 @@ def _sent_files_status_line() -> str:
             f"{stats['invalid']} invalid ids, {stats['stored']} stored since start")
 
 
+# How often the in-memory provider scores are written to Postgres. A minute
+# is short enough that a crash loses nothing that matters and long enough that
+# a busy hour is sixty writes rather than a write per download. See
+# resolvers.take_dirty().
 PROVIDER_HEALTH_FLUSH_SECONDS = int(
     os.environ.get("DBOT_PROVIDER_FLUSH_SECONDS", "60"))
 
@@ -699,12 +978,36 @@ async def _flush_provider_health(_context=None) -> None:
     try:
         await asyncio.to_thread(save_provider_health, rows)
     except Exception:
+        # Scores are advice, not user data. If the database is unreachable the
+        # bot carries on choosing providers from memory rather than failing a
+        # download over a bookkeeping write.
         logger.warning("couldn't save provider health", exc_info=True)
 
 
+# How long one route gets during a bus probe. Shorter than a real download's
+# PROVIDER_TIMEOUT, because ManagerBot calls a family command failed after 90
+# seconds and a probe nobody can run from their phone is not worth having.
 PROBE_TIMEOUT_S = float(os.environ.get("DBOT_PROBE_TIMEOUT", "12"))
 
 
+# `probe [url|platform ...]` over the family bus.
+#
+# THE POINT OF THIS COMMAND. Every route in resolvers.py was verified from
+# the developer's laptop, on a residential connection -- and the entire
+# reason those routes exist is that a residential address and a datacenter
+# address get different answers from the same site. So a laptop test proves
+# the code and proves nothing about production. This runs the same checks
+# from inside the container that actually serves users, which is the only
+# place the answer means anything.
+#
+# It asks EVERY route rather than stopping at the first that works, and it
+# deliberately leaves the health scores alone: a probe is a question, not
+# traffic, and an operator's curiosity should not reorder the chain real
+# users get.
+#
+# Defaults to the sample links in resolvers.SAMPLES. Name platforms
+# ("probe instagram tiktok") to narrow it, or paste real links to probe
+# those instead -- one per platform, since the later one wins.
 async def _bus_probe(context, args):
     fetch = True
     urls: dict[str, str] = {}
@@ -726,16 +1029,43 @@ async def _bus_probe(context, args):
     return header + resolvers.format_probe(results), None, None
 
 
+# `routewatch` over the family bus: the daily check, now.
+#
+# Where `probe` asks every route of every platform and leaves the scores
+# alone, this is the same thing routewatch.py does by itself once a day --
+# first working route per platform, the state it puts each platform in, the
+# operator told if that changed, and yt-dlp compared with its newest release.
+# Asking is not neutral: it updates what the daily check remembers, so a
+# problem found now will not be announced again tonight.
+#
+# The whole check can outlast the 90 seconds ManagerBot gives a command
+# (yt-dlp alone is allowed 90), so past routewatch.REPLY_WITHIN_S this
+# answers with the platforms finished so far and goes on in the background.
 async def _bus_routewatch(context, args):
     return await routewatch.run(force=True, reply_within=routewatch.REPLY_WITHIN_S), None, None
 
 
+# /providers -- which download route is working and which is not.
+#
+# Operator-only, same reasoning as /dbdump and /status: operational detail, and
+# left in English like the rest of the admin output. This is the command
+# that answers "Instagram broke again, what happened" without reading logs.
 async def providers_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_admin(update.effective_user.id):
         return await _deny(update, context)
     await update.message.reply_text(_providers_text(), **NO_PREVIEW)
 
 
+# The same report, asked for from ManagerBot (`/providers downloader`).
+#
+# Every operator-only command in this family should be reachable from
+# ManagerBot, and this one was not -- which mattered more than most, because
+# the question it answers ("which route is broken right now") is one asked when something is already wrong, usually away from this bot's chat.
+#
+# It reads the in-process health table, so it answers for the container
+# that is actually serving downloads. `probe` beside it is the active
+# version of the same question: this says what has been happening, probe
+# goes and finds out.
 async def _bus_providers(context, args):
     return _providers_text(), None, None
 
@@ -777,6 +1107,26 @@ def _ago(seconds: float) -> str:
 
 REDELIVER_PREFIX = "redo:"
 REDELIVER_MEMORY = 5
+# ---- "the other way round", on a button ----
+# Getting the same download in the other quality meant three steps: /lossless,
+# pick the other setting, then find the link and send it again. All the user
+# was ever saying was "that one, but as a file" -- and the /lossless setting
+# is a *preference*, so changing it to get one file the other way leaves it
+# changed for every file after.
+#
+# So the button does the one delivery and touches nothing else. Nothing about
+# the backend changes: it is the same resolve, the same download, the same
+# send, and it counts against the same daily allowance -- because it is a
+# second download, exactly as re-pasting the link would have been.
+#
+# The URL cannot ride in the callback data (64 bytes, and these are share
+# links with tracking parameters), so it is held in user_data under a short
+# token. Bounded, because a tab left open for a week should not be a leak:
+# the last few downloads keep their button and the older ones answer "that
+# one has expired, send the link again", which is one step worse than the
+# button and no worse than before it existed.
+#
+# "merge:pdf:<token>" and "merge:zip:<token>": 20 bytes (10 + a 10-character token), against Telegram's 64.
 MERGE_PREFIX = "merge:"
 
 
@@ -795,6 +1145,35 @@ def _split_best(url: str) -> "tuple[str, bool, bool]":
     return url, False, False
 
 
+# ---- Best available (3.0.0) ----
+# Asked for on 2026-12-14: a preset for the least compressed video, sound and frame rate, after a
+# complaint that TikTok downloads were not sharp. (TikTok's routes already send the best file TikTok
+# lists; what looks soft is TikTok's own bitrate, or Telegram playing a lower quality of a video in
+# the chat. The ℹ️ Details button below shows which.) The operator's choices: the name "Best
+# available", the groups' old "Best" renamed "Auto", and a note that it always arrives as a file.
+#
+# - **What it fetches.** `video.best_of`: the tallest picture up to DBOT_BEST_MAX_HEIGHT (2160), then
+#   standard range over HDR (HDR looks washed out on most phones), then frame rate, then bitrate, in
+#   any codec; and the best sound with no cap. Above 1080p the site offers only VP9 or AV1, which
+#   some Telegram apps can't play inside the chat, so it is always sent as a document
+#   (`lossless_override=True`), and the "as a video" switch is never offered under it (`spent`).
+# - **The card.** A first row, "🏆 Best available · 2160p60 · 300 MB", ⚡ when it is over the free
+#   limit, and a line in the caption saying it arrives as a file. Offered only when yt-dlp listed the
+#   versions: the relays' lists hold H.264 up to 1080p, which the other buttons already cover.
+# - **The marks.** `#best` (fits the free limit) and `#bestpaid` (over it). A paid one goes straight to
+#   `_large_download`, which fetches it with the large limit: fetched with the free limit first, yt-dlp
+#   would quietly pick a lower version that fits, not the one the button promised. A size the site
+#   only estimated can be wrong: when the file that arrives fits the free limit after all, it is sent
+#   free and nothing is charged. On the relays
+#   (cobalt, Invidious) a Best link gets what they have, as a file.
+# - **Groups and channels.** "🏆 Best available (as a file)" as its own row above Auto / 720p / 480p /
+#   360p, stored as `"best"`. Large files are for private chats only, so there it is the best version
+#   within the free limit.
+#
+# ---- `_with_best()`, `_split_best()` ----
+# The Best-available mark on a link, and (link, best, paid) back from one.
+#
+# A group's or channel's quality on a link: `#best`, `#upto720`, or nothing for Auto (0).
 def _with_group_quality(url: str, quality) -> str:
     if quality == video.BEST:
         return _with_best(url)
@@ -809,6 +1188,39 @@ def _with_sound(url: str) -> str:
     return url + _SOUND_MARK
 
 
+# ---- The quality picker ----
+# Asked for twice. On 2026-10-28: when a video comes in several qualities, ask which one, as
+# another bot does with a list of heights and their sizes; for MP3, trimming and the rest, a
+# button to ConvertBot is enough. On 2026-11-15, for 2.1.7: a card like a third-party bot's --
+# the video's picture, a button per quality, and one for the sound -- in private chats only
+# (confirmed 2026-11-17); groups keep the default. 2.1.7 shipped that card; this is it, on
+# 2.2.0's footing.
+#
+# - **Where.** A private chat, for the sites in `resolvers.PICK_PLATFORMS` (the one whose routes can
+#   list a video's versions). A group never gets a card (`handle_link`'s `picking`).
+# - **The card.** The picture, the title and length, a button per quality with its size, two to a row,
+#   "🎵 Sound only" with its size when the sound alone can be had, and the ConvertBot button (an MP3,
+#   trimming and the rest: the sound comes as the site's own track, M4A or MP3 depending on the route). Qualities that fit the free limit are 🎬; over it but within the
+#   large-file limit they are ⚡, paid, and only where large files are set up, with a line saying so.
+# - **Nothing is counted until a tap.** The link that gets a card is not recorded against the daily
+#   allowance; each tap is checked against it and recorded, as a download. The buttons stay, so
+#   another quality can be taken later (each one counted); the same tap twice at once is one download.
+# - **The pick travels on the link** (`#q720`), so it is fetched exactly by every route, and its kept
+#   file and stored file id are its own. The sound travels as `#sound`; a sound file is sent as audio,
+#   with the video's title and length and a file name made from the title, and -- as 2.1.7 deployed it --
+#   is never sent as a document, never kept or resent from a stored file id, and has no buttons under
+#   it: none of those knows what a sound file is.
+# - **When the versions can't be listed** in `PICK_LIST_TIMEOUT_S`, or the routes that list them are
+#   resting after failures, the link is counted and downloaded the usual way at once: the card is never
+#   the reason a download fails. From a server address the site mostly refuses, so the card will mostly
+#   not appear there.
+# - **An old card** (its token gone after five newer ones, or a restart) says so in an alert. A refusal,
+#   a full queue or a spent allowance after a tap is said as a message: alerts are cut at 200
+#   characters. `/deletemydata` forgets the cards' memory.
+#
+# (link, height, exact, sound) from a link that may carry a pick: `#q720` exactly that quality,
+# `#upto480` a group's cap, `#sound` just the sound. `_split_height` is the same without the sound.
+# A Best-available mark (below) comes off first, so every route gets the plain link.
 def _split_choice(url: str) -> "tuple[str, int | None, bool, bool]":
     url = _split_best(url)[0]
     sound = url.endswith(_SOUND_MARK)
@@ -821,27 +1233,48 @@ def _split_choice(url: str) -> "tuple[str, int | None, bool, bool]":
     return url, None, False, sound
 
 
+# ---- A chosen quality travels inside the link ----
+# The quality picker's choice is part of what was asked for: the 720p and the 1080p of one
+# video are two deliveries, and the delivery cache, the file-id store and the redo button all
+# key on the link. So the height rides on the link -- "#q720" for the one height the person
+# picked, "#upto480" for a group's cap -- and comes off only where the link is fetched
+# (_split_height). A capped copy is then never sent to somebody who asked for the best, nor
+# the other way round.
+#
+# ("<link>", 720, True) from "<link>#q720", ("<link>", 480, False) from
+# "<link>#upto480", and (url, None, False) for a link with neither.
 def _split_height(url: str) -> "tuple[str, int | None, bool]":
     base, height, exact, _ = _split_choice(url)
     return base, height, exact
 
 
+# The settings of the group chat a download is for (groups.py), or None in a private chat.
+# group_router sets it around handle_link, and the download task handle_link starts copies it
+# (asyncio tasks take the context they were created in), so the whole path -- the quality, video
+# or file, the credit line, no buttons -- reads it here instead of taking it as one more argument
+# through every function.
 _GROUP: contextvars.ContextVar = contextvars.ContextVar("group_settings", default=None)
 
 
 def _remember_delivery(context, platform: str, url: str, lossless: bool) -> "str | None":
     if _GROUP.get() is not None:
+        # A group gets no buttons (_send_media), so there is nothing for them to read back,
+        # and the link a member posted there is not kept with them for it.
         return None
     memory = context.user_data.setdefault("redeliver", {})
     while len(memory) >= REDELIVER_MEMORY:
         memory.pop(next(iter(memory)))
     token = uuid.uuid4().hex[:10]
+    # "at" is when it was delivered, to count how long people take to tap the
+    # button (REDO_DELAY_BUCKETS); a number, so it survives being saved as JSON.
     memory[token] = {"platform": platform, "url": url, "lossless": lossless, "at": time.time()}
     if _split_best(url)[1]:
         memory[token]["spent"] = ["redo"]
     return token
 
 
+# How long after the delivery the redo button was tapped, as the counts name it:
+# [from, to) in seconds. A delivery saved by an older version has no "at": unknown.
 REDO_DELAY_BUCKETS = (
     (60, "lt1m"), (120, "1-2m"), (300, "2-5m"), (900, "5-15m"), (3600, "15-60m"),
 )
@@ -858,9 +1291,19 @@ def _redo_delay_key(remembered: dict) -> str:
     return "redo.after.gt60m"
 
 
+# True the first time `action` ("redo", "pdf" or "zip") is taken from this
+# delivery, False every time after. Per action, not per delivery: the PDF of
+# an album and its ZIP are two different things to ask for, and each can be
+# asked for once -- what must not happen is the same one twice, which fetches
+# the album again against the allowance. The mark is made in the same breath
+# as the look, with no await between them, so a double tap (two updates in
+# flight at once) cannot get both through. A list, because user_data is saved
+# as JSON.
 def _spend_action(remembered: dict, action: str) -> bool:
     spent = remembered.setdefault("spent", [])
     if not isinstance(spent, list):
+        # 2.1.0 saved a bare True once its redo button was used; user_data
+        # outlives an upgrade, so that delivery's redo is still spent.
         spent = remembered["spent"] = ["redo"]
     if action in spent:
         return False
@@ -868,12 +1311,18 @@ def _spend_action(remembered: dict, action: str) -> bool:
     return True
 
 
+# Give `action` back: the tap that spent it came to nothing (the person
+# was out of downloads), so the button is theirs to tap again.
 def _unspend_action(remembered: dict, action: str) -> None:
     spent = remembered.get("spent", [])
     if isinstance(spent, list) and action in spent:
         spent.remove(action)
 
 
+# The keyboard of a delivered album as it stands now: the same buttons it
+# was first sent with (the counts are kept in `remembered` by _send_media),
+# less every action already taken. A tap takes away its own button and no
+# other.
 def _remembered_kb(lang: str, token: str, remembered: dict):
     return _nudge_kb(lang, token, remembered.get("lossless", False),
                      photos=remembered.get("photos", 0), items=remembered.get("items", 0),
@@ -891,14 +1340,25 @@ def _details_row(lang: str, details: "str | None") -> list:
 def _nudge_kb(lang: str | None = None, token: str | None = None,
               lossless: bool = False, photos: int = 0,
               items: int = 0, spent=(), details: "str | None" = None) -> InlineKeyboardMarkup | None:
+    # Point at ConvertBot too -- e.g. someone might want just the audio, or
+    # a gif, out of what they just downloaded. No file handoff between bots
+    # anymore (each bot is fully independent) -- they re-send it there.
     rows = []
     if lang is not None and _details_row(lang, details):
         rows.append(_details_row(lang, details))
     if lang is not None and token is not None:
+        # The label says what tapping it *gives*, not which mode is on.
+        # "Lossless: off" is a setting; "get it as a file" is a thing that
+        # happens, and only one of the two reads as a button.
+        # `spent`: the actions already taken from this delivery, whose buttons are gone.
         if "redo" not in spent:
             rows.append([InlineKeyboardButton(
                 i18n.t(lang, "redeliver_as_compressed" if lossless else "redeliver_as_file"),
                 callback_data=f"{REDELIVER_PREFIX}{token}")])
+        # An album, in one file. PDF only where there are pages to make (two
+        # photos; a post of one photograph and a video has nothing to bind),
+        # ZIP wherever there is more than one thing to carry. Same token as the
+        # button above -- merge_callback finds the link the same way.
         merge_row = []
         if photos >= merge.MIN_PDF_PHOTOS and "pdf" not in spent:
             merge_row.append(InlineKeyboardButton("📄 PDF", callback_data=f"{MERGE_PREFIX}pdf:{token}"))
@@ -912,6 +1372,8 @@ def _nudge_kb(lang: str | None = None, token: str | None = None,
     return InlineKeyboardMarkup(rows) if rows else None
 
 
+# Put the delivery's keyboard under the message as it now stands (see
+# _remembered_kb): the buttons of the actions spent are gone, the rest stay.
 async def _take_button_off(query, lang: str, token: str, remembered: dict) -> None:
     try:
         await query.edit_message_reply_markup(reply_markup=_remembered_kb(lang, token, remembered))
@@ -919,23 +1381,39 @@ async def _take_button_off(query, lang: str, token: str, remembered: dict) -> No
         logger.debug("Couldn't change the delivery's buttons", exc_info=True)
 
 
+# The button under a finished download. Runs the ordinary path with the
+# quality flipped for this one delivery, and leaves /lossless alone.
 async def redeliver_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     lang = await i18n.get_lang(update.effective_user.id, context)
     token = query.data[len(REDELIVER_PREFIX):]
     remembered = context.user_data.get("redeliver", {}).get(token)
     if not remembered or not _spend_action(remembered, "redo"):
+        # Counts only (note_tap): an old button, or one already used.
         note_tap("redo.spent" if remembered else "redo.expired")
         await query.answer(i18n.t(lang, "redeliver_expired"), show_alert=True)
         return
     await query.answer()
+    # Which way, and how long after the delivery: the numbers that say whether the
+    # five-minute delivery cache is the right length (counts only).
     note_tap("redo.to_compressed" if remembered.get("lossless") else "redo.to_file")
     note_tap(_redo_delay_key(remembered))
+    # This link is now the person's latest, whatever else they were looking at:
+    # a kept delivery of any other link is dropped, one of this link keeps going
+    # (delivery_cache.note_link). Before the allowance below, like handle_link.
     delivery_cache.note_link(update.effective_user.id, remembered["platform"], remembered["url"])
+    # The button is spent (above, before any await: a double tap is two updates
+    # in flight, and the markup below is only edited once Telegram answers):
+    # tapping it twice would download the same file twice against the same
+    # allowance, and the second tap is always a mis-tap. The markup is edited
+    # rather than the text, because the message it is under is a photo or a
+    # video and edit_message_text does not work on those. Only this button goes:
+    # the album's PDF and ZIP buttons stay, they are other things to ask for.
     await _take_button_off(query, lang, token, remembered)
 
     allowance = await asyncio.to_thread(download_allowance, update.effective_user.id)
     if not allowance["allowed"]:
+        # Nothing was started, so nothing is spent: the button comes back.
         _unspend_action(remembered, "redo")
         await _take_button_off(query, lang, token, remembered)
         await query.message.reply_text(_allowance_message(lang, allowance))
@@ -989,6 +1467,17 @@ async def details_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer(_details_text(lang, found)[:200], show_alert=True)
 
 
+# ---- an album as one file ----
+# 📄 PDF and 🗜 ZIP, on the line that follows a delivered album. They are the
+# redo button's sibling and work the same way: the token in the callback data
+# finds the link in user_data, the tap counts as one download, and the post is
+# resolved and fetched again. The delivery cache (delivery_cache.py) keeps the
+# files of the last download for five minutes, but a merge does not use them yet
+# (a follow-up): it fetches, builds, sends, and deletes what it touched. What is
+# built is sent as one document, and everything it touched is deleted, whatever
+# happened.
+#
+# The merge ends here, with this message (an i18n key) to the person.
 class _MergeStop(Exception):
     def __init__(self, key: str):
         super().__init__(key)
@@ -996,6 +1485,7 @@ class _MergeStop(Exception):
 
 
 def _merge_text(lang: str, key: str) -> str:
+    # Every merge message gets every number any of them might mention.
     return i18n.t(lang, key, items=MERGE_MAX_ITEMS, mb=MERGE_MAX_MB, mp=merge.MAX_MEGAPIXELS)
 
 
@@ -1032,10 +1522,20 @@ def _remove_files(paths) -> None:
             logger.warning("couldn't remove %s", path)
 
 
+# The 📄 PDF and 🗜 ZIP buttons under a delivered album. Mirrors
+# redeliver_callback: answer, spend the buttons, count one download, and run
+# the work in a task of its own.
 async def merge_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     lang = await i18n.get_lang(update.effective_user.id, context)
     kind, _, token = query.data[len(MERGE_PREFIX):].partition(":")
+    # This action is spent here, by the first tap, before any await: its button
+    # is only taken off further down, and until Telegram has done that a double
+    # tap (or a second device) delivers a second tap of the same button. It
+    # would fetch the album again and count a second download. The second tap
+    # says what any spent button says. The other action on the same album (the
+    # ZIP after the PDF) is a different thing to ask for and still works, and
+    # its button stays.
     remembered = context.user_data.get("redeliver", {}).get(token) if kind in ("pdf", "zip") else None
     if not remembered or not _spend_action(remembered, kind):
         if not remembered:
@@ -1043,14 +1543,21 @@ async def merge_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.answer(i18n.t(lang, "redeliver_expired"), show_alert=True)
         return
     await query.answer()
+    # Only the tapped button goes (a second tap of it would fetch the same album
+    # a second time against the same allowance); the other merge button, the
+    # redo button and the nudge row stay.
     await _take_button_off(query, lang, token, remembered)
 
     allowance = await asyncio.to_thread(download_allowance, update.effective_user.id)
     if not allowance["allowed"]:
+        # Nothing was started, so nothing is spent: the button comes back.
         _unspend_action(remembered, kind)
         await _take_button_off(query, lang, token, remembered)
         await query.message.reply_text(_allowance_message(lang, allowance))
         return
+    # Counted here, before anything is fetched, on purpose: it is a rate limit
+    # and not money, so a merge that is then refused (merge_no_photos, say)
+    # still counts, exactly as a download that fails does.
     await asyncio.to_thread(record_download, update.effective_user.id, remembered["platform"])
 
     async def work():
@@ -1059,6 +1566,16 @@ async def merge_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     _spawn_download(context, update, work)
 
 
+# Fetch the post again, build one PDF (its photos) or one ZIP (all of it),
+# send it as a document, delete everything. True if it was sent.
+#
+# The same functions and the same limits as _resolve_and_send: the route
+# chain, resolvers.download() with its per-file ceiling, the free-space check,
+# and the same three kinds of slot. On top of those, the two limits of this
+# feature -- MERGE_MAX_ITEMS files, MERGE_MAX_MB in all -- and neither is
+# checked after the fact: a post with too many files is refused before the
+# first is fetched, and the fetching stops at the file that takes the total
+# past the MB limit.
 async def _merge_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                           kind: str, platform: str, url: str) -> bool:
     lang = await i18n.get_lang(update.effective_user.id, context)
@@ -1075,20 +1592,28 @@ async def _merge_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     paths: list[str] = []
     resolved = None
+    # Under the work directory like every download, with a name nobody can
+    # guess or collide with; the person is shown the proper one (merge.output_name).
     out_path = os.path.join(resolvers._WORK_DIR, f"{uuid.uuid4().hex}.{kind}")  # noqa: SLF001
     async with _user_slot(user_id), _slots(), lifecycle.busy(
             chat_id, i18n.t(lang, "restarting_send_again")):
+        # The inputs and the output it builds: kept deliveries give way first.
         _make_room(MERGE_MAX_MB * 2)
         if not _disk_room(MERGE_MAX_MB * 2):
             await status.set(context.bot, i18n.t(lang, "download_short_on_space"))
             return False
         held = _hold_disk(MERGE_MAX_MB * 2)
         cached = delivery_cache.take(user_id, platform, url)
+        # One at a time across the whole process (merge.pdf_gate): a
+        # decode is a few hundred MB. Whoever waits sees the same
+        # "working" message as whoever builds.
         try:
             if cached is not None:
                 kept = [(item, path) for item, path in cached.items if kind != "pdf" or item.kind == "photo"]
                 wanted, sources = [item for item, _ in kept], [path for _, path in kept]
                 if sum(os.path.getsize(path) for path in sources) > MERGE_MAX_MB * 1024 * 1024:
+                    # Possible for a PDF (a PNG that is smaller than the JPEG
+                    # it becomes); the Bot API would refuse it, so say so first.
                     raise _MergeStop("merge_too_big")
             else:
                 try:
@@ -1105,6 +1630,9 @@ async def _merge_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 wanted = [item for item in resolved.items if item.kind == "photo"] \
                     if kind == "pdf" else list(resolved.items)
             if kind == "pdf" and len(wanted) < merge.MIN_PDF_PHOTOS:
+                # build_pdf leaves out what is not a still photograph, as
+                # this leaves out a video; with fewer than two left it is
+                # the same ending as a post that had fewer to begin with.
                 raise _MergeStop("merge_no_photos")
             if len(wanted) > MERGE_MAX_ITEMS:
                 raise _MergeStop("merge_too_big")
@@ -1133,6 +1661,9 @@ async def _merge_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
             caption = _media_caption(lang, await asyncio.to_thread(get_caption_enabled, user_id),
                                      await _note_wanted(chat_id))
             with open(out_path, "rb") as handle:
+                # As a document, and with the content-type sniffing off, which
+                # is what keeps Telegram from deciding a ZIP of videos is a
+                # video (see _send_media).
                 await message.reply_document(
                     handle, filename=merge.output_name(platform, kind),
                     caption=caption, parse_mode=ParseMode.HTML, read_timeout=120, write_timeout=120,
@@ -1173,6 +1704,7 @@ async def _merge_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
 async def _after_send(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str):
     if _GROUP.get() is not None:
+        # a donation nudge is for the person, never for a whole group
         return
     nudge = await maybe_donation_nudge(
         update.effective_user.id, lang, context, update.effective_chat.id)
@@ -1180,6 +1712,13 @@ async def _after_send(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: 
         await update.effective_message.reply_text(nudge)
 
 
+# Name a file after what it actually is.
+#
+# Telegram shows a document by its filename, and there is nothing in a
+# download's bytes to say what the source called it -- so a .jpg that is
+# really a .webp is exactly the sort of small lie that has people
+# believing the bot mangled their picture. Four magic numbers cover
+# everything these platforms serve.
 def _image_extension(data: bytes) -> str:
     if data.startswith(b"\x89PNG"):
         return "png"
@@ -1192,6 +1731,10 @@ def _image_extension(data: bytes) -> str:
     return "bin"
 
 
+# An image, with the same "the other way round" button the media path
+# puts under a video. Reddit and Twitter reach the chat through here rather
+# than through _send_media, and a button that appeared under a downloaded
+# video but not under a downloaded picture would read as a bug.
 async def _reply_image_with_button(update, context, data: bytes, stem: str, lang: str,
                                    platform: str, url: str,
                                    lossless: bool | None = None):
@@ -1211,6 +1754,8 @@ async def _reply_image_with_button(update, context, data: bytes, stem: str, lang
     return sent
 
 
+# Where the copyright note sends a rights holder: this bot's terms in LEGAL.md, whose top line is the
+# operator contact. main.py gives every bot its own TERMS_URL.
 COPYRIGHT_URL = (os.environ.get("TERMS_URL") or "").strip()
 
 
@@ -1219,6 +1764,15 @@ def _copyright_note(lang: str) -> str:
             else i18n.t(lang, "copyright_note_plain"))
 
 
+# What goes under every file the bot sends of its own (2026-11-18, shipped first in MumuCombined 2.2.0):
+# a short note that the material may be protected by copyright, with a link for a rights holder to
+# report it, and then the credit line for whoever keeps it on. HTML, so every send that carries it
+# says so (parse_mode), the MTProto route included (big_files.send_document's `html`). Asked for
+# "just in case", the way other download bots mark what they send. A channel's post keeps its own
+# text: what is put into it is the channel's, not the bot's.
+#
+# Since 2.2.1 (2026-11-23) the note can be left out (`note`), for a chat that turned it off with
+# /disclaimer, and the caption is None when neither the note nor the credit line is wanted.
 def _media_caption(lang: str, credit: bool, note: bool = True) -> "str | None":
     parts = [_copyright_note(lang)] if note else []
     if credit:
@@ -1226,6 +1780,9 @@ def _media_caption(lang: str, credit: bool, note: bool = True) -> "str | None":
     return "\n\n".join(parts) or None
 
 
+# Whether files sent in this chat carry the copyright note: yes unless the chat turned it off. Keyed by
+# the chat, not the person, so a group's switch applies to everyone posting links there. A database error
+# keeps the note on: leaving it off by mistake is the worse failure.
 async def _note_wanted(chat_id: int) -> bool:
     try:
         return await asyncio.to_thread(get_copyright_note_off, chat_id) is None
@@ -1234,6 +1791,8 @@ async def _note_wanted(chat_id: int) -> bool:
         return True
 
 
+# The caption for a download in this update's chat: the credit line as the person (or the group) wants it,
+# and the note as the chat wants it.
 async def _caption_for(update, lang: str) -> "str | None":
     return _media_caption(lang, await _credit_wanted(update.effective_user.id),
                           await _note_wanted(update.effective_chat.id))
@@ -1242,6 +1801,9 @@ async def _caption_for(update, lang: str) -> "str | None":
 NOTE_PREFIX = "note:"
 
 
+# In a private chat the person decides; in a group only an admin does, or an anonymous admin writing as
+# the group. Asked again on every tap, not only when /disclaimer was sent: a group member can tap the
+# buttons under an admin's message.
 async def _may_change_note(bot, chat, user, sender_chat=None) -> bool:
     if chat.type not in GROUP_TYPES:
         return True
@@ -1252,6 +1814,11 @@ async def _may_change_note(bot, chat, user, sender_chat=None) -> bool:
     return await _is_group_admin(bot, chat.id, user.id)
 
 
+# The message the switch lives on (2.2.1, the operator's request: "users get the disclaimer at least
+# once so that they know they are in charge of what they download"). While the note is on, it shows the
+# note in full, says that whoever sent the link is responsible for how the file is used and shared, and
+# asks before turning it off: the message itself is the time the person sees it, whether or not a file
+# was ever sent. Turning it back on needs no question.
 async def _note_screen(chat, lang: str, may_change: bool):
     off_since = await asyncio.to_thread(get_copyright_note_off, chat.id)
     group = chat.type in GROUP_TYPES
@@ -1267,6 +1834,8 @@ async def _note_screen(chat, lang: str, may_change: bool):
     return text, InlineKeyboardMarkup(rows)
 
 
+# /disclaimer, in a private chat and (through group_router) in a group. Also reached from /settings'
+# button. Sent as HTML because the note carries its link.
 async def disclaimer_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user, chat, message = update.effective_user, update.effective_chat, update.effective_message
     lang = await i18n.get_lang(user.id, context) if user is not None else "en"
@@ -1275,6 +1844,8 @@ async def disclaimer_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     await context.bot.send_message(chat.id, text, parse_mode=ParseMode.HTML, reply_markup=markup, **NO_PREVIEW)
 
 
+# The buttons: "Yes" records the chat, who confirmed it and when (copyright_note_off), "No" takes the
+# buttons away, "Turn the note back on" deletes the row.
 async def note_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query, user = update.callback_query, update.effective_user
     chat = query.message.chat
@@ -1298,10 +1869,21 @@ async def note_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         **NO_PREVIEW)
 
 
+# One image back, compressed as a photo or verbatim as a file -- see
+# lossless_toggle for which and why.
+#
+# `lossless=None` means "whatever this person's setting says", which is
+# every ordinary call. The button passes the opposite of what was just
+# delivered, for that one delivery only.
 async def _reply_image(update: Update, data: bytes, stem: str, reply_markup=None,
                        lossless: bool | None = None, caption: "str | None" = None):
     if lossless is None:
         lossless = await asyncio.to_thread(get_lossless_enabled, update.effective_user.id)
+    # effective_message rather than message: every send path here is also
+    # reachable from a button, and on a callback-query update `message` is
+    # None while `effective_message` is the message the button is on. Getting
+    # this wrong is an AttributeError inside a download, which the user sees
+    # as the bot going quiet.
     if lossless:
         return await update.effective_message.reply_document(
             document=BytesIO(data),
@@ -1313,6 +1895,8 @@ async def _reply_image(update: Update, data: bytes, stem: str, reply_markup=None
         BytesIO(data), reply_markup=reply_markup, caption=caption, parse_mode=ParseMode.HTML)
 
 
+# What goes to Telegram for one file: its stored file id (sent_files.StoredFile),
+# or the file on disk, opened to be streamed.
 @contextmanager
 def _media_source(item, path):
     stored = getattr(item, "file_id", None)
@@ -1323,6 +1907,9 @@ def _media_source(item, path):
             yield handle
 
 
+# The file id Telegram gave the message `sent`, or None when it does not carry
+# the kind of file the form expects: a clip with no sound that Telegram turned
+# into an animation, say. Then nothing is stored for the delivery.
 def _file_id_of(sent, kind: str, lossless: bool) -> "str | None":
     try:
         if lossless:
@@ -1340,11 +1927,52 @@ def _file_id_of(sent, kind: str, lossless: bool) -> "str | None":
     return file_id if isinstance(file_id, str) and file_id else None
 
 
+# ---- The ℹ️ Details button (3.0.0) ----
+# Asked for with Best available: a small button that shows the delivered file's resolution, frame
+# rate, video and audio codec and bitrate, and file format. It is read off the file that was sent
+# (`video.details`, one ffprobe), not off the site's list, so it is true on every route: what TikTok
+# really sent, what a relay sent.
+#
+# - **Nothing is stored.** The numbers travel in the button's own callback data
+#   (`dt:1920x1080:30:2500:h264:128:aac:mp4:10240`, at most 64 bytes); the tap answers with an alert.
+#   The delivery's memory keeps the same string, so the button survives when other buttons change.
+# - **Where.** Under a single video or sound file in a private chat, and under the "charged" message of
+#   a large file. Not under an album (Telegram puts no buttons on one), not in groups or channels (they
+#   have no buttons), and not under a resend from a stored file id (there is no file to read).
+#
+# ---- `_details_row()`, `_details_text()`, `details_callback()` ----
+# The button, when the string reads back; the alert text, cut to Telegram's 200 characters.
+#
+# A sound file's name: its video's title, with nothing a file name can't hold.
 def _audio_filename(title: "str | None", ext: str) -> str:
     stem = "".join(ch for ch in (title or "") if ch.isalnum() or ch in " -_.,()'&").strip(" .")[:60]
     return (stem or "audio") + ext
 
 
+# Put what was resolved into the chat.
+#
+# One file goes as a photo or a video so it plays inline; several go as an
+# album, in Telegram's own maximum of ten per group. Under /lossless every
+# one of them goes as a document instead -- see lossless_toggle for the
+# whole argument, and note `disable_content_type_detection`, without which
+# the Bot API sniffs an uploaded .mp4, decides it is really a video, and
+# delivers it re-encoded, which is the entire thing that branch exists to
+# avoid.
+#
+# A video sent as a video is measured first (video.probe) and goes with its
+# real width, height and duration: left out, Telegram draws it as a square.
+# Documents and photos are not measured. `probing` is the delivery's probe
+# budget (video.ProbeRun); a delivery sent in several calls (_send_large)
+# passes the same one to each, so the budget is one per delivery.
+#
+# An item may carry a stored `file_id` instead of a file on disk
+# (sent_files.StoredFile; its path is None): it is sent by that id, with the
+# same captions, keyboard and album chunks, and is not measured -- Telegram
+# already has its shape.
+#
+# Returns the file id Telegram gave each file, as (kind, file id) in the order
+# the items were given, so that the delivery can be stored (sent_files.py); None
+# if any of them is missing or is not the kind of file the form expects.
 async def _send_media(update, context, items_with_paths, lang,
                       lossless: bool | None = None, redeliver_token: str | None = None,
                       probing: "video.ProbeRun | None" = None,
@@ -1357,6 +1985,10 @@ async def _send_media(update, context, items_with_paths, lang,
     if probing is None:
         probing = video.ProbeRun()
 
+    # The keyword arguments that give a video its shape; none when it could
+    # not be measured. After one ffprobe has been killed for taking too long the
+    # rest of the delivery is not measured at all, so that an album built to
+    # stall it costs one wait, not one per file.
     async def shape_of(path: str) -> dict:
         if probing.exhausted:
             return {}
@@ -1369,12 +2001,17 @@ async def _send_media(update, context, items_with_paths, lang,
         return fields
 
     photos = sum(1 for item, _ in items_with_paths if item.kind == "photo")
+    # What the keyboard was built from stays with the delivery, so that a tap can
+    # rebuild it without the button it spent (_remembered_kb).
     remembered = context.user_data.get("redeliver", {}).get(redeliver_token)
     if remembered is not None:
         remembered["photos"], remembered["items"] = photos, len(items_with_paths)
+    # No buttons in a group chat: they act on the sender's own memory of the delivery, and
+    # a group has a dozen people who could tap them.
     keyboard = (None if group is not None
                 else _remembered_kb(lang, redeliver_token, remembered) if remembered is not None
                 else _nudge_kb(lang, redeliver_token, lossless, photos=photos, items=len(items_with_paths)))
+    # See _reply_image: this is also reached from the redeliver button.
     message = update.effective_message
 
     if len(items_with_paths) == 1:
@@ -1391,6 +2028,8 @@ async def _send_media(update, context, items_with_paths, lang,
                 else:
                     keyboard = _nudge_kb(lang, redeliver_token, lossless, photos=photos,
                                          items=len(items_with_paths), details=found)
+        # Streamed from disk by python-telegram-bot rather than read into
+        # memory here first.
         with _media_source(item, path) as f:
             if lossless:
                 sent = await message.reply_document(
@@ -1420,6 +2059,8 @@ async def _send_media(update, context, items_with_paths, lang,
         file_id = _file_id_of(sent, item.kind, lossless)
         return [(item.kind, file_id)] if file_id else None
 
+    # An album. The caption rides on the first item of the first group, which
+    # is where Telegram shows an album's caption.
     sent_ids: "list[tuple[str, str]] | None" = []
     for chunk_start in range(0, len(items_with_paths), 10):
         chunk = items_with_paths[chunk_start:chunk_start + 10]
@@ -1443,6 +2084,7 @@ async def _send_media(update, context, items_with_paths, lang,
                 group, read_timeout=120, write_timeout=120)
         finally:
             for handle in handles:
+                # a stored file id has nothing to close
                 if not isinstance(handle, str):
                     handle.close()
         try:
@@ -1454,6 +2096,8 @@ async def _send_media(update, context, items_with_paths, lang,
             sent_ids += [(item.kind, file_id) for (item, _), file_id in zip(chunk, file_ids)]
         else:
             sent_ids = None
+    # Telegram allows no inline keyboard on a media group, so the button that
+    # would have been under the album goes on one line after it.
     if keyboard is not None:
         await message.reply_text(
             i18n.t(lang, "album_delivered", count=len(items_with_paths)),
@@ -1461,6 +2105,11 @@ async def _send_media(update, context, items_with_paths, lang,
     return sent_ids
 
 
+# After a delivery from bytes: keep the file ids Telegram gave (sent_files.py),
+# so the next person who sends this post gets it without a download. Only when the
+# store is on, the sender is one person's, and the delivery is 1 to 10 files with an
+# id each (`sent`, from _send_media: None if any is missing). Never raises: a
+# failed write is a line in the log and nothing else, and never touches the delivery.
 async def _store_sent_files(user_id: int, platform: str, url: str, lossless: bool, sent) -> None:
     if not sent_files.usable(user_id) or not sent:
         return
@@ -1484,6 +2133,18 @@ async def _forget_sent_files(key) -> None:
         logger.warning("The sent-file store could not drop a row (%s)", type(exc).__name__)
 
 
+# Send this post again from the file ids stored when it was last delivered
+# (sent_files.py), if there are any and the post is known to be public still.
+#
+# None: nothing was sent, carry on with the normal path (no row, a row that cannot
+# be read, a post that is gone or cannot be confirmed, an id Telegram refused).
+# True: it was delivered. False: the send failed and the person has been told.
+#
+# A row confirmed within the last DBOT_FILEID_CONFIRM_HOURS is sent as it is. An
+# older one is first checked with resolvers.lookup: present, and it is sent and the
+# confirmation renewed; missing, and the row is deleted; unknown, and the row is
+# kept but an unconfirmed post is never sent. The send mirrors the delivery-cache
+# hit in _resolve_and_send, step for step.
 async def _resend_by_file_id(update, context, lang, status, platform: str, url: str,
                              lossless_override: "bool | None") -> "bool | None":
     user_id = update.effective_user.id
@@ -1495,6 +2156,8 @@ async def _resend_by_file_id(update, context, lang, status, platform: str, url: 
         else:
             lossless = lossless_override
         key = sent_files.post_key(platform, url, lossless)
+        # A post many people send within minutes is read from the database once
+        # (sent_files.recall); trust is still decided below, from the stored time.
         row = sent_files.recall(key)
         if row is not None:
             sent_files.note("remembered")
@@ -1503,6 +2166,7 @@ async def _resend_by_file_id(update, context, lang, status, platform: str, url: 
             if row is not None:
                 sent_files.remember(key, *row)
     except Exception as exc:
+        # A database that hiccups costs a normal fetch, never a failed delivery.
         logger.warning("The sent-file store could not be read (%s)", type(exc).__name__)
         sent_files.note("miss")
         return None
@@ -1514,6 +2178,9 @@ async def _resend_by_file_id(update, context, lang, status, platform: str, url: 
     sent_files.note("hit" if fresh else "stale")
 
     async with lifecycle.busy(update.effective_chat.id, i18n.t(lang, "restarting_send_again")):
+        # Used today. Seen public just now only if a lookup said so: a fresh row is
+        # trusted, not renewed, which is what makes "gone within 12 hours" true.
+        # A fresh row this process already marked today needs no round trip at all.
         if not fresh:
             try:
                 async with _lookups():
@@ -1523,6 +2190,11 @@ async def _resend_by_file_id(update, context, lang, status, platform: str, url: 
                 verdict = "unknown"
             sent_files.note(verdict if verdict in ("present", "missing") else "unknown")
             if verdict == "missing":
+                # Any refusal of the request itself drops the row, not only the wordings
+                # is_invalid_file_id knows: a row Telegram refuses would otherwise fail
+                # every send of this post, for everyone, until the 90-day sweep. A row
+                # dropped for a reason that had nothing to do with the ids costs the
+                # next person one ordinary download.
                 await _forget_sent_files(key)
                 return None
             if verdict != "present":
@@ -1538,11 +2210,17 @@ async def _resend_by_file_id(update, context, lang, status, platform: str, url: 
             if isinstance(exc, BadRequest):
                 await _forget_sent_files(key)
             if sent_files.is_invalid_file_id(exc):
+                # Telegram no longer knows these ids. Nothing was delivered (one file, or
+                # one chunk of at most ten), so: fetch the post as usual in this same
+                # job -- the status message is still up.
                 sent_files.note("invalid")
                 logger.info("A stored file id was refused (%s)", type(exc).__name__)
                 context.user_data.get("redeliver", {}).pop(token, None)
                 return None
             note_job(False)
+            # The kind of failure only, in the log and to the person: the text of an
+            # error from these ids could carry one. The row stays: a blocked bot or a
+            # flood wait says nothing about the ids.
             logger.warning("Delivering %s from the stored file ids failed (%s)", platform,
                            type(exc).__name__)
             await status.set(context.bot,
@@ -1561,6 +2239,18 @@ async def _resend_by_file_id(update, context, lang, status, platform: str, url: 
     return True
 
 
+# The whole download path: pick a route that is working, fetch, send.
+#
+# Returns True if something was delivered. On failure the user has already
+# been told, with one exception: `quiet_if_missing` says the caller has a
+# better answer than an error for a post with no media in it -- a text
+# tweet, which becomes a card instead.
+#
+# Reuses an existing status message if one is passed in, instead of stacking
+# a second "Fetching..." on top of whatever the caller already showed.
+#
+# `from_redo` says the caller is the redo button: its look-up in the delivery
+# cache is counted as a hit or a miss (counts only), a pasted link's is not.
 async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                             platform: str, url: str, status=None,
                             quiet_if_missing: bool = False,
@@ -1577,6 +2267,8 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
     group = _GROUP.get()
     if lossless_override is None and group is not None:
         lossless_override = group["as_file"]
+    # A download outlasts the shutdown grace period, so starting one now would
+    # end in silence. A few seconds' wait beats a lost file.
     refusal = await refuse_new_work(
         lang, update.effective_user.id, update.effective_chat.id
     )
@@ -1593,6 +2285,10 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
     else:
         await status.set(context.bot, i18n.t(lang, "fetching"))
 
+    # Sent before, to anybody? Then it goes again by the file ids Telegram gave
+    # (sent_files.py): no slot, no disk, no route asked for media. Before the slots
+    # on purpose -- it uploads nothing, and the flood gate, the waiting limit and
+    # the allowance already bound how many can ask. None: carry on as usual.
     resent = None if sound else await _resend_by_file_id(
         update, context, lang, status, platform, url, lossless_override)
     if resent is not None:
@@ -1620,6 +2316,8 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 await _store_sent_files(update.effective_user.id, platform, url, delivered_lossless, sent)
             except Exception as exc:
                 note_job(False)
+                # The kind of failure only, in the log and to the person: the text
+                # of an error from these files would carry their path.
                 logger.warning("Delivering %s from the kept files failed (%s)", platform,
                                type(exc).__name__)
                 await status.set(context.bot,
@@ -1723,6 +2421,9 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
     return True
 
 
+# A file over the free ceiling (large_files.py): refused with its price
+# and the switch, or -- for somebody who has switched large files on --
+# fetched, charged once it is here, and sent. Returns whether it was sent.
 async def _large_download(update, context, status, lang, platform: str, url: str) -> bool:
     chat_id, user_id = update.effective_chat.id, update.effective_user.id
     free, per = large_files.FREE_MAX_MB, large_files.first_price()
@@ -1739,6 +2440,8 @@ async def _large_download(update, context, status, lang, platform: str, url: str
         await status.set(context.bot, i18n.t(lang, "large_files_no_credit", free=free, per=per, balance=balance))
         return False
 
+    # About to fetch up to LARGE_MAX_MB: kept deliveries give way first. After the
+    # refusals above, so that a person who is refused costs nobody their kept files.
     _make_room(large_files.LARGE_MAX_MB)
     room = min(large_files.LARGE_MAX_MB, LARGE_ROOM_MB)
     if not _disk_room(room):
@@ -1812,6 +2515,7 @@ async def _large_download(update, context, status, lang, platform: str, url: str
                 logger.warning("couldn't remove %s", path)
 
 
+# The "via @bot" line: the group's setting in a group chat, the person's own elsewhere.
 async def _credit_wanted(user_id: int) -> bool:
     group = _GROUP.get()
     if group is not None:
@@ -1861,6 +2565,10 @@ async def _handle_reddit(update: Update, context: ContextTypes.DEFAULT_TYPE, url
         if direct_img:
             try:
                 image = await net.fetch_bytes(direct_img)
+                # The cards go through the same switch as the downloads. A card is text
+                # rendered as an image, which is the content photo compression damages
+                # most visibly, so "lossless" meaning "except the ones with words on"
+                # would be the wrong kind of surprising.
                 await _reply_image_with_button(
                     update, context, image, "reddit", lang, "reddit", url, lossless)
                 await status.delete(context.bot)
@@ -1871,6 +2579,10 @@ async def _handle_reddit(update: Update, context: ContextTypes.DEFAULT_TYPE, url
         await _resolve_and_send(update, context, "reddit", url, status=status, lossless_override=lossless)
         return
 
+    # Text or link post -- render a card instead of just dumping the title.
+    # Card meta label ("upvotes") stays English -- Pillow's built-in bitmap
+    # font (cards.py) has no Cyrillic glyphs, so translating it would just
+    # draw missing-glyph boxes.
     title = post.get("title", "")
     selftext = post.get("selftext", "")
     body = title if not selftext else title + "\n\n" + selftext
@@ -1896,6 +2608,8 @@ async def _handle_twitter(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
 
     tweet = await platforms.fetch_tweet_syndication(url)
     if tweet:
+        # Card meta label ("likes") stays English -- see the Reddit card
+        # comment above re: Pillow's built-in font having no Cyrillic glyphs.
         user = tweet.get("user") or {}
         handle = user.get("screen_name")
         source = f"@{handle}" if handle else "Twitter/X"
@@ -1910,9 +2624,17 @@ async def _handle_twitter(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
         await _after_send(update, context, lang)
         return
 
+    # X blocked the fetch entirely -- don't error, just hand back the link
+    # rather than pretend this failed outright.
     await status.set(context.bot, i18n.t(lang, "twitter_fetch_failed_link", url=url))
 
 
+# What somebody who has run out is told.
+#
+# Three things, in this order: that there is a limit and it is not
+# personal, when it lifts, and -- only for people who have not already
+# given -- that donating moves it. Asking a donor to donate is how a
+# thank-you turns into a nag, and the ledger already knows.
 def _allowance_message(lang: str, allowance: dict) -> str:
     key = ("quota_hour" if allowance["scope"] == "hour" else "quota_day")
     text = i18n.t(lang, key, used=allowance[allowance["scope"]],
@@ -1928,15 +2650,29 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not detected:
         return
     platform, url = detected
+    # A group's quality cap (groups.py), on the platforms that go straight down the
+    # download path; Reddit and X read the post first, from the link as it is.
     group = _GROUP.get()
     if group is not None and platform not in ("reddit", "twitter"):
         url = _with_group_quality(url, group["quality"])
+    # Another link: the person's last delivery is no longer wanted, and goes now.
+    # The same link instead gives it its time again (delivery_cache.LIFE_SECONDS,
+    # 10 minutes by default). Before every check below,
+    # so that a link refused for any reason still counts as the latest one.
     found = delivery_cache.note_link(update.effective_user.id, platform, url)
     if found == delivery_cache.NOTED_AGAIN_CACHED:
+        # counts only: how often the same link comes back
         note_tap("link.again.cached")
     elif found == delivery_cache.NOTED_AGAIN_NOT_CACHED:
         note_tap("link.again.not_cached")
 
+    # The same person, in the same chat, sending the same link while a job they
+    # started from a link message for it is still queued or running: no new
+    # job, no allowance check, no record, no status message and no "busy" -- one
+    # 👌 on the copy (_answer_duplicate). The check and the mark are one
+    # synchronous stretch, nothing awaited between them, so that two copies
+    # handled at the same moment cannot both get through. Before everything
+    # below, which would each answer or charge for it.
     key = (update.effective_chat.id, update.effective_user.id, platform, url)
     if _already_in_flight(key):
         await _answer_duplicate(update)
@@ -1944,12 +2680,30 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
     stamp = _in_flight[key] = time.monotonic()
     spawned = False
     try:
+        # Asked once, here, for every platform. The gate used to live inside the
+        # video path only -- which covers Instagram, TikTok and the unadvertised site, and
+        # misses the paths that fetch an image and send it without ever reaching
+        # that function: a Pinterest pin, a Reddit image post and a Twitter photo
+        # set all sailed straight through a stopping bot. They are quicker
+        # than a video download, but "quick" is not the test: a redeploy lands
+        # whenever it lands, and a fetch that started ten seconds before it ends
+        # in silence exactly the same way.
         lang = await i18n.get_lang(update.effective_user.id, context)
         refusal = await refuse_new_work(lang, update.effective_user.id, update.effective_chat.id)
         if refusal:
             await update.message.reply_text(refusal)
             return
 
+        # A share of the day, per person. MAX_CONCURRENT_DOWNLOADS above stops
+        # the box falling over; this is the different problem of one person
+        # holding both of its slots all afternoon while everybody else queues
+        # behind them. Checked here rather than inside the download so a refused
+        # link costs one query instead of a fetch -- and here rather than in each
+        # of the three branches below, because the Reddit and Twitter paths cost
+        # the same fetches and used to be the way past a limit that only the
+        # video path enforced.
+        # Checked before the allowance, so a link refused for being one too many
+        # does not also count against the day's share.
         if _user_pending.get(update.effective_user.id, 0) >= MAX_PENDING_PER_USER:
             await update.message.reply_text(
                 i18n.t(lang, "download_queue_full", count=MAX_PENDING_PER_USER))
@@ -1972,9 +2726,15 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 await _resolve_and_send(update, context, platform, url)
 
+        # Returns straight away: the next link, and everybody else's, is read now
+        # rather than after this one has finished uploading.
         _spawn_download(context, update, work, in_flight=key)
         spawned = True
     finally:
+        # Every way out that did not start the job -- the refusal while stopping,
+        # the full queue, the allowance, an exception, a create_task that
+        # raised -- takes the mark back. A job that started clears its own
+        # (_spawn_download's finally).
         if not spawned:
             _clear_in_flight(key, stamp)
 
@@ -1985,6 +2745,8 @@ PICK_AUDIO = "a"
 PICK_BEST = "b"
 
 
+# The link, the title and length, and the qualities a card offered, under a short token the buttons
+# carry. The last PICK_MEMORY cards per person.
 def _remember_pick(context, platform: str, url: str, found: "resolvers.Choices") -> str:
     memory = context.user_data.setdefault("picks", {})
     while len(memory) >= PICK_MEMORY:
@@ -2004,6 +2766,7 @@ def _size_label(lang: str, size: int) -> str:
     return i18n.t(lang, "quality_size", mb=f"{mb:.1f}" if mb < 10 else f"{mb:.0f}")
 
 
+# The card's Best button: the quality, with the frame rate after it when over 30, and the size.
 def _best_label(lang: str, best: "tuple[int, int, int, bool]") -> str:
     quality, fps, size, free = best
     shown = f"{quality}p{fps if fps > 30 else ''}"
@@ -2044,6 +2807,8 @@ def _pick_caption(lang: str, found: "resolvers.Choices") -> str:
     return "\n".join(lines) + ("\n\n" if lines else "") + "\n\n".join(tail)
 
 
+# List the versions (`resolvers.choices`), then send the card -- with the picture when Telegram can
+# fetch it, as text otherwise -- or, when nothing is worth a choice, count the link and download it.
 async def _offer_choices(update: Update, context: ContextTypes.DEFAULT_TYPE, platform: str, url: str) -> None:
     lang = await i18n.get_lang(update.effective_user.id, context)
     status = await LiveMessage.reply_to(update.effective_message, i18n.t(lang, "fetching"))
@@ -2079,6 +2844,8 @@ def _parse_pick(data: str) -> "tuple[str, object] | None":
     return (token, int(wanted)) if wanted.isdigit() else None
 
 
+# A tap on a card: the same checks a pasted link gets (a pause for a redeploy, the queue, the daily
+# allowance), then that quality, downloaded and sent in reply to the card.
 async def pick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     user_id, chat_id = update.effective_user.id, update.effective_chat.id
@@ -2144,6 +2911,18 @@ async def _group_settings(chat_id: int) -> dict:
     return groups.normalize(await asyncio.to_thread(get_group_settings, chat_id))
 
 
+# ---- Group chats ----
+# Added to a group, the bot downloads the links people post there and sends what it gets to
+# the chat, following the group's settings (groups.py). It sees those links only if it may
+# read the group's messages: as an admin, or with privacy mode turned off for it in
+# @BotFather. When it can do neither, its greeting says so.
+#
+# Everything from a group chat goes through group_router, in its own handler group before
+# the private-chat handlers, and stops there: none of the private chat's answers ("that
+# doesn't look like a link", the feedback prompt, ...) is ever said to a whole group.
+#
+# The command a group message is ("settings"), "" for another bot's command
+# (/settings@OtherBot), or None for a message that is not a command.
 def _group_command(message) -> "str | None":
     text = (message.text or "") if message is not None else ""
     if not text.startswith("/"):
@@ -2154,6 +2933,7 @@ def _group_command(message) -> "str | None":
     return name.lower()
 
 
+# Whether the links people post here reach the bot. True when it cannot tell.
 async def _sees_group_messages(bot, chat_id: int) -> bool:
     if getattr(bot, "can_read_all_group_messages", False):
         return True
@@ -2172,6 +2952,7 @@ async def _is_group_admin(bot, chat_id: int, user_id: int) -> bool:
     return member.status in ("administrator", "creator")
 
 
+# The greeting when the bot is added, and the answer to /start and /help in a group.
 async def _group_hello(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     lang = await i18n.get_lang(user.id, context) if user is not None else "en"
@@ -2210,6 +2991,8 @@ async def group_settings_command(update: Update, context: ContextTypes.DEFAULT_T
     await update.effective_message.reply_text(text, reply_markup=markup)
 
 
+# A tap on a group's settings. Checked again here, not only when the screen was drawn:
+# whoever taps may not be whoever sent /settings.
 async def group_settings_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     chat = update.effective_chat
@@ -2239,13 +3022,20 @@ async def group_settings_callback(update: Update, context: ContextTypes.DEFAULT_
             raise
 
 
+# Every message from a group chat: /settings, /start and /help, links -- and silence for
+# everything else. Always ends the update here (ApplicationHandlerStop). An error is handed
+# to the error handler as a task of its own, so that it is reported like any other while
+# the update still stops here.
 async def group_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message, chat, user = update.effective_message, update.effective_chat, update.effective_user
     try:
         command = _group_command(message)
         if message is not None and message.migrate_from_chat_id:
+            # The group became a supergroup, which has an id of its own: its settings come along.
             await asyncio.to_thread(move_group_settings, message.migrate_from_chat_id, chat.id)
         elif command == "settings" and user is not None:
+            # Counted as having used the bot only for what they send to it: in a group the
+            # bot reads everybody's messages (shared_features.track_activity).
             note_active(context, user)
             await group_settings_command(update, context)
         elif command in ("start", "help"):
@@ -2276,6 +3066,8 @@ async def group_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     raise ApplicationHandlerStop
 
 
+# Added to a group: say hello and what it needs. Removed: forget the group's settings.
+# A channel: _channel_membership_changed.
 async def bot_membership_changed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     change = update.my_chat_member
     if change is not None and change.chat.type == "channel":
@@ -2292,14 +3084,28 @@ async def bot_membership_changed(update: Update, context: ContextTypes.DEFAULT_T
 
 CHANNEL_RIGHT_TEXTS = {"edit": "channel_right_edit", "post": "channel_right_post",
                        "delete": "channel_right_delete"}
+# ---- Channels ----
+# An admin of a channel, the bot puts what a link holds into the post itself (channels.py says how,
+# and why that way). Everything from a channel goes through channel_router, first in its handler
+# group, and stops there: a channel post carries no person, which every private-chat and group
+# handler assumes, and nothing the bot says anywhere else may ever land in a channel. Nor is a
+# failure said there -- every subscriber would read it: it is logged, and an unexpected one reaches
+# the error handler, which tells only private chats. The settings live in a private chat with the
+# bot: the admin who adds it gets them there at once, any admin later with /channels.
+#
+# How many of the bot's channels /channels asks Telegram about, newest settings first: one
+# getChatMember each, to show a person only the channels they run.
 CHANNELS_LISTED = 50
 
 
+# The channel's settings, and whether they are stored (False: the defaults, never saved).
 async def _channel_settings(chat_id: int) -> "tuple[dict, bool]":
     raw = await asyncio.to_thread(get_group_settings, chat_id)
     return channels.normalize(raw), channels.is_channel(raw)
 
 
+# (edit, post, delete): what the bot may do with the channel's posts; all False when Telegram
+# cannot say.
 async def _bot_rights(bot, chat_id: int) -> "tuple[bool, bool, bool]":
     try:
         member = await bot.get_chat_member(chat_id, bot.id)
@@ -2327,19 +3133,27 @@ async def _channel_title(bot, chat_id: int) -> str:
         return str(chat_id)
 
 
+# (platform, link) for a post the bot may put media into: text only -- a photo, video or file
+# of its own would be replaced -- not forwarded, which Telegram lets nobody edit, and with a link
+# to a site the bot knows.
 def _link_post(post) -> "tuple[str, str] | None":
     if post is None or not post.text or getattr(post, "forward_origin", None) is not None:
         return None
     return platforms.detect_platform(post.text)
 
 
+# Every update from a channel. A new post with a link gets its media, in a task of its own
+# (_channel_job); an edited post, and everything else, gets nothing. Always ends the update
+# here; an error goes to the error handler as a task of its own, as in group_router.
 async def channel_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    # None for an edit: edited posts are left alone
     post = update.channel_post
     try:
         detected = _link_post(post)
         if detected is not None:
             settings, stored = await _channel_settings(post.chat_id)
             if not stored:
+                # Added before 2.2.0, when nothing was saved: saved now, so that /channels lists it.
                 await asyncio.to_thread(set_group_settings, post.chat_id, settings)
             if settings["on"] and detected[0] in settings["platforms"]:
                 context.application.create_task(
@@ -2355,6 +3169,9 @@ async def channel_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     raise ApplicationHandlerStop
 
 
+# Channel posts being fetched now: work in progress for the soft stop (lifecycle.usage_here, a work
+# source registered in main()), which would not see them otherwise -- nobody is behind a channel post
+# to count as active -- and which a stop signal waits for (SIGTERM_WAIT_SECONDS).
 _channel_jobs = 0
 
 
@@ -2367,6 +3184,8 @@ async def _counted_channel_job(job) -> None:
         _channel_jobs -= 1
 
 
+# One link post: what the link holds, within the free size, put into the post or posted anew
+# (_put_into_channel). A link that gives nothing, or too much, leaves the post as it is.
 async def _channel_job(bot, post, platform: str, url: str, settings: dict) -> None:
     if lifecycle.is_draining():
         return
@@ -2409,6 +3228,8 @@ async def _channel_job(bot, post, platform: str, url: str, settings: dict) -> No
             _remove_files(paths)
 
 
+# A video's width, height and duration, so that Telegram does not draw it square; {} when it
+# could not be measured (see _send_media's shape_of).
 async def _video_shape(path: str, probing) -> dict:
     if probing.exhausted:
         return {}
@@ -2421,6 +3242,7 @@ async def _video_shape(path: str, probing) -> dict:
     return fields
 
 
+# One file, as the post's new media or as a member of an album.
 def _channel_media(item, handle, path: str, as_file: bool, caption=None, entities=None, shape=None):
     if as_file:
         return InputMediaDocument(handle, caption=caption, caption_entities=entities,
@@ -2432,6 +3254,7 @@ def _channel_media(item, handle, path: str, as_file: bool, caption=None, entitie
     return InputMediaPhoto(handle, caption=caption, caption_entities=entities)
 
 
+# One file posted on its own (an album needs two or more), silently.
 async def _post_one(bot, chat_id: int, item, handle, path: str, as_file: bool, caption, entities,
                     shape: dict) -> None:
     common = {"caption": caption, "caption_entities": entities, "disable_notification": True,
@@ -2445,11 +3268,15 @@ async def _post_one(bot, chat_id: int, item, handle, path: str, as_file: bool, c
         await bot.send_photo(chat_id, handle, **common)
 
 
+# What channels.plan says: the media edited into the post ("edit"), or posted anew, silently,
+# under the post's text, and the link post deleted ("repost"). None: the post stays as it is.
 async def _put_into_channel(bot, post, items_with_paths, settings: dict) -> "str | None":
     credit = None
     if settings["credit"] and BOT_USERNAME:
         credit = i18n.t(settings["lang"], "download_credit_caption", username=BOT_USERNAME)
     caption = channels.caption_for(post.text, credit)
+    # The post's own formatting and links stay. The credit line's @mention gets its entity here:
+    # Telegram finds none by itself in a text sent with entities.
     entities = list(post.entities or ())
     if caption != post.text:
         mention = "@" + BOT_USERNAME
@@ -2467,6 +3294,7 @@ async def _put_into_channel(bot, post, items_with_paths, settings: dict) -> "str
         return None
     as_file, probing = settings["as_file"], video.ProbeRun()
     with contextlib.ExitStack() as files:
+        # (item, path, open file, video shape, caption, entities): the caption on the first file only.
         parts = []
         for n, (item, path) in enumerate(items_with_paths):
             shape = await _video_shape(path, probing) if item.kind == "video" and not as_file else {}
@@ -2526,6 +3354,10 @@ async def _channel_screen(bot, lang: str, chat_id: int, settings: dict,
     return _channel_view(lang, chat_id, title, settings, await _bot_rights(bot, chat_id))
 
 
+# Added to a channel (a bot can only be added to one as an admin), its rights there changed,
+# or removed. Added or changed: the settings are saved, and whoever did it gets them in a private
+# chat -- if they have started the bot before, since Telegram lets a bot write only to them.
+# Nothing about them is kept. Removed: the settings go.
 async def _channel_membership_changed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     change = update.my_chat_member
     chat_id, now = change.chat.id, change.new_chat_member.status
@@ -2551,6 +3383,7 @@ async def _channel_membership_changed(update: Update, context: ContextTypes.DEFA
         logger.info("Added to a channel by somebody who never started the bot: /channels is there for them")
 
 
+# /channels in a private chat: the settings of the channels the bot is in that this person runs.
 async def channels_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat, user = update.effective_chat, update.effective_user
     if chat is None or chat.type != "private" or user is None:
@@ -2574,6 +3407,8 @@ async def channels_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                                               reply_markup=InlineKeyboardMarkup(rows))
 
 
+# A tap on a channel's settings, in a private chat. Checked with Telegram on every tap, not
+# only when the screen was drawn: admins come and go.
 async def channel_settings_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query, user, chat = update.callback_query, update.effective_user, update.effective_chat
     parsed = channels.parse(query.data or "")
@@ -2608,6 +3443,10 @@ async def channel_settings_callback(update: Update, context: ContextTypes.DEFAUL
             raise
 
 
+# Catches anything that isn't a recognized link and isn't a known
+# command -- registered last, so it only fires when nothing else already
+# handled the update. Silence here would just look like the bot ignored
+# them.
 async def unrecognized_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lang = await i18n.get_lang(update.effective_user.id, context)
     await update.message.reply_text(i18n.t(lang, "unrecognized_message"))
@@ -2618,6 +3457,13 @@ async def unknown_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(i18n.t(lang, "unknown_command"))
 
 
+# The shared erase button, and what only this bot holds on top of what it
+# erases: the person's kept delivery (delivery_cache.py), and the memory the
+# redo buttons read their links from. Their old buttons then answer "expired",
+# as they do after any restart. Done on the tap of "yes", before the erase
+# itself, so that even an erase that fails halfway leaves no file of theirs
+# here. forget_user also stops a download still in flight from being kept
+# when it lands.
 async def _delete_my_data_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     if query is not None and query.data == ERASE_PREFIX + "yes":
@@ -2629,6 +3475,9 @@ async def _delete_my_data_chosen(update: Update, context: ContextTypes.DEFAULT_T
 
 async def _post_init(application):
     await tune_runtime(application)
+    # Which download routes were working when this container's predecessor
+    # stopped. Without it a bot that redeploys several times a day re-learns
+    # that a dead service is dead every single time, at a user's expense.
     try:
         resolvers.load(await asyncio.to_thread(load_provider_health))
     except Exception:
@@ -2656,6 +3505,10 @@ async def _post_init(application):
         task.add_done_callback(_background.discard)
 
 
+# How often a kept delivery that has run out of time is found and deleted. A
+# delivery lives DBOT_CACHE_SECONDS from its last use; this is only how late
+# after that its files may still be on the disk. take() looks at the time too, so
+# a late sweep never serves an expired one.
 DELIVERY_CACHE_SWEEP_SECONDS = 15
 
 
@@ -2666,6 +3519,9 @@ async def _sweep_delivery_cache(_context=None) -> None:
         logger.warning("The delivery cache sweep failed (%s)", type(exc).__name__)
 
 
+# In the background, as the bot starts: an API id and hash that are set
+# but wrong turn large files off here -- no switch, 48 MB, as if they were
+# not set -- instead of failing the first person who asks for one.
 async def _check_big_files() -> None:
     if await big_files.verify() or big_files.VERIFIED is not False:
         return
@@ -2677,9 +3533,12 @@ _background: set = set()
 
 
 async def _post_stop(application):
+    # Before the pool closes: this is the one write that would otherwise lose
+    # a whole flush interval of "this route just started failing".
     await _flush_provider_health()
     await net.close_client()
     await big_files.close()
+    # Before flush_on_shutdown, which closes the pool lifecycle writes through.
     await lifecycle.on_stop(application)
     await flush_on_shutdown(application)
 
@@ -2703,9 +3562,30 @@ def main():
     lifecycle.add_work_source("channel post(s)", lambda: _channel_jobs)
     app.add_error_handler(error_handler)
     attach_problem_reports(app)
+    # ---- the handlers that run before everything else ----
+    # ONE GROUP EACH, and that is the whole point. python-telegram-bot runs
+    # at most ONE handler per group: the first whose filter matches wins and
+    # the rest of that group is skipped. track_activity is a TypeHandler on
+    # Update, so it matches every update there is -- which meant that for as
+    # long as these shared a group, it won every time and nothing else here
+    # ever ran. Separate groups, in the order they have to happen in.
     app.add_handler(TypeHandler(Update, track_activity), group=-4)
+    # Counted first, then throttled: somebody who floods is still somebody
+    # who was here, and /status is supposed to say so.
     attach_flood_gate(app, ADMIN_IDS)
+    # The 220 ⚡ gift: /gift and the offer's button claim it, and the first message
+    # while it is open gets the offer (see attach_promo_claim). Its own group, after the flood gate's.
     attach_promo_claim(app)
+    # Runs after track_activity but before every other handler -- a no-op
+    # unless /feedback or a "Custom" donate button has just asked for
+    # something to be typed, in which case it takes the answer and stops it
+    # from also being treated as a link (see awaited_text_received's
+    # docstring).
+    # Group chats first in the same handler group: python-telegram-bot runs the first
+    # handler that matches, so a group message reaches group_router and never the
+    # private-chat prompt-taker below it (see group_router).
+    # Channels before groups, and for the same reason: a channel's posts reach channel_router and
+    # stop there (see channel_router).
     app.add_handler(MessageHandler(filters.ChatType.CHANNEL, channel_router), group=-1)
     app.add_handler(MessageHandler(filters.ChatType.GROUPS, group_router), group=-1)
     app.add_handler(MessageHandler((filters.TEXT | filters.REPLY) & ~filters.COMMAND,
@@ -2729,9 +3609,13 @@ def main():
     app.add_handler(CommandHandler("disclaimer", disclaimer_command))
     app.add_handler(CallbackQueryHandler(note_callback, pattern="^" + NOTE_PREFIX))
     app.add_handler(CommandHandler("lossless", lossless_toggle))
+    # operator-only
     app.add_handler(CommandHandler("dbdump", dbdump_command))
+    # operator-only
     app.add_handler(CommandHandler("messageas", messageas_command))
+    # operator-only
     app.add_handler(CommandHandler("status", status_command))
+    # operator-only
     app.add_handler(CommandHandler("providers", providers_command))
     app.add_handler(CallbackQueryHandler(caption_toggle_callback, pattern="^caption:"))
     app.add_handler(CallbackQueryHandler(lossless_toggle_callback, pattern="^lossless:"))
@@ -2743,9 +3627,14 @@ def main():
     app.add_handler(CallbackQueryHandler(language_chosen, pattern="^setlang:"))
     app.add_handler(CommandHandler("language", language_command))
 
+    # ---- language: /en, /uz, /rus -- pick at first /start, change anytime ----
     app.add_handler(CommandHandler("en", set_language_en))
     app.add_handler(CommandHandler("uz", set_language_uz))
     app.add_handler(CommandHandler("rus", set_language_rus))
+    # ---- what the bot keeps, what it may be used for, and the erase button.
+    # Standalone for the same reason the language switches are: somebody who
+    # wants to know what is held on them, or wants it gone, should not have to
+    # finish whatever they were doing first. ----
     app.add_handler(CommandHandler("privacy", privacy_command))
     app.add_handler(CommandHandler("terms", terms_command))
     app.add_handler(CommandHandler("paysupport", paysupport_command))
@@ -2754,6 +3643,7 @@ def main():
     app.add_handler(CallbackQueryHandler(_delete_my_data_chosen, pattern="^" + ERASE_PREFIX))
     app.add_handler(MessageHandler(filters.TEXT & filters.Regex(platforms.ANY_LINK_RE), handle_link))
 
+    # ---- donations (Telegram Stars) -- this bot's only Stars usage ----
     app.add_handler(CommandHandler("balance", balance_command))
     app.add_handler(CommandHandler("donate", donate_command))
     app.add_handler(CallbackQueryHandler(donate_amount_chosen, pattern="^donate:"))
@@ -2762,10 +3652,18 @@ def main():
     app.add_handler(PreCheckoutQueryHandler(donation_precheckout_callback))
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, donation_payment_callback))
 
+    # Both registered last, so every real handler above gets first shot.
     app.add_handler(MessageHandler(filters.COMMAND, unknown_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, unrecognized_message))
 
+    # ManagerBot's link: heartbeats, crash/donation events, and the queue it
+    # uses to run this bot's operator-only commands remotely. Never raises --
+    # with no shared database reachable the bot just runs on its own.
     family_link.attach(app, BOT_NAME, "DownloaderBot", START_TIME)
+    # One extra bus command, registered here rather than in family_link.py:
+    # only this bot has download routes to probe, and family_link.py has to
+    # stay byte-identical across all five. The dispatcher looks COMMANDS up
+    # per command, so adding to it after import is enough.
     family_link.COMMANDS["probe"] = _bus_probe
     family_link.COMMAND_HELP["probe"] = (
         "probe [platform|url ...] -- try every download route from in here")
@@ -2778,6 +3676,10 @@ def main():
     attach_maintenance(app)
 
     logger.info("Bot starting (polling)...")
+    # A 30-second long poll is the same latency as the default 10 -- Telegram
+    # answers the moment an update exists -- for a third of the HTTP requests.
+    # allowed_updates lists every kind this bot has a handler for, so Telegram
+    # stops sending the rest rather than this process parsing and dropping it.
     app.run_polling(**lifecycle.polling_kwargs(
         timeout=POLL_TIMEOUT,
         allowed_updates=[Update.MESSAGE, Update.CALLBACK_QUERY, Update.PRE_CHECKOUT_QUERY,

@@ -1,3 +1,14 @@
+# The Telegram side of a conversion job.
+#
+# jobs.py decides what happens -- when credit is taken, when it goes back, who
+# is told. This file is how it is said: the status message a person watches,
+# the file they receive, the sentence that explains a failure, and the message the operator gets when the bot is at fault.
+#
+# Kept out of bot.py for two reasons. bot.py is already the file every handler
+# lives in, and this is not a handler: it runs in a background task long after
+# the button that started it was answered. And it takes its dependencies in
+# its constructor -- the application, the admin ids, the caption builder --
+# so nothing here imports bot.py and nothing can go round in a circle.
 from __future__ import annotations
 
 import asyncio
@@ -27,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 BOT_LABEL = os.environ.get("FAMILY_LABEL") or "ConvertBot"
 
+# Which process a paid conversion in flight belongs to -- see jobs.HOLD_STALE_S.
 PROCESS_ID = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:6]}"
 
 
@@ -34,10 +46,14 @@ def _upper(ext: str) -> str:
     return (ext or "?").upper()
 
 
+# The job's target as the person is told it: PNG, or "Searchable PDF" for
+# the pseudo-target ocrpdf, never the pseudo-extension itself.
 def _target(job: jobs.Job, lang: str | None = None) -> str:
     return i18n.target_label(lang or job.lang, job.target_ext)
 
 
+# "png->pdf", for the credit ledger and the in-flight record, which the
+# person can read in /balance: the pseudo-target ocrpdf is written out.
 def _pair(job: jobs.Job) -> str:
     target = "searchable-pdf" if job.target_ext == "ocrpdf" else job.target_ext
     return f"{job.src_ext}->{target}"
@@ -46,17 +62,25 @@ def _pair(job: jobs.Job) -> str:
 BAR_CELLS = 10
 
 
+# ---- The status card: one message, redrawn while the person waits ----
+#
+# Ten cells and the percentage. Never 100% before the work is done: a
+# full bar with the file still to come reads as a hang.
 def progress_bar(fraction: float) -> str:
     fraction = max(0.0, min(fraction, 0.99))
     filled = int(fraction * BAR_CELLS + 0.5)
     return "🟩" * filled + "⬜" * (BAR_CELLS - filled) + f" {int(fraction * 100)}%"
 
 
+# 0:07, 1:42, 12:05 -- a waiting time somebody can read at a glance.
 def clock(seconds: float) -> str:
     seconds = max(0, int(seconds))
     return f"{seconds // 60}:{seconds % 60:02d}"
 
 
+# Seconds still to go, from the rate so far -- or None until there is a
+# rate worth believing: a guess from the first second is noise, and a
+# number that swings wildly is worse than no number.
 def time_left(done: float, total: float, elapsed: float) -> float | None:
     if not total or done <= 0 or elapsed < 3:
         return None
@@ -89,6 +113,7 @@ def status_card(lang: str, job: jobs.Job, now: float | None = None) -> str:
     return "\n".join(lines)
 
 
+# The same card for a file arriving, before there is a conversion.
 def download_card(lang: str, done: int, total: int, elapsed: float) -> str:
     lines = [i18n.t(lang, "card_downloading")]
     if total:
@@ -105,6 +130,18 @@ def _megabytes(size: int) -> str:
     return f"{size / 1024 / 1024:.1f} MB"
 
 
+# What the converted file is called when it arrives.
+#
+# Every result used to be `converted.pdf`. Convert three documents and a
+# phone downloads `converted.pdf`, `converted (1).pdf`, `converted (2).pdf`
+# -- or, on a client that overwrites rather than numbering, one file three
+# times. Asked for: a unique name for every result, for example from the date and time of the conversion.
+#
+# So it carries the moment it was made, to the second, in an order that
+# sorts: `converted_2026-09-13_235812.pdf`. UTC, because the container has
+# no idea what time it is where the person reading the name is, and a name
+# that claims a local time it guessed is worse than one that does not
+# claim one.
 def result_filename(path) -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M%S")
     return f"converted_{stamp}{Path(path).suffix}"
@@ -126,11 +163,17 @@ class ConvertRunner(jobs.Runner):
         return self.upload_dir
 
 
+    # ---- the status message --------------------------------------------
     def stop_keyboard(self, job: jobs.Job) -> InlineKeyboardMarkup:
         key = "job_stop_button" if job.state == "running" else "job_stop_button_queued"
         return InlineKeyboardMarkup([[InlineKeyboardButton(
             i18n.t(job.lang, key), callback_data=f"convstop:{job.id}")]])
 
+    # Rewrite the conversion's one status message. When something newer is
+    # below it -- a progress note, or the person writing -- it moves to the
+    # bottom as a new message, and the copy left above is deleted: two
+    # status messages for one conversion, one of them frozen, is exactly
+    # what this card exists to avoid.
     async def _status(self, job: jobs.Job, text: str, markup=None) -> None:
         live = job.extra.get("status_live")
         if live is None and job.extra.get("status_message") is not None:
@@ -153,6 +196,7 @@ class ConvertRunner(jobs.Runner):
             logger.debug("Could not update the status of conversion %s", job.id, exc_info=True)
 
 
+    # ---- the policy's hooks --------------------------------------------
     async def refuse_start(self, job: jobs.Job) -> bool:
         return lifecycle.is_paused()
 
@@ -174,6 +218,7 @@ class ConvertRunner(jobs.Runner):
             text = i18n.t(job.lang, "job_starting", src=_upper(job.src_ext), target=_target(job))
         await self._status(job, text, self.stop_keyboard(job))
 
+    # The live status, redrawn only when what it says has changed.
     async def card(self, job: jobs.Job) -> None:
         text = status_card(job.lang, job)
         if text == job.extra.get("card_text"):
@@ -182,6 +227,9 @@ class ConvertRunner(jobs.Runner):
         stopping = job.extra.get("stage") != "sending"
         await self._status(job, text, self.stop_keyboard(job) if stopping else None)
 
+    # A new message, not an edit: an edit arrives silently, and the point
+    # is that somebody who has waited two minutes hears about it. Sent under
+    # the status line, which is then moved below it for the ending.
     async def progress(self, job: jobs.Job, stage: int, stages: int, elapsed_s: float,
                        next_s, limit_s: int) -> None:
         def minutes(seconds: float) -> int:
@@ -194,6 +242,8 @@ class ConvertRunner(jobs.Runner):
             text = i18n.t(job.lang, "job_progress_last", elapsed=minutes(elapsed_s),
                           last=minutes(limit_s - elapsed_s))
         try:
+            # Not a reply to the status card: the card moves below this note
+            # on its next redraw, and the copy this would quote is deleted.
             sent = await self.bot.send_message(chat_id=job.chat_id, text=text)
             live_message.bump(sent.chat_id, sent.message_id)
         except Exception:
@@ -205,6 +255,10 @@ class ConvertRunner(jobs.Runner):
             balance = await asyncio.to_thread(family_link.star_balance, job.user_id)
             caption += "\n\n" + i18n.t(job.lang, "balance_left_line", balance=balance)
         if outcome.bytes > jobs.SEND_LIMIT_BYTES and not jobs.LOCAL_BOT_API:
+            # Over what the Bot API may send, so over MTProto instead. jobs.py
+            # only lets a result this size through when that route exists
+            # for this chat; if it has gone down since, this raises and the
+            # job ends as a failed send, refunded.
             def sending(done, total):
                 job.extra["progress"] = (done, total)
 
@@ -216,6 +270,8 @@ class ConvertRunner(jobs.Runner):
                                           result_filename(outcome.path), caption, progress=sending,
                                           waiting=waiting)
             return
+        # Streamed from disk rather than read into memory: the result of a
+        # large conversion should never have to exist in the bot's process.
         with open(outcome.path, "rb") as handle:
             await self.bot.send_document(
                 chat_id=job.chat_id, document=handle, filename=result_filename(outcome.path),
@@ -225,6 +281,7 @@ class ConvertRunner(jobs.Runner):
         note_job(True)
         await self._status(job, i18n.t(job.lang, "job_done", src=_upper(job.src_ext),
                                        target=_target(job)))
+        # After the person's line, and never in its way: a statistic must not cost them their result.
         try:
             note_stat("conversion", f"{formats.normalise(job.src_ext)}>{formats.normalise(job.target_ext)}")
         except Exception:
@@ -242,6 +299,9 @@ class ConvertRunner(jobs.Runner):
     async def release(self, job: jobs.Job) -> str:
         return await asyncio.to_thread(db.release_conversion, job.id)
 
+    # Stamp this process's paid conversions, and give back the credit of
+    # any whose process was killed before it could. Returns how many were
+    # given back. Called every jobs.HOLD_TOUCH_S.
     async def keep_alive_and_recover(self) -> int:
         await asyncio.to_thread(db.touch_conversions, PROCESS_ID)
         lost = await asyncio.to_thread(db.claim_orphaned_conversions, PROCESS_ID, jobs.HOLD_STALE_S)
@@ -312,14 +372,27 @@ class ConvertRunner(jobs.Runner):
         text = i18n.t(lang, key, **fields)
         if refunded_to is not None:
             text += "\n\n" + i18n.t(lang, "job_refunded_line", price=job.price, balance=refunded_to)
+        # The code, and an incident the operator's alert and this log line carry
+        # too, so a report from this person meets both.
         code = problems.JOB_ENDINGS.get(kind, "CV-CRASH")
         incident = job.extra.setdefault("incident", problems.new_incident())
         logger.info("Conversion %s ended %s (%s, incident %s): %s", job.id, kind, code, incident, detail)
         await self._status(job, text + problems.code_line(code),
                            report_markup(lang, code, incident, chat_id=job.chat_id))
 
+    # Straight to the operator, from this bot, in English.
+    #
+    # Sent directly rather than only through family.events, because the
+    # family log is read by ManagerBot from the shared database and a
+    # TestBot on a laptop writes to a local one -- so an event alone would
+    # reach nobody from exactly the place where testing happens. It is still
+    # recorded as an info event, which ManagerBot does not forward, so in production the operator gets one message rather than two; if no admin
+    # can be reached directly it is raised as a warning instead, which
+    # ManagerBot does forward.
     async def alert(self, job: jobs.Job, kind: str, detail: str, elapsed: float, refunded_to) -> None:
         limit = jobs.job_limit(job)
+        # What failed and what it cost to run -- never who it happened to.
+        # No user details go into anything sent to the operator: no id, no username, and no person's balance.
         credit = (f"{job.price} ⚡ back to the balance" if refunded_to is not None
                   else ("free conversion, nothing to refund" if not job.price else "not refunded"))
         text = (f"⚠️ {BOT_LABEL}: a conversion failed ({kind})\n"

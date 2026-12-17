@@ -1,3 +1,39 @@
+# StickerBot in group chats, and retagging a sticker by replying to it (2.2.0).
+#
+# 2026-10-28: added to a group chat, the bot lists the sticker packs the members of that group
+# may edit; to add an image or sticker, a member replies to that media with a command. And, so
+# that nobody's packs are shown against their will, each pack has a switch: private (the
+# default) or public. A private pack is answered in a group with a no-access reply; for others to
+# edit it, its co-edit link can be posted to the group, and everyone who opens it can edit there.
+#
+# How that works here:
+#   * A pack is private unless its creator turns it public (/mypacks -> the pack -> 🌐).
+#   * The Bot API cannot list a group's members, so the bot learns them as they use it: each
+#     command sent to it in a group notes the sender as a member (db.group_members, pruned
+#     after ACTIVITY_RETENTION_DAYS, forgotten when they leave or the bot does).
+#   * /packs lists the public packs whose creator or a co-editor is such a member, numbered.
+#   * Reply to a picture, GIF, video or sticker with /add <number> (or /add <pack link>): it
+#     goes into that pack, if the sender may add to it -- its creator or a co-editor anywhere,
+#     anybody in a group where the pack is listed. Anyone else is told they have no access.
+#     /add on its own uses the pack the sender last added to in this group.
+#   * A private pack's co-edit link, posted in the group, makes everybody who opens it a
+#     co-editor: from then on they can add to it there too.
+#   * Nothing is ever deleted from a group (2026-10-28: the pack's creator can delete through Telegram's own interface, so deleting stays off in groups). /add on a
+#     sticker that is already in the pack asks whether to add it again, and says that only the
+#     pack's creator deletes stickers (ask_add_again). In a private chat the same question
+#     answers anybody who sends such a sticker; whoever may delete there (the creator, or a co-editor the creator allows) gets "Remove it" in place of "Don't add".
+#   * In a group, /emoji 😎 as a reply to a sticker changes that sticker's emoji; a reply to the
+#     bot's "Added" message needs only the emoji. /emoji alone, as a reply (a tap in the command
+#     menu sends it at once), is answered with a request for the emoji as a reply to that
+#     answer. In a private chat an emoji alone, as a reply to a sticker, does it too.
+#
+# In privacy mode (the default) a bot in a group sees only commands, replies to its own
+# messages and service messages, which is all of the above needs. It does not see a reply to
+# somebody else's sticker, which is why a sticker there is pointed at with /emoji.
+#
+# Everything from a group chat goes through group_router, in a handler group of its own
+# before the private chat's, and stops there: nothing meant for a private chat is ever said
+# to a whole group.
 import asyncio
 import logging
 
@@ -33,6 +69,8 @@ GROUP_COMMANDS = [
 ]
 
 
+# ("add", ["2"]) from "/add@ThisBot 2"; ("", []) for another bot's command; None for a
+# message that is not a command.
 def _command(message, bot_username: "str | None") -> "tuple[str, list[str]] | None":
     text = (message.text or "") if message is not None else ""
     if not text.startswith("/"):
@@ -44,6 +82,8 @@ def _command(message, bot_username: "str | None") -> "tuple[str, list[str]] | No
     return name.lower(), words[1:]
 
 
+# The message `message` replies to -- not a forum topic's first message, which every
+# message in a topic replies to without anyone choosing it.
 def _target(message):
     reply = getattr(message, "reply_to_message", None)
     if reply is None or getattr(reply, "forum_topic_created", None) is not None:
@@ -55,6 +95,10 @@ def _sent_by(message, user_id: int) -> bool:
     return getattr(getattr(message, "from_user", None), "id", None) == user_id
 
 
+# Note the sender as a member of this group, and turn any invitation of their
+# @username into co-editing (db.claim_invites): somebody invited who only ever uses the
+# bot in a group has to be let in there too. Also counts them as having used the bot: in a
+# group only what somebody sends to the bot does (shared_features.note_active).
 async def _note_member(context, chat_id: int, user) -> None:
     note_active(context, user)
     try:
@@ -69,6 +113,9 @@ def _convert_keyboard():
     return InlineKeyboardMarkup([row]) if row else None
 
 
+# ---------- changing a sticker's emoji (private chats and groups) ----------
+#
+# Whether this person may change emoji in `pack_name`; told why not when they may not.
 async def _may_retag(message, lang: str, pack_name: str, user_id: int, chat_id: "int | None") -> bool:
     access = await asyncio.to_thread(pack_access, pack_name, user_id, chat_id)
     if access is None:
@@ -80,6 +127,8 @@ async def _may_retag(message, lang: str, pack_name: str, user_id: int, chat_id: 
     return True
 
 
+# Retag the sticker `target` stands for (sticker_ops.sticker_of) with the emoji in
+# `text`, if the sender may edit its pack. `chat_id` is the group, for public packs.
 async def change_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE, target, text: str,
                        chat_id: "int | None" = None) -> None:
     message, user = update.effective_message, update.effective_user
@@ -100,6 +149,10 @@ async def change_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE, targe
     await message.reply_text(i18n.t(lang, "retagged_success", emojis=" ".join(emojis)))
 
 
+# /emoji with no emoji, as a reply to a sticker -- which is how a tap in the command menu
+# sends it. Answers with a request for the emoji, as a reply to that answer: a reply to the
+# bot's own message is what the bot sees in a group, and the answer is remembered as standing
+# for the sticker (sticker_ops). False when `target` stands for no sticker.
 async def ask_for_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE, target,
                         chat_id: "int | None" = None) -> bool:
     found = sticker_ops.sticker_of(target)
@@ -113,6 +166,7 @@ async def ask_for_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE, targ
     return True
 
 
+# ---------- the group commands ----------
 async def _packs_text(lang: str, chat_id: int) -> str:
     packs = await asyncio.to_thread(group_packs, chat_id)
     if not packs:
@@ -129,6 +183,8 @@ async def packs_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await update.effective_message.reply_text(await _packs_text(lang, chat.id), link_preview_options=NO_PREVIEW)
 
 
+# The greeting when the bot is added, and /start and /help in a group: what it does
+# here, then the packs this group can add to.
 async def hello(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat, user = update.effective_chat, update.effective_user
     lang = await i18n.get_lang(user.id, context) if user is not None else "en"
@@ -138,10 +194,14 @@ async def hello(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await context.bot.send_message(chat.id, text, link_preview_options=NO_PREVIEW)
 
 
+# The pack an /add means: a number from /packs, a pack link or name, or -- with
+# nothing -- the one this person last added to here, or the group's only pack.
 async def _chosen_pack(context, chat_id: int, user_id: int, args: "list[str]") -> "str | None":
     if args:
         wanted = " ".join(args).strip()
         if wanted.isdecimal():
+            # Listed again rather than remembered: the same order /packs showed, and
+            # still right after a restart.
             packs = await asyncio.to_thread(group_packs, chat_id)
             number = int(wanted)
             return packs[number - 1][0] if 1 <= number <= len(packs) else None
@@ -181,6 +241,7 @@ async def add_command(update: Update, context: ContextTypes.DEFAULT_TYPE, args: 
         await ask_add_again(update, context, lang, pack_name, access["title"], kind, file_id, in_group=True)
         return
     if kind == "video":
+        # An encode outlasts a shutdown's grace period; see bot.py's receive_video_media.
         refusal = await refuse_new_work(lang, user.id, chat.id)
         if refusal:
             await message.reply_text(refusal)
@@ -191,6 +252,9 @@ async def add_command(update: Update, context: ContextTypes.DEFAULT_TYPE, args: 
                     access["title"], source_id=target.message_id)
 
 
+# Download, convert and add one picture, clip or sticker to `pack_name`, on its creator's behalf. `working` is the bot's own "⏳" message, which becomes the result: "Added as #N", or
+# why not. It and the message the media came in (`source_id`) are remembered as standing
+# for the new sticker. Returns the new sticker's file id, or None when it failed.
 async def add_media(context, lang: str, chat_id: int, working, kind: str, file_id: str, pack_name: str,
                     owner_id: int, title: str, source_id: "int | None" = None) -> "str | None":
     try:
@@ -206,6 +270,8 @@ async def add_media(context, lang: str, chat_id: int, working, kind: str, file_i
         await working.edit_text(i18n.t(lang, "video_convert_failed_redirect", error=exc),
                                 reply_markup=_convert_keyboard())
         return None
+    # A file past Telegram's 20 MB limit for bots is a limit, not a failure of the add: it is said
+    # plainly, with no crash report and no Telegram error (sticker_ops.TooBigToFetch).
     except sticker_ops.TooBigToFetch:
         await working.edit_text(sticker_ops.too_big_note(lang))
         return None
@@ -221,9 +287,18 @@ async def add_media(context, lang: str, chat_id: int, working, kind: str, file_i
     return new_id
 
 
+# ---------- a sticker that is already in the pack ----------
+#
+# 2026-10-28: a sticker that is already in the pack is answered with that fact and a question --
+# add it again or not -- and, in a group chat, a note that only the creator deletes stickers. The
+# same goes by default for somebody filling someone else's pack, unless the creator lets the link
+# grant delete rights.
 DUP_PREFIX = "dup:"
 
 
+# Answer a sticker that is already in `pack_name` with a question and two buttons only the
+# sender can use: "Add again" and "Remove it" for whoever may delete (`can_remove`: the creator, or a co-editor the creator allows -- the same day: a question with a button each for duplicating and removing); "Add again" and "Don't add", with the reminder that only the pack's creator deletes, for anyone else, and for everybody in a group. bot.py's
+# already_in_pack_chosen answers the taps.
 async def ask_add_again(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str, pack_name: str,
                         title: str, kind: str, file_id: str, in_group: bool, can_remove: bool = False) -> None:
     message, user, chat = update.effective_message, update.effective_user, update.effective_chat
@@ -239,6 +314,9 @@ async def ask_add_again(update: Update, context: ContextTypes.DEFAULT_TYPE, lang
     await message.reply_text(i18n.t(lang, key, title=title), reply_markup=keyboard)
 
 
+# "Add again" was tapped (bot.py's already_in_pack_chosen, which checked who tapped): the
+# access is checked again, for somebody removed from the pack since, and the question
+# becomes the "Added" reply.
 async def add_again(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str, asked: dict) -> None:
     query, user = update.callback_query, update.effective_user
     access = await asyncio.to_thread(pack_access, asked["pack"], user.id, asked["chat"] if asked["group"] else None)
@@ -257,10 +335,12 @@ async def add_again(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: st
     new_id = await add_media(context, lang, asked["chat"], query.message, asked["kind"], asked["file_id"],
                              asked["pack"], access["owner_id"], access["title"])
     if new_id and not asked["group"] and context.user_data.get("target_pack") == asked["pack"]:
+        # The pack being filled in this chat: an emoji sent next retags this copy.
         context.user_data["last_sticker_id"] = new_id
         context.user_data["sticker_count"] = context.user_data.get("sticker_count", 0) + 1
 
 
+# /emoji 😎, as a reply to a sticker or to an "Added" message (/emoji alone: ask_for_emoji).
 async def emoji_command(update: Update, context: ContextTypes.DEFAULT_TYPE, args: "list[str]",
                         chat_id: "int | None") -> None:
     message, user = update.effective_message, update.effective_user
@@ -275,10 +355,17 @@ async def emoji_command(update: Update, context: ContextTypes.DEFAULT_TYPE, args
     await change_emoji(update, context, target, text, chat_id)
 
 
+# ---------- the router, and joining and leaving ----------
+#
+# Every message from a group chat. Always ends the update here
+# (ApplicationHandlerStop); an error is handed to the error handler as a task of its own,
+# so that it is reported like any other while the update still stops here.
 async def group_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message, chat, user = update.effective_message, update.effective_chat, update.effective_user
     try:
         if message is not None and message.migrate_from_chat_id:
+            # The group became a supergroup, which has an id of its own: who uses the bot
+            # there comes along.
             await asyncio.to_thread(move_group, message.migrate_from_chat_id, chat.id)
         elif message is None or user is None:
             pass
@@ -302,6 +389,9 @@ async def group_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                 elif name in ("start", "help"):
                     await hello(update, context)
             else:
+                # An emoji alone counts only as a reply to the bot's own message. A group that
+                # makes the bot an admin shows it every message, and an emoji under somebody's
+                # sticker there is a reaction, not a request (/emoji is how to ask for that).
                 target = _target(message)
                 text = message.text or ""
                 if (target is not None and _sent_by(target, context.bot.id)
@@ -319,6 +409,7 @@ async def group_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     raise ApplicationHandlerStop
 
 
+# Added to a group: say hello, with its packs. Removed: forget the group.
 async def bot_membership_changed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     change = update.my_chat_member
     if change is None or change.chat.type not in GROUP_TYPES:

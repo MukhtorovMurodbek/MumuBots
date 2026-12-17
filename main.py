@@ -1,4 +1,25 @@
 #!/usr/bin/env python3
+# Every bot in the family: in one process (the default), or one process each.
+#
+# python main.py                  run every bot that has a token set, in this one process
+# python main.py sticker anon     run only these (same as BOTS=sticker,anon)
+# python main.py --separate       run each bot in a process of its own (same as
+#                                 MUMU_PROCESSES=separate); words pick the bots here too
+# python main.py --check          load every bot, prove they are kept apart, run one conversion, exit
+# python main.py --list           which bots exist and which have a token
+# python main.py --module KEY ... run one module as a program of its own (the conversion
+#                                 worker and the big-file transfer are started this way)
+#
+# Each bot is loaded as a package of its own, so `import db` inside it means its
+# own db. The code lives in bots/: bots/convert_bot/jobs.py is ConvertBot's `jobs`
+# (key `convert_bot.jobs`), and shared/family_link.py (key `family_link`) is
+# a module every bot gets a copy of. index() finds them; a bot's modules are its
+# own folder's plus the shared ones, and only the ones a bot imports are ever
+# compiled.
+#
+# With --separate this process is only a supervisor: it loads no bot code, starts
+# `main.py <bot>` once per bot, restarts one that fails (after 5 s, then longer,
+# up to 5 minutes) while the others carry on, and passes a stop on to all of them.
 from __future__ import annotations
 
 import asyncio
@@ -30,8 +51,13 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parent
 
+# How long a stop signal waits for the bots before the process ends anyway. Each bot waits up to
+# DEPLOY_SIGTERM_WAIT_SECONDS (60) for its work in progress first, and the host kills the process
+# after its draining window (railway.json: 120), so this sits between the two.
 DRAIN_SECONDS = float(os.environ.get("UNIFIED_DRAIN_SECONDS") or 90)
 
+# The exit code a soft stop asks for (lifecycle.soft_stop): 0 stays down under an on-failure restart
+# policy, 1 is started again. A module of its own so every bot's lifecycle -- each a copy -- sees one.
 FAMILY_PROCESS = sys.modules.setdefault("family_process", types.ModuleType("family_process"))
 if not hasattr(FAMILY_PROCESS, "exit_code"):
     FAMILY_PROCESS.exit_code = 0
@@ -55,6 +81,7 @@ BOTS = (
     ("anon_bot", "AnonBot", "ABOT"),
     ("manager_bot", "ManagerBot", "MBOT"),
 )
+# ManagerBot is private: no donations, no /cancel, no translations.
 NOT_FOR = {"manager_bot": {"shared_features"}}
 
 CODE = ROOT / "bots"
@@ -62,6 +89,9 @@ SHARED = ROOT / "shared"
 _INDEX: dict[str, Path] = {}
 
 
+# Every module's key and file: shared/x.py (or shared/security/x.py) is `x`, bots/<bot>_bot/x.py is `<bot>_bot.x`.
+# Each bot gets its own copy of every module it uses (see _BotFinder), so the keys are not
+# importable on their own.
 def index() -> dict[str, Path]:
     if not _INDEX:
         for path in sorted(CODE.glob("*_bot/*.py")):
@@ -108,6 +138,9 @@ class Bot:
     state: str = "new"
     problem: str = ""
     data_key: bool = False
+    # Kept apart per bot in one process: the threads its blocking work runs on,
+    # the asyncio tasks it started (so a restart can end them all), and how often
+    # in a row it has failed to load or start (how long the next try waits).
     executor: ThreadPoolExecutor | None = None
     tasks: weakref.WeakSet = field(default_factory=weakref.WeakSet)
     failures: int = 0
@@ -125,6 +158,7 @@ class Bot:
     def token_set(self) -> bool:
         return bool(setting(self, f"{self.prefix}_TOKEN"))
 
+    # Run from the development tree, each bot folder has a .env of its own, and what is in it is that bot's alone -- including the names that would otherwise be ignored process-wide, like DB_SCHEMA.
     def read_own_env_file(self) -> None:
         env_file = self.directory / ".env"
         if env_file.is_file():
@@ -136,6 +170,9 @@ class Bot:
             self.dotenv = {key: value for key, value in dotenv_values(env_file).items() if value}
 
 
+# The five bots. data/<folder>/ is each one's home: its logs, and its own .env if it has one.
+#
+# _Notes on keeping secrets and keys out of reach are kept with the private notes; the public summary is the README's Security section._
 def discover() -> tuple[list[Bot], str]:
     shared = [key for key in index() if "." not in key]
     bots = [Bot(folder=folder, name=name, prefix=prefix, directory=ROOT / "data" / folder,
@@ -187,6 +224,7 @@ class _Environment:
 _ENV = _Environment()
 
 
+# The value of `key` as `bot` sees it, or None. Empty counts as unset.
 def setting(bot: Bot, key: str) -> str | None:
     env, own = _ENV, bot.dotenv
 
@@ -216,6 +254,7 @@ def setting(bot: Bot, key: str) -> str | None:
     return env.get(key) or own.get(key) or None
 
 
+# os.environ as one bot sees it.
 class BotEnviron(MutableMapping):
     def __init__(self, bot: Bot):
         self._bot = bot
@@ -254,6 +293,7 @@ class BotEnviron(MutableMapping):
         return f"<environment as {self._bot.name} sees it>"
 
 
+# `os` as a bot's modules see it: the real one, except its environment.
 class _BotOs(types.ModuleType):
     def __init__(self, bot: Bot):
         super().__init__("os", os.__doc__)
@@ -266,6 +306,12 @@ class _BotOs(types.ModuleType):
     def getenv(self, key, default=None):
         return self.environ.get(key, default)
 
+    # os._exit(), as a bot in the family means it: ManagerBot's /restart
+    # ends the bot's process with 1 so the host starts it again. Here that
+    # would end all five, so a running family restarts this bot alone (code
+    # 0: stops it) and the call returns to its caller, whose last line it is.
+    # With no family running (--check, a worker started with --module) it is
+    # the real os._exit.
     def _exit(self, code):
         family = _FAMILY[0] if _FAMILY else None
         loop = family.loop if family is not None else None
@@ -278,6 +324,7 @@ _PACKAGES: dict[str, Bot] = {}
 _CURRENT: contextvars.ContextVar[Bot | None] = contextvars.ContextVar("family_bot", default=None)
 
 
+# Finds `<bot>.<module>` for the packages registered below, and nothing else, so no other import in the process can be affected by it.
 class _BotFinder:
     @staticmethod
     def find_spec(fullname, path=None, target=None):
@@ -294,6 +341,7 @@ class _BotFinder:
         return spec
 
 
+# One file under bots/, as that bot's own copy of the module.
 class _ModuleLoader(importlib.abc.Loader):
     def __init__(self, key, bot, seen_as):
         self.key, self.bot, self.seen_as = key, bot, seen_as
@@ -326,6 +374,7 @@ class _BotDotenv(types.ModuleType):
         return dotenv.load_dotenv(*args, **kwargs)
 
 
+# `importlib` as a bot's modules see it.
 class _BotImportlib(types.ModuleType):
     def __init__(self, bot: Bot):
         super().__init__("importlib", importlib.__doc__)
@@ -387,12 +436,16 @@ def forget(bot: Bot) -> None:
     bot.module = bot.app = None
 
 
+# Whatever a bot writes into the real environment while it loads -- its own load_dotenv() does, in the development tree -- is undone afterwards, so the next bot does not inherit it.
 @contextlib.contextmanager
 def bot_environment(bot: Bot):
     saved = dict(os.environ)
     try:
         yield
     finally:
+        # Put back only what changed: a bot may be loading again while the
+        # others run and read the environment, so it is never emptied, even
+        # for a moment.
         for key in [key for key in os.environ if key not in saved]:
             os.environ.pop(key, None)
         for key, value in saved.items():
@@ -406,6 +459,8 @@ _FORMAT = "%(asctime)s %(bot)-13s %(levelname)-7s %(where)s: %(message)s"
 _OWN: dict = {}
 
 
+# A shared module that needs nothing but the standard library (redact, sandbox), loaded
+# once for main.py's own use; the bots get their own copies as usual.
 def own_module(name: str):
     if name not in _OWN:
         import importlib.util
@@ -416,6 +471,7 @@ def own_module(name: str):
     return _OWN[name]
 
 
+# Stamp every record with the bot it came from: by logger name when the logger belongs to a bot package, otherwise by the bot whose task or thread wrote it -- which is how python-telegram-bot's and psycopg's own lines get attributed.
 def _install_log_tagging() -> None:
     base = logging.getLogRecordFactory()
 
@@ -443,6 +499,7 @@ class _OnlyBot(logging.Filter):
         return getattr(record, "bot", None) == self.bot_name
 
 
+# While a bot loads, every handler it attaches to the root or `problems` logger is filtered down to that bot's own records -- so its /logs and its log files are its own -- and its console handler is dropped, because this process already prints one line per record for everybody.
 @contextlib.contextmanager
 def adopting_handlers(bot: Bot):
     root, problems = logging.getLogger(), logging.getLogger("problems")
@@ -469,6 +526,7 @@ def adopting_handlers(bot: Bot):
                 del logger.addHandler
 
 
+# Information to stdout, warnings and errors to stderr: hosts like Railway mark a line's level by the stream it came on, so this is what makes an error show as an error in their log viewer.
 def setup_logging() -> None:
     _install_log_tagging()
     formatter = logging.Formatter(_FORMAT)
@@ -559,6 +617,7 @@ def _database_answers(bots: list[Bot]) -> bool:
     return True
 
 
+# Everything wrong with the settings these bots depend on, or None.
 def preflight(bots: list[Bot]) -> str | None:
     problems: list[str] = []
 
@@ -615,12 +674,14 @@ def _libc():
 _LIBC = _libc()
 
 
+# glibc gives a threaded process up to 8 x cpu_count malloc arenas, and cpu_count in a container is the host's.
 def cap_malloc_arenas() -> None:
     if _LIBC is not None and "MALLOC_ARENA_MAX" not in os.environ:
         with contextlib.suppress(Exception):
             _LIBC.mallopt(-8, 2)
 
 
+# Return freed heap pages to the kernel.
 def give_back_memory() -> None:
     gc.collect()
     if _LIBC is not None:
@@ -645,6 +706,7 @@ def footprint() -> str:
 _ORIGINAL_RUN_POLLING = None
 
 
+# Each bot's main() ends in app.run_polling(), which would take the event loop for itself and never return.
 def _capture_run_polling(self, *args, **kwargs):
     bot = _CURRENT.get()
     if bot is None:
@@ -654,6 +716,7 @@ def _capture_run_polling(self, *args, **kwargs):
     bot.app, bot.polling = self, dict(arguments)
 
 
+# Import the bot and run its main() as far as run_polling.
 def load(bot: Bot, wire: bool = True) -> bool:
     token = _CURRENT.set(bot)
     try:
@@ -679,10 +742,22 @@ def load(bot: Bot, wire: bool = True) -> bool:
     return False
 
 
+# Until 2.2.0 two things ended the whole process here: the data key guard
+# refusing any bot, and ManagerBot failing to load. Neither does now (2026-10-23: a part that is not working must not affect the rest of the bots). A wrong or missing key switches off what needs it
+# (family_link), and a bot that fails is tried again on its own (Family.retry).
+#
+# Running, or to be tried again: not a bot that ended for good.
 def _will_run(bot: Bot) -> bool:
     return bot.state not in ("skipped", "stopped") or (bot.state == "skipped" and bot.data_key)
 
 
+# The one bot that records the service's memory (since 2.2.0 the container's,
+# its workers included: the `resources` module), for ManagerBot's /usage and
+# the memory alarm, so that /usage counts it once: ManagerBot when this service
+# runs it -- also while it waits to be tried again, so that two bots never both
+# report -- else the first bot that loaded. In a bot's own process
+# (MUMU_PROCESSES=separate) the same rule over the whole service, MUMU_SERVICE_BOTS:
+# None when the reporter is another process.
 def memory_reporter(bots: list[Bot]) -> Bot | None:
     if os.environ.get(CHILD_SETTING):
         service = [folder for folder in (os.environ.get(SERVICE_BOTS_SETTING) or "").split(",") if folder]
@@ -738,12 +813,25 @@ def one_memory_reporter(bots: list[Bot]) -> None:
             quiet_memory_reports(bot, reporter)
 
 
+# The running family, while there is one: how a bot's os._exit() reaches it.
 _FAMILY: list = []
 
+# Threads for each bot's blocking work (database, file I/O, yt-dlp, the album
+# PDF): a pool of its own per bot since 2.2.0, so one bot's stuck threads --
+# a dead network, a slow download -- cannot hold up another bot's database
+# calls. 2.1.0 shared 16 between all five; on 2026-10-09, with 8, every bot's
+# once-a-second database job was skipped for a minute and a half. An idle
+# thread costs next to nothing, and threads are only made as work needs them:
+# 16, since DownloaderBot may run up to 8 downloads (each holds a thread for
+# yt-dlp) on a large service, and its database calls still need some.
 THREADS_PER_BOT = int(os.environ.get("WORKER_THREADS_PER_BOT") or 16)
 
+# When not one bot has been running for this long -- each failing and waiting
+# for its next try -- the process ends non-zero, so the host starts it afresh.
 NOTHING_RUNNING_SECONDS = float(os.environ.get("UNIFIED_NOTHING_RUNNING_SECONDS") or 900)
 
+# The longest one step of stopping a bot (its updater, app.stop(), post_stop,
+# shutdown, post_shutdown) may take before the next step goes ahead without it.
 TEARDOWN_STEP_SECONDS = float(os.environ.get("UNIFIED_TEARDOWN_STEP_SECONDS") or 60)
 
 
@@ -758,6 +846,13 @@ def end_now(code: int) -> None:
     os._exit(code)
 
 
+# The bots of one process, on one event loop.
+#
+# Each is started, stopped and -- when it fails to load or to start, or when
+# ManagerBot's /restart asks -- loaded again from its files on its own,
+# after RESTART_DELAYS, while the others carry on. Nothing one bot does ends
+# the others: the process ends when it is told to stop, when every bot has
+# stopped, or when none has run for NOTHING_RUNNING_SECONDS.
 class Family:
     def __init__(self, bots: list[Bot], retrying: list[Bot] = ()):
         self.retrying = [bot for bot in retrying if bot not in bots]
@@ -823,6 +918,7 @@ class Family:
         else:
             self.loop.call_later(DRAIN_SECONDS, self.stop_event.set)
 
+    # Application.stop_running(), as this process understands it.
     def on_stop_running(self, app) -> None:
         bot = self.by_app.get(id(app))
         if bot is None:
@@ -835,6 +931,7 @@ class Family:
         log.info("%s asked to stop; the other bots carry on.", bot.name)
         self.loop.create_task(self.stop_one(bot), context=bot.context)
 
+    # app.initialize() is where the bot first talks to Telegram and reads its saved state.
     async def _initialize(self, bot: Bot) -> None:
         from telegram.error import InvalidToken, NetworkError
         delay, attempt = 5, 0
@@ -883,6 +980,8 @@ class Family:
             raise
         except Exception as exc:
             bot.state, bot.problem = "failed", f"{type(exc).__name__}: {exc}"
+            # A token Telegram rejects stays rejected until the settings change,
+            # which takes a redeploy: that one is not tried again.
             again = type(exc).__name__ != "InvalidToken" and not self.stopping
             log.exception("Could not start -- %s",
                           "it will be tried again; the other bots carry on" if again else "the other bots carry on")
@@ -895,6 +994,7 @@ class Family:
         bot.failures = 0
         log.info("Polling as @%s.", app.bot.username)
 
+    # Everything run_polling does on its way out, in the same order.
     async def teardown(self, bot: Bot) -> None:
         app = bot.app
         steps = []
@@ -910,6 +1010,9 @@ class Family:
                 steps.append(lambda: app.post_shutdown(app))
         for step in steps:
             try:
+                # Bounded: app.stop() waits for every handler still running, and one
+                # stuck on a dead connection would hold a restart, or the process's
+                # end, for ever.
                 await asyncio.wait_for(step(), TEARDOWN_STEP_SECONDS)
             except asyncio.TimeoutError:
                 log.error("%s: a step of stopping took over %.0fs -- going on without it.",
@@ -937,6 +1040,8 @@ class Family:
                    for other in self.bots):
             self.stop_event.set()
 
+    # No bot running, starting, loading or waiting for its next try: end
+    # non-zero, so the host starts the process again.
     def end_if_nothing_left(self) -> None:
         if self.stopping or self.stop_event is None:
             return
@@ -948,6 +1053,10 @@ class Family:
         self.stop_event.set()
 
 
+    # --- one bot again, alone ----------------------------------------------------
+    #
+    # Load and start `bot` again after a while: 5 s after its first failure in
+    # a row, twice as long each time after that, at most 5 minutes.
     def retry(self, bot: Bot) -> None:
         if self.stopping:
             return
@@ -961,8 +1070,11 @@ class Family:
 
     def _reload_now(self, bot: Bot) -> None:
         bot.retry = None
+        # In a context of its own, so the reload is not counted as one of the bot's own tasks.
         self.loop.create_task(self.reload(bot), context=contextvars.Context())
 
+    # What a bot's os._exit(code) means in this process: 0 stops that bot,
+    # anything else restarts it (ManagerBot's /restart). Never the others.
     def request_restart(self, bot: Bot, code: int) -> None:
         if self.stopping or bot not in self.bots:
             return
@@ -971,6 +1083,9 @@ class Family:
             self.loop.create_task(self.stop_one(bot), context=bot.context)
             return
         if bot.restarting:
+            # /restart twice, or the bus delivering it twice: one restart is the
+            # answer to both. Two at once would tear down and load one bot twice
+            # over, on two threads.
             log.info("%s is already restarting.", bot.name)
             return
         log.warning("%s: restarting it alone, as asked; the other bots carry on.", bot.name)
@@ -994,6 +1109,7 @@ class Family:
         finally:
             bot.restarting = False
 
+    # Load the bot again from its files, from scratch, and start it.
     async def reload(self, bot: Bot) -> None:
         if self.stopping:
             return
@@ -1023,20 +1139,28 @@ class Family:
         log.info("%s loaded again.", bot.name)
         self.launch(bot)
 
+    # On a worker thread: the bot's old modules go, and new ones are made from
+    # its files, while the other bots keep running on the event loop.
     @staticmethod
     def _load_again(bot: Bot) -> bool:
         forget(bot)
         register(bot)
         return load(bot)
 
+    # Start a loaded bot in a context, with threads, of its own.
     def launch(self, bot: Bot) -> None:
         bot.executor = ThreadPoolExecutor(max_workers=THREADS_PER_BOT,
                                           thread_name_prefix=bot.folder.removesuffix("_bot"))
         bot.context = contextvars.copy_context()
         bot.context.run(_CURRENT.set, bot)
+        # "starting" from now, not from when the task first runs: a bot that fails
+        # at once must not find the others still "loaded" and conclude that
+        # nothing is left.
         bot.state = "starting"
         bot.task = self.loop.create_task(self.start(bot), context=bot.context)
 
+    # Cancel every task the bot started (its jobs, pumps, pending sends), so
+    # nothing of the old copy is left running beside the new one.
     @staticmethod
     def end_tasks(bot: Bot) -> None:
         current = asyncio.current_task()
@@ -1052,6 +1176,11 @@ class Family:
             bot.executor = None
 
 
+    # --- what the bots share, kept apart ---------------------------------------------
+    #
+    # Blocking work goes to the threads of the bot that asked: asyncio.to_thread()
+    # and run_in_executor(None, ...) look at which bot's context they run in. Work
+    # that is no bot's (a reload, the family's own) has a small pool of its own.
     def _take_executor(self) -> None:
         self.shared_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="family")
         self.loop.set_default_executor(self.shared_executor)
@@ -1071,6 +1200,8 @@ class Family:
 
         self.loop.set_default_executor = keep_the_shared_one
 
+    # Every task is noted against the bot that started it (by the context it
+    # starts in), so a restart can end that bot's tasks and no other's.
     def _track_tasks(self) -> None:
         def factory(loop, coro, **named):
             task = asyncio.Task(coro, loop=loop, **named)
@@ -1148,6 +1279,10 @@ class Family:
                 if bot.retry is not None:
                     bot.retry.cancel()
                     bot.retry = None
+            # A bot still starting -- Telegram not answering, say -- is stopped on
+            # every way out, not only on a signal (start() tears it down itself):
+            # otherwise the wait below never ends, and a process that meant to end
+            # with 1 so the host starts it afresh stays up with nothing polling.
             unfinished = [bot.task for bot in self.bots if bot.task is not None and not bot.task.done()]
             for task in unfinished:
                 task.cancel()
@@ -1157,6 +1292,8 @@ class Family:
                                    if bot.state == "running"), return_exceptions=True)
             for bot in self.bots:
                 self.drop_executor(bot)
+            # asyncio.run() joins the default pool when this returns, with no limit
+            # (Python 3.11): a reload still loading must not hold the end.
             self.shared_executor.shutdown(wait=False, cancel_futures=True)
             self.loop._default_executor = None
             log.info("Stopped.")
@@ -1173,6 +1310,7 @@ class Family:
         await task
 
 
+# The two places where python-telegram-bot assumes it owns the process.
 def patch_python_telegram_bot(family_holder: list = _FAMILY) -> None:
     global _ORIGINAL_RUN_POLLING
     from telegram.ext import Application
@@ -1304,6 +1442,7 @@ def protect_process() -> str:
     return "protected" if sandbox.protect_this_process() else "not protected (not Linux)"
 
 
+# SIBLING_BOTS -- how the public bots point at each other -- is nothing but their usernames, which are already set once each.
 def derive_siblings(bots: list[Bot]) -> None:
     if os.environ.get("SIBLING_BOTS"):
         return
@@ -1314,6 +1453,7 @@ def derive_siblings(bots: list[Bot]) -> None:
         os.environ["SIBLING_BOTS"] = ",".join(entries)
 
 
+# One real conversion through the worker process, the way jobs.py starts it.
 def _worker_problem(jobs) -> str | None:
     import subprocess
     import tempfile
@@ -1331,6 +1471,9 @@ def _worker_problem(jobs) -> str | None:
         return None if outcome.bytes > 0 and Path(outcome.path).is_file() else "no file came out"
 
 
+# DownloaderBot's video measuring on a real clip: a 64x36, two-frame video made
+# with the ffmpeg on this machine must come back from `video.probe` as 64 wide and
+# 36 high. It proves the ffprobe arguments work on the ffmpeg the image installs.
 def _probe_problem(video) -> str | None:
     import subprocess
     import tempfile
@@ -1348,6 +1491,7 @@ def _probe_problem(video) -> str | None:
         return None if (shape.width, shape.height) == (64, 36) else f"it measured {shape.width}x{shape.height}"
 
 
+# Load every bot without starting any, and prove each got its own modules.
 def check(bots: list[Bot]) -> int:
     failures = []
 
@@ -1416,6 +1560,10 @@ def check(bots: list[Bot]) -> int:
         expect(f"ConvertBot's worker converts a picture ({problem})", problem is None)
         if problem is None:
             print("  ok    ConvertBot: the conversion worker ran, as", " ".join(jobs.WORKER_ARGS))
+        # Text recognition reads a line of English and a line of Russian from a page
+        # it draws, so an image without the language data, or with a PyMuPDF that has
+        # no engine in it, fails the build here and not on somebody's scan. The
+        # Dockerfile sets TESSDATA_PREFIX; a checkout without it says it skipped.
         if os.environ.get("TESSDATA_PREFIX"):
             try:
                 importlib.import_module("convert_bot.ocr_convert").selftest()
@@ -1429,6 +1577,10 @@ def check(bots: list[Bot]) -> int:
                 print("  ok    ConvertBot: text recognition read its test page")
         else:
             print("  --    ConvertBot: text recognition not checked (TESSDATA_PREFIX is not set)")
+        # PowerPoint, Word and Excel files go through LibreOffice: a PDF is opened as slides,
+        # saved as PPTX, then PPT, then PDF again, and its text read back; a document and a
+        # spreadsheet go round too. The Dockerfile sets MUMU_CHECK_OFFICE, so an image without a
+        # working LibreOffice fails here; a checkout without it is checked only where it is installed.
         office = importlib.import_module("convert_bot.office_convert")
         if os.environ.get("MUMU_CHECK_OFFICE") or office.soffice_path():
             importlib.import_module("convert_bot.formats").probe()
@@ -1446,6 +1598,9 @@ def check(bots: list[Bot]) -> int:
             print("  --    ConvertBot: office files not checked (no LibreOffice here)")
     video = sys.modules.get("downloader_bot.video")
     if video is not None:
+        # Videos are sent with their real width and height (video.probe); a build
+        # whose ffprobe does not answer to those arguments fails here, not on a reel.
+        # Skipped, with a note, where there is no ffmpeg (a bare checkout).
         import shutil
         if shutil.which("ffmpeg") and shutil.which("ffprobe"):
             try:
@@ -1470,6 +1625,10 @@ def check(bots: list[Bot]) -> int:
     return 0
 
 
+# A job's own process (`--module`: ConvertBot's worker and probes, a big-file
+# transfer) is the one the kernel kills first when the service runs out of
+# memory: one job lost, never the bots. Linux; ffmpeg and anything else the
+# job starts inherit it. Raising one's own score needs no privilege.
 def offer_to_the_oom_killer() -> None:
     try:
         with open("/proc/self/oom_score_adj", "w") as score:
@@ -1481,6 +1640,10 @@ def offer_to_the_oom_killer() -> None:
 JOB_MODULES = frozenset({"convert_bot.convert_worker"})
 
 
+# `main.py --module KEY ...`: one module as a program of its own, for the
+# processes the bots start -- ConvertBot's worker, and the big-file transfer.
+# A bot's module runs with that bot's modules and settings, as it would
+# inside the bot; a shared one with nothing but itself.
 def run_module(key: str, args: list[str]) -> int:
     if key not in index():
         raise SystemExit(f"No module {key!r}.")
@@ -1496,6 +1659,7 @@ def run_module(key: str, args: list[str]) -> int:
             raise SystemExit(f"No bot {folder!r}.")
         bot.read_own_env_file()
         if key in JOB_MODULES:
+            # A job the bot started opens a stranger's file: none of the bot's secrets.
             bot.dotenv = {k: v for k, v in bot.dotenv.items() if not is_secret_setting(k)}
         sys.meta_path.insert(0, _BotFinder)
         register(bot)
@@ -1504,14 +1668,29 @@ def run_module(key: str, args: list[str]) -> int:
     return 0
 
 
+# --- one process per bot -------------------------------------------------------
 PROCESSES_SETTING = "MUMU_PROCESSES"
+# Set in every child, so a child never becomes a supervisor itself.
 CHILD_SETTING = "MUMU_CHILD"
+# The bots this service (the container) runs, whichever process each is in: set
+# here, inherited by the children, read by the `resources` module (how much of
+# the machine a bot's work may count on) and by memory_reporter.
 SERVICE_BOTS_SETTING = "MUMU_SERVICE_BOTS"
+# How long a child that ended with an error waits before it is started again:
+# 5 s, then twice as long each time, up to 5 minutes. A child that ran
+# HEALTHY_SECONDS before it failed starts over from 5 s.
 RESTART_DELAYS = (5, 10, 20, 40, 80, 160, 300)
 HEALTHY_SECONDS = 600
+# After a stop is passed on, how long the children get to finish their work
+# (each drains for up to DRAIN_SECONDS itself) before they are killed.
 STOP_GRACE_SECONDS = DRAIN_SECONDS + 15
 
 
+# None runs every bot in this process; otherwise, the bots of each process.
+#
+# MUMU_PROCESSES is "one" (the default), "separate" (a process per bot), or groups split
+# by ";": "manager;convert" gives those two a process each and the rest one together, and
+# "manager;convert;sticker,downloader" names every process.
 def process_groups(bots: list[Bot], everything: list[Bot], flags: set[str]) -> "list[list[Bot]] | None":
     if os.environ.get(CHILD_SETTING):
         return None
@@ -1545,6 +1724,7 @@ def process_groups(bots: list[Bot], everything: list[Bot], flags: set[str]) -> "
 
 def child_command(bots: list[Bot]) -> tuple[list[str], dict]:
     env = {key: value for key, value in os.environ.items() if key not in ("BOTS", PROCESSES_SETTING)}
+    # a child running bots needs them; it takes them out again at its start
     env.update(_SECRETS)
     env[CHILD_SETTING] = "1"
     return [sys.executable, "-u", str(ROOT / "main.py"), *(bot.folder.removesuffix("_bot") for bot in bots)], env
@@ -1569,6 +1749,16 @@ class Child:
         return ", ".join(bot.name for bot in self.bots)
 
 
+# Starts one process per group of bots (process_groups), keeps them running, and
+# stops them together.
+#
+# A child that ends with an error is started again after a while; the others
+# are never touched by it. ManagerBot's /restart <bot> is such an end: the bot
+# exits with code 1, so here it is back 5 seconds later, alone. A child that
+# ends with exit code 0 stopped on purpose and is left stopped. The supervisor
+# ends when it is told to stop, or when every child has stopped on purpose. It
+# never starts a second copy of a bot: a child is started again only after its
+# last process has ended.
 class Supervisor:
     def __init__(self, groups: list[list[Bot]], spawn=_spawn, clock=time.monotonic, sleep=time.sleep,
                  windows: bool = sys.platform == "win32"):
@@ -1630,6 +1820,8 @@ class Supervisor:
             log.warning("%s ended with exit code %s after %.0fs; starting it again in %ss. "
                         "The other bots carry on.", child.name, code, ran, delay)
 
+    # SIGTERM to every running child, once (Linux). On Windows they had the
+    # console's Ctrl+C themselves.
     def pass_on_stop(self) -> None:
         self.passed_on = True
         if self.windows:
@@ -1646,6 +1838,7 @@ class Supervisor:
                 with contextlib.suppress(Exception):
                     child.process.kill()
 
+    # One look at the children. False once there is nothing left to do.
     def step(self) -> bool:
         for child in self.children:
             if child.process is not None:
@@ -1690,6 +1883,7 @@ class Supervisor:
         return 0
 
 
+# The bots that can run: each needs a token, and no two may share one.
 def with_tokens(bots: list[Bot]) -> list[Bot]:
     tokens: dict[str, Bot] = {}
     wanted = []
@@ -1721,6 +1915,7 @@ def main(argv: list[str]) -> int:
     _load_dotenv()
     _clear_per_bot_settings()
     _key_from_variable()
+    # anything a bot's import put back into the environment
     _hold_secrets()
     _quiet_bot_dotenv()
     _database_tls()
@@ -1785,6 +1980,9 @@ def main(argv: list[str]) -> int:
     patch_python_telegram_bot()
     runnable = [bot for bot in wanted if load(bot)]
     _hold_secrets()
+    # A bot that failed is tried again later, alone. One that ended itself with a
+    # plain SystemExit (a setting it needs is missing) is not: a restart cannot
+    # cure that.
     retrying = [bot for bot in wanted if bot.state == "failed" or (bot.state == "skipped" and bot.data_key)]
     if not runnable:
         reasons = sorted({bot.problem for bot in wanted if bot.problem})
@@ -1799,5 +1997,6 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--module"]:
+        # A job's own process: an ordinary exit, which flushes whatever it wrote.
         sys.exit(main(sys.argv[1:]))
     end_now(main(sys.argv[1:]))
