@@ -198,6 +198,25 @@ def test_a_shutdown_still_refunds_and_ends_the_task(large):
     assert out["result"] == "cancelled" and ledger[-1] == (19, "refund", "large download cancelled")
 
 
+def test_a_large_download_already_sent_is_not_cancelled(large):
+    bot, ledger, _, gate = large
+    job = bot._LargeJob(None)
+    job.sent = True
+    bot._large_jobs[4242] = [job]
+    update, context = update_for(), context_for()
+    assert asyncio.run(bot._cancel_items(update, context, "en")) == []
+    assert bot.cancel_large(4242) == 0
+    bot._large_jobs.clear()
+
+
+def test_a_link_with_a_quality_gets_no_card(picker):
+    bot, seen = picker
+    update = update_for()
+    asyncio.run(bot._start_link(update, context_for(), SITE, LINK + "#q720"))
+    asyncio.run(seen["work"][-1]())
+    assert seen["sent"][-1][:2] == (SITE, LINK + "#q720")
+
+
 def test_cancel_with_no_large_download_lists_only_the_shared_items(large):
     bot, *_ = large
     update, context = update_for(), context_for()
@@ -302,15 +321,18 @@ def test_a_refresh_drops_what_is_kept_and_takes_the_day_only_when_delivered(refr
 
     async def delivered():
         assert bot._REFRESH.get() is not None
-        bot._refreshed()
+        await bot._refreshed(4242)
+        await bot._refreshed(4242)
 
     async def failed():
         pass
 
+    # a refresh that delivers nothing (a failed fetch, a quality card left untapped) keeps everything
     asyncio.run(bot._refreshing(update, bot._Refresh("tiktok", TIKTOK), failed))
-    assert len(seen["dropped"]) == 1 and seen["cache_dropped"] == [4242] and seen["marked"] == []
+    assert seen["dropped"] == [] and seen["cache_dropped"] == [] and seen["marked"] == []
     refresh = bot._Refresh("tiktok", TIKTOK)
     asyncio.run(bot._refreshing(update, refresh, delivered))
+    assert len(seen["dropped"]) == 1 and seen["cache_dropped"] == [4242]
     assert seen["marked"] == [refresh.key] and bot._refreshing_now == set() and bot._REFRESH.get() is None
 
 

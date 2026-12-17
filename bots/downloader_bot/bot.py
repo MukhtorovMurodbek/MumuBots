@@ -656,7 +656,7 @@ LARGE_CANCEL_KEY = "large"
 
 async def _cancel_items(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str) -> list[CancelItem]:
     items = cancel_items(context, lang)
-    if any(not job.by_person for job in _large_jobs.get(update.effective_user.id, [])):
+    if any(job.stoppable() for job in _large_jobs.get(update.effective_user.id, [])):
         items.append(CancelItem(LARGE_CANCEL_KEY, i18n.t(lang, "cancel_item_large"),
                                 i18n.t(lang, "cancel_button_large")))
     return items
@@ -2399,7 +2399,7 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                                      title=title or getattr(resolved, "title", None), duration=duration)
             await status.delete(context.bot)
             note_job(True)
-            _refreshed()
+            await _refreshed(update.effective_user.id)
             note_stat("link_site", platform)
             for item in items:
                 note_stat("link_media", f"{platform}:{getattr(item, 'kind', None) or 'other'}")
@@ -2509,9 +2509,10 @@ async def _large_download(update, context, status, lang, platform: str, url: str
         if best and size <= large_files.FREE_MAX_MB * large_files.MB:
             _, stored = await _send_large(update, context, list(zip(resolved.items, paths)), lang, status,
                                           as_file=True)
+            job.sent = True
             await status.delete(context.bot)
             note_job(True)
-            _refreshed()
+            await _refreshed(update.effective_user.id)
             note_stat("link_site", platform)
             await _store_large(user_id, platform, url, stored)
             return True
@@ -2545,8 +2546,9 @@ async def _large_download(update, context, status, lang, platform: str, url: str
             await status.set(context.bot, i18n.t(lang, "large_files_send_failed", price=price, balance=back))
             return False
         owed = 0
+        job.sent = True
         note_job(True)
-        _refreshed()
+        await _refreshed(user_id)
         note_stat("link_site", platform)
         note_stat("link_extra", "large_file")
         await _store_large(user_id, platform, url, stored)
@@ -2591,6 +2593,11 @@ class _LargeJob:
     def __init__(self, task: "asyncio.Task | None"):
         self.task = task
         self.by_person = False
+        # delivered: /cancel no longer lists or stops it
+        self.sent = False
+
+    def stoppable(self) -> bool:
+        return not self.by_person and not self.sent and self.task is not None and not self.task.done()
 
 
 # person -> their large downloads in progress
@@ -2601,7 +2608,7 @@ _large_jobs: "dict[int, list[_LargeJob]]" = {}
 def cancel_large(user_id: int) -> int:
     stopped = 0
     for job in list(_large_jobs.get(user_id, [])):
-        if job.task is not None and not job.task.done() and not job.by_person:
+        if job.stoppable():
             job.by_person = True
             job.task.cancel()
             stopped += 1
@@ -2772,8 +2779,8 @@ def _allowance_message(lang: str, allowance: dict) -> str:
 #   daily allowance, which a refresh counts against like any download. A large file is priced
 #   and charged as usual: refetching it is what costs.
 # - **What it replaces.** Every stored form and quality of the post (sent_files.variant_keys) and
-#   the person's own kept delivery, dropped when the job starts -- not when /refresh is typed, so
-#   a refused /refresh drops nothing.
+#   the person's own kept delivery, dropped once the new copy has been delivered (_refreshed), just
+#   before it is stored: a refused, failed or abandoned /refresh drops nothing.
 # - **Where.** Private chats, as a reply to a message with the link (the person's own, or the
 #   bot's delivery with its buttons). A group never sees it: group_router answers groups.
 REFRESH_EVERY_S = 24 * 60 * 60
@@ -2830,14 +2837,6 @@ async def _refreshing(update, refresh: "_Refresh | None", deliver) -> None:
     _refreshing_now.add(refresh.key)
     token = _REFRESH.set(refresh)
     try:
-        keys = sent_files.variant_keys(refresh.platform, refresh.url, _variant_marks())
-        for key in keys:
-            sent_files.forget(key)
-        try:
-            await asyncio.to_thread(sent_files_drop_many, keys)
-        except Exception as exc:
-            logger.warning("The stored copies of a refreshed post could not be dropped (%s)", type(exc).__name__)
-        delivery_cache.drop(update.effective_user.id)
         note_tap("refresh.started")
         await deliver()
     finally:
@@ -2851,11 +2850,23 @@ async def _refreshing(update, refresh: "_Refresh | None", deliver) -> None:
                 logger.warning("The refresh could not be noted (%s)", type(exc).__name__)
 
 
-# Called where a fetched delivery has gone out: if it was a refresh, its day is taken.
-def _refreshed() -> None:
+# Called where a fetched delivery has gone out, before it is stored: if it was a refresh, what
+# was kept of the post goes now -- every form and quality, and the person's own kept delivery --
+# and its day is taken. Not before: a refresh that fails, or stops at the quality card, leaves
+# everything as it was, so a /refresh repeated without end costs nobody their stored copy.
+async def _refreshed(user_id: int) -> None:
     refresh = _REFRESH.get()
-    if refresh is not None:
-        refresh.done = True
+    if refresh is None or refresh.done:
+        return
+    refresh.done = True
+    keys = sent_files.variant_keys(refresh.platform, refresh.url, _variant_marks())
+    for key in keys:
+        sent_files.forget(key)
+    try:
+        await asyncio.to_thread(sent_files_drop_many, keys)
+    except Exception as exc:
+        logger.warning("The stored copies of a refreshed post could not be dropped (%s)", type(exc).__name__)
+    delivery_cache.drop(user_id)
 
 
 # The (platform, link) a message names, for /refresh: a link in its text or caption, a link
@@ -2973,7 +2984,9 @@ async def _start_link(update: Update, context: ContextTypes.DEFAULT_TYPE, platfo
         if not allowance["allowed"]:
             await update.message.reply_text(_allowance_message(lang, allowance))
             return
-        picking = platform in resolvers.PICK_PLATFORMS and _GROUP.get() is None
+        # A link that already carries a quality (/refresh of a delivery picked from a card) is
+        # fetched in that quality: a card for it would put a second mark on the first.
+        picking = platform in resolvers.PICK_PLATFORMS and _GROUP.get() is None and "#" not in url
         if not picking:
             await asyncio.to_thread(record_download, update.effective_user.id, platform)
 

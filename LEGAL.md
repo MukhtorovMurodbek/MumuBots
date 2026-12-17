@@ -588,7 +588,9 @@ The bot fetches one only after large files have been switched on in
 `/settings` -- they are off until then -- says before it starts that it
 costs credit, and charges only once the file has arrived. A balance that does
 not cover it is charged nothing. A large file that cannot be sent costs
-nothing: its credit goes back.
+nothing: its credit goes back, and so does the credit of one stopped with
+`/cancel`. A large file the bot has already sent is sent again free, from the copy
+Telegram keeps, with nothing fetched.
 
 ## AnonBot terms
 
