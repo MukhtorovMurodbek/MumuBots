@@ -2097,6 +2097,12 @@ async def download(item: MediaItem, work_dir: str | None = None, max_mb: int | N
             if os.path.exists(path):
                 os.remove(path)
             raise
+        except asyncio.CancelledError:
+            # Stopped from outside (/cancel on a large download, or a shutdown): the half
+            # written file is nobody's now.
+            if os.path.exists(path):
+                os.remove(path)
+            raise
         except Exception as exc:
             if os.path.exists(path):
                 os.remove(path)

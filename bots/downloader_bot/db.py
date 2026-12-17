@@ -450,6 +450,18 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             ) WITH (fillfactor = 90)
             """
         )
+        # When a post was last fetched again with /refresh (added after 3.0.0,
+        # 2026-12-18), so that it is refetched at most once a day, whoever asks.
+        # The key is a keyed hash of the post (sent_files.refresh_key), as in
+        # sent_files: no link, no person. Rows go after REFRESH_KEEP_DAYS.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS refreshed_posts (
+                post_key     UUID PRIMARY KEY,
+                refreshed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+            """
+        )
         # A group chat's settings (groups.py), as JSON so a setting added later
         # needs no new column. Keyed by the group's chat id; nothing about who
         # is in it or who changed what.
@@ -1055,6 +1067,39 @@ def sent_files_drop(post_key) -> None:
         conn.commit()
 
 
+# Delete several posts' rows at once: every form and quality of a post /refresh fetches again.
+def sent_files_drop_many(post_keys) -> None:
+    keys = list(post_keys)
+    if not keys:
+        return
+    with pooled() as conn:
+        conn.execute("DELETE FROM sent_files WHERE post_key = ANY(%s)", (keys,))
+        conn.commit()
+
+
+# ---------- /refresh, once a day per post ----------
+# A refresh row is only read within a day of being written; two days leaves room for clocks.
+REFRESH_KEEP_DAYS = 2
+
+
+# When this post was last refreshed, or None.
+def refreshed_at(post_key):
+    with pooled_read() as conn:
+        row = conn.execute("SELECT refreshed_at FROM refreshed_posts WHERE post_key = %s",
+                           (post_key,)).fetchone()
+    return row[0] if row else None
+
+
+def mark_refreshed(post_key) -> None:
+    with pooled() as conn:
+        conn.execute(
+            "INSERT INTO refreshed_posts (post_key, refreshed_at) VALUES (%s, now()) "
+            "ON CONFLICT (post_key) DO UPDATE SET refreshed_at = now()",
+            (post_key,),
+        )
+        conn.commit()
+
+
 # Returns how many rows were removed. Safe to run at any time.
 def prune_old_data() -> int:
     with pooled() as conn:
@@ -1077,6 +1122,11 @@ def prune_old_data() -> int:
         cur = conn.execute(
             "DELETE FROM sent_files WHERE last_used < (now() AT TIME ZONE 'UTC')::date - make_interval(days => %s)",
             (SENT_FILES_KEEP_DAYS,),
+        )
+        removed += cur.rowcount
+        cur = conn.execute(
+            "DELETE FROM refreshed_posts WHERE refreshed_at < now() - make_interval(days => %s)",
+            (REFRESH_KEEP_DAYS,),
         )
         removed += cur.rowcount
         conn.commit()

@@ -391,13 +391,96 @@ async def download(chat_id: int, message_id: int, dest, expected_size: int = 0,
 
 # `html` sends the caption as HTML (DownloaderBot's copyright note has a link and italics); without it
 # the caption is plain text, as it always was.
+#
+# Returns what the Bot API can send the file again by, as (kind, file id): kind "video" when it went
+# as a video, "document" when it went as a file; None when the child could not say. DownloaderBot
+# keeps it (sent_files.py), so the same post is not fetched and paid for a second time.
 async def send_document(chat_id: int, path, filename: str, caption: str = "", progress=None,
-                        waiting=None, video: "dict | None" = None, html: bool = False) -> None:
+                        waiting=None, video: "dict | None" = None,
+                        html: bool = False) -> "tuple[str, str] | None":
     if not usable(chat_id):
         raise Unavailable("big files are only sent in private chats")
-    await _run({"op": "send", "chat_id": chat_id, "path": str(path), "filename": filename, "caption": caption,
-                "parse_mode": "html" if html else None,
-                "limit_s": transfer_limit_s(Path(path).stat().st_size), "video": video}, progress, waiting)
+    outcome = await _run({"op": "send", "chat_id": chat_id, "path": str(path), "filename": filename,
+                          "caption": caption, "parse_mode": "html" if html else None,
+                          "limit_s": transfer_limit_s(Path(path).stat().st_size), "video": video},
+                         progress, waiting)
+    outcome = outcome or {}
+    kind, file_id = outcome.get("kind"), outcome.get("file_id")
+    if kind in ("video", "document") and isinstance(file_id, str) and file_id:
+        return kind, file_id
+    return None
+
+
+# ---- A Bot API file id for a file sent over MTProto ----
+# Added after 3.0.0 (2026-12-18): a 397 MB video was fetched, sent and paid for twice in three days,
+# because what went over MTProto left no file id behind, and the file-id store had nothing to send
+# again. The Bot API can send any file it has an id for, of any size, without an upload; it just
+# never sees one that went over MTProto. Telethon's own pack_bot_file_id writes the old format
+# (version 2, no file reference), which current Bot API servers may refuse.
+#
+# So the id is written in the format the Bot API itself gives out, the one TDLib reads: checked on
+# 2026-12-18 against ids the bot had been given (read from the store, only their first and last
+# bytes): a 32-bit type with FILE_REFERENCE_FLAG, the data centre, the file reference as TL bytes,
+# the document's id and access hash, then the sub-version and 4; zero bytes run-length encoded, and
+# base64url without padding. A wrong id costs nothing lasting: the store tries it, Telegram refuses
+# it, the row is deleted and the post is fetched as before.
+FILE_ID_VERSION = 4
+# What the Bot API's own ids end with on 2026-12-18. TDLib reads its older sub-versions too.
+FILE_ID_SUB_VERSION = 61
+FILE_REFERENCE_FLAG = 1 << 25
+FILE_TYPE_VIDEO = 4
+FILE_TYPE_DOCUMENT = 5
+
+
+def _tl_bytes(data: bytes) -> bytes:
+    if len(data) <= 253:
+        out = bytes([len(data)]) + data
+    else:
+        out = bytes([254]) + len(data).to_bytes(3, "little") + data
+    return out + b"\0" * (-len(out) % 4)
+
+
+# TDLib's zero run-length encoding: a zero byte, then how many zeros (at most 250 to a run).
+def _zero_rle(data: bytes) -> bytes:
+    out = bytearray()
+    zeros = 0
+    for byte in data:
+        if byte == 0:
+            zeros += 1
+            if zeros == 250:
+                out += bytes([0, zeros])
+                zeros = 0
+            continue
+        if zeros:
+            out += bytes([0, zeros])
+            zeros = 0
+        out.append(byte)
+    if zeros:
+        out += bytes([0, zeros])
+    return bytes(out)
+
+
+def bot_file_id(file_type: int, dc_id: int, media_id: int, access_hash: int, file_reference: bytes) -> str:
+    import base64
+    import struct
+    type_id = file_type | (FILE_REFERENCE_FLAG if file_reference else 0)
+    data = struct.pack("<ii", type_id, dc_id)
+    if file_reference:
+        data += _tl_bytes(file_reference)
+    data += struct.pack("<qq", media_id, access_hash) + bytes([FILE_ID_SUB_VERSION, FILE_ID_VERSION])
+    return base64.urlsafe_b64encode(_zero_rle(data)).decode("ascii").rstrip("=")
+
+
+# (kind, file id) of the document a sent message carries, or None.
+def _sent_file_id(message, as_video: bool) -> "tuple[str, str] | None":
+    document = getattr(getattr(message, "media", None), "document", None)
+    try:
+        file_id = bot_file_id(FILE_TYPE_VIDEO if as_video else FILE_TYPE_DOCUMENT, int(document.dc_id),
+                              int(document.id), int(document.access_hash),
+                              bytes(getattr(document, "file_reference", b"") or b""))
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
+    return ("video" if as_video else "document"), file_id
 
 
 # Stop any transfer still running -- the bot is shutting down. Never raises.
@@ -564,7 +647,7 @@ async def _child_download(client, job: dict, progress) -> int:
     return written
 
 
-async def _child_send(client, job: dict, progress) -> None:
+async def _child_send(client, job: dict, progress) -> "tuple[str, str] | None":
     from telethon import types
     # Uploaded first, in the largest parts Telegram takes, then sent: left to
     # send_file, anything under 100 MB would go up 128 KB at a time.
@@ -576,10 +659,11 @@ async def _child_send(client, job: dict, progress) -> None:
         attributes.append(types.DocumentAttributeVideo(
             duration=int(video.get("duration") or 0), w=int(video.get("width") or 0),
             h=int(video.get("height") or 0), supports_streaming=True))
-    await client.send_file(
+    message = await client.send_file(
         types.PeerUser(job["chat_id"]), file=uploaded, caption=job.get("caption") or None,
         force_document=not video, supports_streaming=bool(video), parse_mode=job.get("parse_mode"),
         attributes=attributes)
+    return _sent_file_id(message, bool(video))
 
 
 async def _child(job: dict) -> None:
@@ -600,8 +684,8 @@ async def _child(job: dict) -> None:
             written = await _watched(_child_download(client, job, progress), limit_s, moving)
             _emit({"ok": True, "bytes": written})
         else:
-            await _watched(_child_send(client, job, progress), limit_s, moving)
-            _emit({"ok": True})
+            sent = await _watched(_child_send(client, job, progress), limit_s, moving)
+            _emit({"ok": True, **({"kind": sent[0], "file_id": sent[1]} if sent else {})})
     except _Stalled as exc:
         _emit({"ok": False, "kind": "stalled", "message": str(exc)})
     except asyncio.TimeoutError as exc:

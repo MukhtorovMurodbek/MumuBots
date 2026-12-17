@@ -23,6 +23,12 @@
 # is charged nothing and the file is deleted; a send that fails gives the
 # credit back.
 #
+# Since 2026-12-18 a large file leaves its Bot API file id behind (big_files.bot_file_id), and the
+# file-id store keeps it like any other delivery: the next request for the post, from anybody, is
+# sent by that id, with nothing fetched, nothing sent over MTProto, and nothing charged -- the
+# price is for the egress, and there is none. Before that the same 397 MB video was fetched and
+# paid for twice in three days. /cancel stops one in progress (bot._large_download).
+#
 # The price is shared/pricing.py's rule -- cost plus a markup equal to it while
 # it is small, growing more slowly after -- over what sending the file costs:
 # egress, mostly, since coming in is free. So the first 100 MB cost the most,

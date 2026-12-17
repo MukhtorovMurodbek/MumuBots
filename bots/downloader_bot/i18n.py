@@ -165,6 +165,12 @@ STRINGS = {
         "cancel_button_none": "↩️ Nothing, keep going",
         "cancel_button_donation": "💸 Donation amount",
         "cancel_item_donation": "the donation amount asked for",
+        "cancel_item_large": "the large download",
+        "cancel_button_large": "📦 Large download",
+        "large_files_cancelled": "❌ The large download has been cancelled. Nothing was charged.",
+        "large_files_cancelled_refunded": "❌ The large download has been cancelled. The ⚡{price} is back — the balance is ⚡{balance}.",
+        "refresh_how": "↩️ /refresh works as a reply to the message with the link: the post is then fetched again instead of being sent from the stored copy. Once a day per post.",
+        "refresh_too_soon": "🔄 This post was already fetched again less than a day ago, so the copy sent now is that latest one. Another refresh is possible in about {hours} h.",
         "cancel_item_stale_prompt": "an old unanswered question",
         "feedback_ask": (
             "💬 A message for the operator of these bots: reply to this message.\n\nIt is sent without a name, so no answer can come back. /cancel to stop."
@@ -185,11 +191,11 @@ STRINGS = {
         "help_page_gone": "That help page is gone. Send /help.",
         "help_btn_download": "🔗 Sending a link",
         "helppage_download": (
-            "🔗 Sending a link — how downloading works\n\nPaste a link to a post — no command needed — and what's in it comes back:\n  - Instagram: reels, photos, whole carousels\n  - TikTok: videos without the watermark, photo slideshows\n  - Twitter/X: video and photos, or a clean picture of a text post\n  - Pinterest: the pin, at full size\n  - Reddit: the media of a media post, or a picture of a text post\n\n{quota}\n• A download counts when it starts, even if it then fails. The 📄/🖼 button and the 📄 PDF / 🗜 ZIP buttons under a delivery count as one download each. The same link sent again while it is still being fetched gets a 👌 and doesn't count.\n• Up to {waiting} links per person can be on the way at once; {at_once} are fetched at a time, and the rest wait their turn.\n\nSize: free up to {free_mb} MB. {large}\n\nUnder a delivery:\n• \"📄 Get it as an uncompressed file\" (or \"🖼 Get it compressed instead\") sends the same post again in the other quality; each button works once.\n• Under an album: 📄 PDF puts its photos in one PDF, 🗜 ZIP puts everything in one archive. Up to {merge_items} files and {merge_mb} MB.\n• /settings: the caption, the quality, and large files.\n\nExample: paste a TikTok link like https://www.tiktok.com/@name/video/123 — the video comes back without the watermark."
+            "🔗 Sending a link — how downloading works\n\nPaste a link to a post — no command needed — and what's in it comes back:\n  - Instagram: reels, photos, whole carousels\n  - TikTok: videos without the watermark, photo slideshows\n  - Twitter/X: video and photos, or a clean picture of a text post\n  - Pinterest: the pin, at full size\n  - Reddit: the media of a media post, or a picture of a text post\n\n{quota}\n• A download counts when it starts, even if it then fails. The 📄/🖼 button and the 📄 PDF / 🗜 ZIP buttons under a delivery count as one download each. The same link sent again while it is still being fetched gets a 👌 and doesn't count.\n• Up to {waiting} links per person can be on the way at once; {at_once} are fetched at a time, and the rest wait their turn.\n\nSize: free up to {free_mb} MB. {large}\n\nUnder a delivery:\n• \"📄 Get it as an uncompressed file\" (or \"🖼 Get it compressed instead\") sends the same post again in the other quality; each button works once.\n• Under an album: 📄 PDF puts its photos in one PDF, 🗜 ZIP puts everything in one archive. Up to {merge_items} files and {merge_mb} MB.\n• /refresh, sent as a reply to the link: the post is fetched again instead of being sent from the stored copy — for a post that changed since. Once a day per post.\n• /settings: the caption, the quality, and large files.\n\nExample: paste a TikTok link like https://www.tiktok.com/@name/video/123 — the video comes back without the watermark."
         ),
         "helppage_download_quota": "It's free, up to {per_day} downloads in any 24 hours and {per_hour} in any hour. The count looks back from now; it doesn't reset at midnight. At the limit, the bot says when the next one frees up. Anyone who has ever paid through /donate, any amount, gets {donor_day} a day and {donor_hour} an hour, for good.",
         "helppage_download_quota_off": "It's free.",
-        "helppage_download_large": "Bigger, up to {max} MB, only with large files turned on in /settings, in a private chat: ⚡{first} up to 100 MB, and each 100 MB after that adds less (⚡{top} for {max} MB). The ⚡ is taken only once the file has arrived, never if it fails.",
+        "helppage_download_large": "Bigger, up to {max} MB, only with large files turned on in /settings, in a private chat: ⚡{first} up to 100 MB, and each 100 MB after that adds less (⚡{top} for {max} MB). The ⚡ is taken only once the file has arrived, never if it fails. /cancel stops a large download, and ⚡ already taken comes back.",
         "helppage_download_large_off": "Anything bigger is refused.",
         "helppage_settings": (
             "⚙️ /settings — how downloads arrive\n\n/settings shows the switches and how each is set. Tap one to change it; it stays that way for every later download.\n• Caption (on at first): a \"via @{username}\" line under each download. Also /caption on or /caption off.\n• Lossless (off at first). On: downloads come as files, exactly as the source had them, with no Telegram compression — but they don't play or show in the chat until opened. Off: they come as photos and videos that play in the chat, compressed by Telegram. Also /lossless on or /lossless off. For one download only, use the 📄/🖼 button under it instead.\n{large}\nExample: send /lossless on, then an Instagram link: the photos come as files, at full quality."
@@ -417,6 +423,12 @@ STRINGS = {
         "cancel_button_none": "↩️ Hech biri, davom etilsin",
         "cancel_button_donation": "💸 Xayriya miqdori",
         "cancel_item_donation": 'kiritilishi kutilayotgan xayriya miqdori',
+        "cancel_item_large": "katta fayl yuklab olinishi",
+        "cancel_button_large": "📦 Katta fayl",
+        "large_files_cancelled": "❌ Katta fayl yuklab olinishi bekor qilindi. Hech narsa yechilmadi.",
+        "large_files_cancelled_refunded": "❌ Katta fayl yuklab olinishi bekor qilindi. ⚡{price} qaytarildi — balans ⚡{balance}.",
+        "refresh_how": "↩️ /refresh havola bor xabarga javob sifatida ishlaydi: shunda post saqlangan nusxadan yuborilmaydi, qaytadan yuklab olinadi. Har bir post uchun kuniga bir marta.",
+        "refresh_too_soon": "🔄 Bu post bir kundan kamroq vaqt oldin qayta yuklab olingan, shuning uchun hozir o'sha eng so'nggi nusxa yuboriladi. Keyingi yangilash taxminan {hours} soatdan keyin mumkin.",
         "cancel_item_stale_prompt": "javobsiz qolgan eski savol",
         "feedback_ask": (
             "💬 Botlar operatoriga xabar: shu xabarga javob qilib yozing.\n\nXabar ismsiz yuboriladi, shuning uchun javob qaytmaydi. To'xtatish: /cancel"
@@ -437,11 +449,11 @@ STRINGS = {
         "help_page_gone": "Bu yordam sahifasi endi yo'q. /help yuboring.",
         "help_btn_download": "🔗 Havola yuborish",
         "helppage_download": (
-            "🔗 Havola yuborish — yuklab olish qanday ishlaydi\n\nPostning havolasini yuboring — buyruq kerak emas — ichidagisi qaytib keladi:\n  - Instagram: reels, rasmlar, butun karusellar\n  - TikTok: suv belgisisiz videolar, rasmli slayd-shoular\n  - Twitter/X: video va rasmlar yoki matnli post uchun toza rasm-karta\n  - Pinterest: pin, to'liq o'lchamda\n  - Reddit: media post bo'lsa media, matnli bo'lsa rasm-karta\n\n{quota}\n• Yuklab olish boshlanganda hisoblanadi, keyin xato bo'lsa ham. Yetkazilgan fayl ostidagi 📄/🖼 tugmasi hamda 📄 PDF / 🗜 ZIP tugmalari har biri bitta yuklab olish hisoblanadi. Hali yuklanayotgan havola qayta yuborilsa, 👌 belgisi qo'yiladi va u hisoblanmaydi.\n• Bir odamning {waiting} tagacha havolasi bir vaqtda yo'lda bo'lishi mumkin; bir paytda {at_once} tasi yuklanadi, qolganlari navbat kutadi.\n\nHajm: {free_mb} MB gacha bepul. {large}\n\nYetkazilgan fayl ostida:\n• \"📄 Siqilmagan fayl sifatida olish\" (yoki \"🖼 Siqilgan holda olish\") o'sha postni boshqa sifatda yana yuboradi; har bir tugma bir marta ishlaydi.\n• Albom ostida: 📄 PDF uning rasmlarini bitta PDF'ga, 🗜 ZIP hammasini bitta arxivga joylaydi. {merge_items} tagacha fayl va {merge_mb} MB gacha.\n• /settings: izoh, sifat va katta fayllar.\n\nMisol: https://www.tiktok.com/@name/video/123 kabi TikTok havolasini yuboring — video suv belgisisiz keladi."
+            "🔗 Havola yuborish — yuklab olish qanday ishlaydi\n\nPostning havolasini yuboring — buyruq kerak emas — ichidagisi qaytib keladi:\n  - Instagram: reels, rasmlar, butun karusellar\n  - TikTok: suv belgisisiz videolar, rasmli slayd-shoular\n  - Twitter/X: video va rasmlar yoki matnli post uchun toza rasm-karta\n  - Pinterest: pin, to'liq o'lchamda\n  - Reddit: media post bo'lsa media, matnli bo'lsa rasm-karta\n\n{quota}\n• Yuklab olish boshlanganda hisoblanadi, keyin xato bo'lsa ham. Yetkazilgan fayl ostidagi 📄/🖼 tugmasi hamda 📄 PDF / 🗜 ZIP tugmalari har biri bitta yuklab olish hisoblanadi. Hali yuklanayotgan havola qayta yuborilsa, 👌 belgisi qo'yiladi va u hisoblanmaydi.\n• Bir odamning {waiting} tagacha havolasi bir vaqtda yo'lda bo'lishi mumkin; bir paytda {at_once} tasi yuklanadi, qolganlari navbat kutadi.\n\nHajm: {free_mb} MB gacha bepul. {large}\n\nYetkazilgan fayl ostida:\n• \"📄 Siqilmagan fayl sifatida olish\" (yoki \"🖼 Siqilgan holda olish\") o'sha postni boshqa sifatda yana yuboradi; har bir tugma bir marta ishlaydi.\n• Albom ostida: 📄 PDF uning rasmlarini bitta PDF'ga, 🗜 ZIP hammasini bitta arxivga joylaydi. {merge_items} tagacha fayl va {merge_mb} MB gacha.\n• /refresh, havolaga javob sifatida: post saqlangan nusxadan emas, qaytadan yuklab olinadi — o'shandan beri o'zgargan post uchun. Har bir post uchun kuniga bir marta.\n• /settings: izoh, sifat va katta fayllar.\n\nMisol: https://www.tiktok.com/@name/video/123 kabi TikTok havolasini yuboring — video suv belgisisiz keladi."
         ),
         "helppage_download_quota": "Bepul: istalgan 24 soatda {per_day} ta va istalgan bir soatda {per_hour} ta yuklab olish. Hisob hozirdan orqaga qarab yuritiladi, yarim tunda nolga tushmaydi. Chegaraga yetilganda, keyingisi qachon bo'shashi aytiladi. /donate orqali bir marta bo'lsa ham, istalgan miqdorda to'lagan har kim uchun chegara butunlay kuniga {donor_day} ta va soatiga {donor_hour} ta bo'ladi.",
         "helppage_download_quota_off": "Bepul.",
-        "helppage_download_large": "Kattarog'i, {max} MB gacha, faqat /settings da katta fayllar yoqilganda va shaxsiy chatda: 100 MB gacha ⚡{first}, keyingi har 100 MB arzonroq ({max} MB uchun ⚡{top}). ⚡ fayl yetib kelgandan keyingina yechiladi, xato bo'lsa umuman yechilmaydi.",
+        "helppage_download_large": "Kattarog'i, {max} MB gacha, faqat /settings da katta fayllar yoqilganda va shaxsiy chatda: 100 MB gacha ⚡{first}, keyingi har 100 MB arzonroq ({max} MB uchun ⚡{top}). ⚡ fayl yetib kelgandan keyingina yechiladi, xato bo'lsa umuman yechilmaydi. /cancel katta fayl yuklab olinishini to'xtatadi, yechilgan ⚡ qaytariladi.",
         "helppage_download_large_off": "Undan kattasi rad etiladi.",
         "helppage_settings": (
             "⚙️ /settings — yuklamalar qanday kelishi\n\n/settings kalitlarni va ularning holatini ko'rsatadi. O'zgartirish uchun birini bosing; keyingi barcha yuklamalar uchun shunday qoladi.\n• Izoh (dastlab yoniq): har bir yuklama ostida \"@{username} orqali\" qatori. Yana: /caption on yoki /caption off.\n• Siqilmagan rejim (dastlab o'chiq). Yoniq: fayllar asl sifatida, hujjat ko'rinishida keladi, Telegram ularni siqmaydi — lekin ochilmaguncha chatda ko'rinmaydi va ijro etilmaydi. O'chiq: chatda ko'rinadigan rasm va video bo'lib keladi, Telegram ularni siqadi. Yana: /lossless on yoki /lossless off. Faqat bitta yuklama uchun uning ostidagi 📄/🖼 tugmasidan foydalaning.\n{large}\nMisol: /lossless on yuboring, keyin Instagram havolasini: rasmlar to'liq sifatda, fayl bo'lib keladi."
@@ -700,6 +712,12 @@ STRINGS = {
         "cancel_button_none": "↩️ Ничего, продолжить",
         "cancel_button_donation": "💸 Сумма пожертвования",
         "cancel_item_donation": "запрошенная сумма пожертвования",
+        "cancel_item_large": "скачивание большого файла",
+        "cancel_button_large": "📦 Большой файл",
+        "large_files_cancelled": "❌ Скачивание большого файла отменено. Ничего не списано.",
+        "large_files_cancelled_refunded": "❌ Скачивание большого файла отменено. ⚡{price} вернулись — на балансе ⚡{balance}.",
+        "refresh_how": "↩️ /refresh работает ответом на сообщение со ссылкой: тогда пост скачивается заново, а не отправляется из сохранённой копии. Раз в сутки для каждого поста.",
+        "refresh_too_soon": "🔄 Этот пост уже был скачан заново меньше суток назад, поэтому отправляется та, самая свежая копия. Следующее обновление возможно примерно через {hours} ч.",
         "cancel_item_stale_prompt": "старый вопрос без ответа",
         "feedback_ask": (
             "💬 Сообщение для оператора этих ботов: ответьте на это сообщение.\n\nОно уходит без имени, поэтому ответа не будет. Остановить: /cancel"
@@ -720,11 +738,11 @@ STRINGS = {
         "help_page_gone": "Этой страницы справки больше нет. Отправьте /help.",
         "help_btn_download": "🔗 Отправка ссылки",
         "helppage_download": (
-            "🔗 Отправка ссылки — как устроено скачивание\n\nПришлите ссылку на пост — команда не нужна, — и придёт то, что в нём:\n  - Instagram: рилсы, фото, карусели целиком\n  - TikTok: видео без водяного знака, фото-слайдшоу\n  - Twitter/X: видео и фото или аккуратная картинка текстового поста\n  - Pinterest: пин в полном размере\n  - Reddit: медиа из медиапоста или картинка текстового поста\n\n{quota}\n• Загрузка засчитывается, когда начинается, даже если потом не удалась. Кнопка 📄/🖼 и кнопки 📄 PDF / 🗜 ZIP под доставкой — тоже по одной загрузке. Та же ссылка, отправленная снова, пока она ещё скачивается, получает 👌 и не засчитывается.\n• У одного человека в пути одновременно может быть до {waiting} ссылок; скачивается по {at_once} за раз, остальные ждут очереди.\n\nРазмер: бесплатно до {free_mb} МБ. {large}\n\nПод доставкой:\n• «📄 Получить несжатым файлом» (или «🖼 Получить сжатым») присылает тот же пост ещё раз в другом качестве; каждая кнопка срабатывает один раз.\n• Под альбомом: 📄 PDF собирает его фото в один PDF, 🗜 ZIP — всё в один архив. До {merge_items} файлов и {merge_mb} МБ.\n• /settings: подпись, качество и большие файлы.\n\nПример: пришлите ссылку TikTok вроде https://www.tiktok.com/@name/video/123 — видео придёт без водяного знака."
+            "🔗 Отправка ссылки — как устроено скачивание\n\nПришлите ссылку на пост — команда не нужна, — и придёт то, что в нём:\n  - Instagram: рилсы, фото, карусели целиком\n  - TikTok: видео без водяного знака, фото-слайдшоу\n  - Twitter/X: видео и фото или аккуратная картинка текстового поста\n  - Pinterest: пин в полном размере\n  - Reddit: медиа из медиапоста или картинка текстового поста\n\n{quota}\n• Загрузка засчитывается, когда начинается, даже если потом не удалась. Кнопка 📄/🖼 и кнопки 📄 PDF / 🗜 ZIP под доставкой — тоже по одной загрузке. Та же ссылка, отправленная снова, пока она ещё скачивается, получает 👌 и не засчитывается.\n• У одного человека в пути одновременно может быть до {waiting} ссылок; скачивается по {at_once} за раз, остальные ждут очереди.\n\nРазмер: бесплатно до {free_mb} МБ. {large}\n\nПод доставкой:\n• «📄 Получить несжатым файлом» (или «🖼 Получить сжатым») присылает тот же пост ещё раз в другом качестве; каждая кнопка срабатывает один раз.\n• Под альбомом: 📄 PDF собирает его фото в один PDF, 🗜 ZIP — всё в один архив. До {merge_items} файлов и {merge_mb} МБ.\n• /refresh ответом на ссылку: пост скачивается заново, а не отправляется из сохранённой копии — для поста, который с тех пор изменился. Раз в сутки для каждого поста.\n• /settings: подпись, качество и большие файлы.\n\nПример: пришлите ссылку TikTok вроде https://www.tiktok.com/@name/video/123 — видео придёт без водяного знака."
         ),
         "helppage_download_quota": "Бесплатно — до {per_day} загрузок за любые 24 часа и до {per_hour} за любой час. Счёт идёт назад от текущего момента и не обнуляется в полночь. При достижении лимита бот сообщит, когда освободится следующая загрузка. Каждый, кто хоть раз заплатил через /donate, любую сумму, получает навсегда {donor_day} в день и {donor_hour} в час.",
         "helppage_download_quota_off": "Бесплатно.",
-        "helppage_download_large": "Больше — до {max} МБ — только если включить большие файлы в /settings, в личном чате: ⚡{first} до 100 МБ, каждые следующие 100 МБ дешевле ({max} МБ — ⚡{top}). ⚡ списывается, только когда файл уже скачан, и никогда — если не вышло.",
+        "helppage_download_large": "Больше — до {max} МБ — только если включить большие файлы в /settings, в личном чате: ⚡{first} до 100 МБ, каждые следующие 100 МБ дешевле ({max} МБ — ⚡{top}). ⚡ списывается, только когда файл уже скачан, и никогда — если не вышло. /cancel останавливает скачивание большого файла, списанные ⚡ возвращаются.",
         "helppage_download_large_off": "Больше — не принимаю.",
         "helppage_settings": (
             "⚙️ /settings — в каком виде приходят загрузки\n\n/settings показывает переключатели и как они стоят. Нажмите любой, чтобы изменить; так и останется для всех следующих загрузок.\n• Подпись (сначала вкл): строка «через @{username}» под каждой загрузкой. Ещё: /caption on или /caption off.\n• Режим без потерь (сначала выкл). Вкл: загрузки приходят файлом, ровно такими, как в источнике, без сжатия Telegram, — но не проигрываются в чате, пока их не открыть. Выкл: приходят фото и видео, которые играют прямо в чате, сжатые Telegram. Ещё: /lossless on или /lossless off. Только для одной загрузки — кнопка 📄/🖼 под ней.\n{large}\nПример: отправьте /lossless on, потом ссылку на Instagram — фото придут файлами, в полном качестве."
@@ -896,6 +914,7 @@ COMMAND_MENU = {
         "disclaimer": "Fayllar ostidagi mualliflik huquqi izohi",
         "channels": "Kanallar: havolali postlarga video",
         "cancel": "Joriy amalni to'xtatish",
+        "refresh": "Postni qayta yuklab olish (havolaga javob)",
         "help": "Bot nimalar qila oladi",
         "feedback": "Taklif yoki muammo haqida yozish",
         "balance": "⚡ kredit balansi",
@@ -911,6 +930,7 @@ COMMAND_MENU = {
         "disclaimer": "Пометка об авторском праве под файлами",
         "channels": "Каналы: видео в посты со ссылкой",
         "cancel": "Остановить текущее действие",
+        "refresh": "Скачать пост заново (ответом на ссылку)",
         "help": "Что умеет бот",
         "feedback": "Предложить идею или сообщить о проблеме",
         "balance": "Баланс ⚡ кредита",

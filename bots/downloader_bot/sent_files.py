@@ -172,6 +172,24 @@ def post_key(platform: str, url: str, lossless: bool) -> uuid.UUID:
     return uuid.UUID(bytes=hmac.new(_key, message, hashlib.sha256).digest()[:16])
 
 
+# ---- /refresh (added after 3.0.0, 2026-12-18) ----
+# The key a post's last refresh is filed under (db.refreshed_posts): the post without any quality
+# mark, so that a refresh of its 720p and one of its 1080p are the same refresh. Keyed like the rows,
+# so the table holds nothing anybody could read a post out of.
+def refresh_key(platform: str, url: str) -> uuid.UUID:
+    base = url.partition("#")[0]
+    message = f"{STORE_VERSION}|{platform}|{post_identity(platform, base)}|refresh".encode("utf-8")
+    return uuid.UUID(bytes=hmac.new(_key, message, hashlib.sha256).digest()[:16])
+
+
+# Every row a refresh replaces: the post in both forms, plain and with each quality mark the bot
+# writes (`marks`, from bot.py, which owns their spelling). A height nobody picks from the usual
+# ladder is missed, and that row is used until its own confirmation runs out.
+def variant_keys(platform: str, url: str, marks) -> "list[uuid.UUID]":
+    base = url.partition("#")[0]
+    return [post_key(platform, base + mark, lossless) for mark in ("", *marks) for lossless in (False, True)]
+
+
 # ---- What a row holds ----
 #
 # One stored file as bot._send_media takes it in place of a MediaItem: what it was (the

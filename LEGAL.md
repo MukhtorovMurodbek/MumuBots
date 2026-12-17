@@ -308,7 +308,9 @@ Reddit or X and sends back the media behind it. Everything under
   bot checks at least every 12 hours that the post is still public. References
   nobody uses are deleted after 90 days. A reference is not about anyone: it holds
   no user id, chat, username, link, platform name or caption, and the scrambled
-  name cannot be turned back into the link.
+  name cannot be turned back into the link. When `/refresh` has the post fetched
+  again, the time of that is kept under the same kind of name for 2 days, so that a
+  post is fetched again at most once a day; it holds nothing about anyone either.
 - **The links of a person's last five downloads** (with the sent file's
   resolution, frame rate, codecs, bitrates and size, for its ℹ️ Details button),
   and of the last five links a
@@ -573,7 +575,8 @@ nothing about anyone. Before re-using one, the bot checks, at least every 12 hou
 that the post is still public; if the post has been removed, or the bot cannot
 tell, it does not send the old file and goes to the platform as usual instead.
 References nobody uses are deleted after 90 days. They are a convenience, not storage.
-The DownloaderBot privacy section above has the details.
+`/refresh`, sent as a reply to a link, has the post fetched again instead, once a day
+per post. The DownloaderBot privacy section above has the details.
 
 **Fair share.** There is a daily allowance per person, so that one heavy user
 cannot make the bot unusable or unaffordable for everyone else. Working around

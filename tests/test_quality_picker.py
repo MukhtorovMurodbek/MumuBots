@@ -380,7 +380,7 @@ def test_only_a_private_chat_link_to_that_site_waits_for_a_tap(picker, monkeypat
     bot, seen = picker
     asked = []
 
-    async def offer(update, context, platform, url):
+    async def offer(update, context, platform, url, refresh=False):
         asked.append(url)
 
     monkeypatch.setattr(bot, "_offer_choices", offer)

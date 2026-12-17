@@ -37,6 +37,7 @@
 import asyncio
 import contextlib
 import contextvars
+import math
 import hashlib
 import html
 import logging
@@ -123,6 +124,9 @@ from db import (
     sent_files_confirmed,
     sent_files_used,
     sent_files_drop,
+    sent_files_drop_many,
+    refreshed_at,
+    mark_refreshed,
     get_group_settings,
     set_group_settings,
     forget_group,
@@ -544,6 +548,7 @@ BOT_COMMANDS = [
     BotCommand("disclaimer", "The copyright note under files"),
     BotCommand("channels", "Channels: the video in each post with a link"),
     BotCommand("cancel", "Stop the current step"),
+    BotCommand("refresh", "Fetch a post again (reply to its link)"),
     BotCommand("help", "Everything this bot does"),
     BotCommand("feedback", "Suggest something, or report a problem"),
     BotCommand("balance", "⚡ credit balance"),
@@ -643,12 +648,25 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                     reply_markup=help_keyboard(lang, full, (), HELP_PAGES, HELP_LABELS))
 
 
-# Everything this bot could be waiting on -- which is only ever the
-# shared donation prompt. Spelled out anyway, and with the same signature
-# the other three bots use, so that the day this bot grows a state of its
-# own there is somewhere obvious for it to go.
+# Everything /cancel can stop here: the shared prompts (a donation amount, feedback) and, since
+# 2026-12-18, a large download in progress (_large_download). An ordinary download is not listed:
+# it takes seconds, and a /cancel typed while it runs arrives after it.
+LARGE_CANCEL_KEY = "large"
+
+
 async def _cancel_items(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str) -> list[CancelItem]:
-    return cancel_items(context, lang)
+    items = cancel_items(context, lang)
+    if any(not job.by_person for job in _large_jobs.get(update.effective_user.id, [])):
+        items.append(CancelItem(LARGE_CANCEL_KEY, i18n.t(lang, "cancel_item_large"),
+                                i18n.t(lang, "cancel_button_large")))
+    return items
+
+
+# Stop one item by key: this bot's own, or the shared ones'. The label it was stopped as, or None.
+def _cancel_item(update, context, lang: str, key: str) -> "str | None":
+    if key == LARGE_CANCEL_KEY:
+        return i18n.t(lang, "cancel_item_large") if cancel_large(update.effective_user.id) else None
+    return cancel_shared_item(context, lang, key)
 
 
 # This bot asks the fewest questions in the family -- a link needs no
@@ -657,8 +675,8 @@ async def _cancel_items(update: Update, context: ContextTypes.DEFAULT_TYPE, lang
 # asked for. It exists anyway, because "does /cancel work here?" should not
 # depend on which of the five bots is open, and
 # because a forced reply left over from /donate is exactly the kind of
-# thing that needs a way out. Downloads already in flight are not
-# affected: those are the bot working, not the bot waiting on a reply.
+# thing that needs a way out. Of the downloads in flight only a large one
+# is stopped (_cancel_items says why).
 #
 # With one thing pending the question below is a formality here, and it is
 # asked anyway: /cancel means the same thing in all four bots, and "it
@@ -684,7 +702,7 @@ async def cancel_choice_callback(update: Update, context: ContextTypes.DEFAULT_T
         keys = [item.key for item in await _cancel_items(update, context, lang)]
     else:
         keys = [key]
-    stopped = [label for label in (cancel_shared_item(context, lang, k) for k in keys) if label]
+    stopped = [label for label in (_cancel_item(update, context, lang, k) for k in keys) if label]
     await finish_cancel_choice(update, context, lang, stopped)
 
 
@@ -2290,14 +2308,16 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
     # (sent_files.py): no slot, no disk, no route asked for media. Before the slots
     # on purpose -- it uploads nothing, and the flood gate, the waiting limit and
     # the allowance already bound how many can ask. None: carry on as usual.
-    resent = None if sound else await _resend_by_file_id(
+    # /refresh: fetched again, whatever is kept.
+    refreshing = _REFRESH.get() is not None
+    resent = None if sound or refreshing else await _resend_by_file_id(
         update, context, lang, status, platform, url, lossless_override)
     if resent is not None:
         if resent:
             await _after_send(update, context, lang)
         return resent
 
-    cached = None if sound else delivery_cache.take(update.effective_user.id, platform, url)
+    cached = None if sound or refreshing else delivery_cache.take(update.effective_user.id, platform, url)
     if from_redo and delivery_cache.usable(update.effective_user.id):
         note_tap("redo.cache.hit" if cached is not None else "redo.cache.miss")
     if cached is not None:
@@ -2379,6 +2399,7 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                                      title=title or getattr(resolved, "title", None), duration=duration)
             await status.delete(context.bot)
             note_job(True)
+            _refreshed()
             note_stat("link_site", platform)
             for item in items:
                 note_stat("link_media", f"{platform}:{getattr(item, 'kind', None) or 'other'}")
@@ -2425,6 +2446,13 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
 # A file over the free ceiling (large_files.py): refused with its price
 # and the switch, or -- for somebody who has switched large files on --
 # fetched, charged once it is here, and sent. Returns whether it was sent.
+#
+# /cancel stops it (added after 3.0.0, 2026-12-18): a 397 MB file takes minutes to fetch and
+# more to send, and until then /cancel answered "Nothing to cancel" while it went on. The job is
+# listed in _large_jobs while it runs; cancel_large stops its task, which kills a transfer
+# child (big_files._run_one) and deletes the half-fetched file (resolvers.download). Whatever
+# stops it after the charge -- /cancel or a shutdown -- gives the ⚡ back, shielded so that the
+# refund itself is not cut short.
 async def _large_download(update, context, status, lang, platform: str, url: str) -> bool:
     chat_id, user_id = update.effective_chat.id, update.effective_user.id
     free, per = large_files.FREE_MAX_MB, large_files.first_price()
@@ -2454,6 +2482,10 @@ async def _large_download(update, context, status, lang, platform: str, url: str
     fetch_url, height, exact = _split_height(url)
     best = _split_best(url)[1]
     details = None
+    job = _LargeJob(asyncio.current_task())
+    _large_jobs.setdefault(user_id, []).append(job)
+    # ⚡ taken and not yet delivered: what a stop gives back.
+    owed = 0
     try:
         try:
             resolved = await resolvers.resolve(platform, fetch_url, max_mb=large_files.LARGE_MAX_MB,
@@ -2475,38 +2507,75 @@ async def _large_download(update, context, status, lang, platform: str, url: str
 
         size = sum(os.path.getsize(path) for path in paths)
         if best and size <= large_files.FREE_MAX_MB * large_files.MB:
-            await _send_large(update, context, list(zip(resolved.items, paths)), lang, status, as_file=True)
+            _, stored = await _send_large(update, context, list(zip(resolved.items, paths)), lang, status,
+                                          as_file=True)
             await status.delete(context.bot)
             note_job(True)
+            _refreshed()
             note_stat("link_site", platform)
+            await _store_large(user_id, platform, url, stored)
             return True
         mb = max(1, round(size / large_files.MB))
         price = large_files.price_for(size)
-        after = await asyncio.to_thread(family_link.spend_stars, user_id, price, "spend",
-                                        f"large download, {mb} MB")
+        # A stop that lands while the charge is being written waits for it, so that what was
+        # taken is known and given back.
+        spending = asyncio.ensure_future(asyncio.to_thread(family_link.spend_stars, user_id, price, "spend",
+                                                           f"large download, {mb} MB"))
+        try:
+            after = await asyncio.shield(spending)
+        except asyncio.CancelledError:
+            if await spending is not None:
+                owed = price
+            raise
         if after is None:
             balance = await asyncio.to_thread(family_link.star_balance, user_id)
             await status.set(context.bot, i18n.t(lang, "large_files_short", mb=mb, price=price, balance=balance))
             return False
+        owed = price
         try:
             await status.set(context.bot, i18n.t(lang, "large_files_sending", mb=mb))
-            details = await _send_large(update, context, list(zip(resolved.items, paths)), lang, status,
-                                        as_file=best)
+            details, stored = await _send_large(update, context, list(zip(resolved.items, paths)), lang, status,
+                                                as_file=best)
         except Exception:
             logger.exception("A large download of %s MB could not be sent", mb)
             note_job(False)
+            owed = 0
             back = await asyncio.to_thread(family_link.move_stars, user_id, price, "refund",
                                            "large download not delivered")
             await status.set(context.bot, i18n.t(lang, "large_files_send_failed", price=price, balance=back))
             return False
+        owed = 0
         note_job(True)
+        _refreshed()
         note_stat("link_site", platform)
         note_stat("link_extra", "large_file")
+        await _store_large(user_id, platform, url, stored)
         row = _details_row(lang, details)
         await status.set(context.bot, i18n.t(lang, "large_files_charged", mb=mb, price=price, balance=after),
                          **({"reply_markup": InlineKeyboardMarkup([row])} if row else {}))
         return True
+    except asyncio.CancelledError:
+        back = None
+        if owed:
+            back = await asyncio.shield(asyncio.to_thread(
+                family_link.move_stars, user_id, owed, "refund", "large download cancelled"))
+        if not job.by_person:
+            raise
+        # Stopped by /cancel: the task goes on to its end as if the job had finished.
+        task = asyncio.current_task()
+        if task is not None and hasattr(task, "uncancel"):
+            task.uncancel()
+        note_tap("large.cancelled")
+        text = (i18n.t(lang, "large_files_cancelled_refunded", price=owed, balance=back) if owed
+                else i18n.t(lang, "large_files_cancelled"))
+        await status.set(context.bot, text)
+        return False
     finally:
+        jobs = _large_jobs.get(user_id, [])
+        if job in jobs:
+            jobs.remove(job)
+        if not jobs:
+            _large_jobs.pop(user_id, None)
         resources.release_disk(held)
         for path in paths:
             try:
@@ -2514,6 +2583,38 @@ async def _large_download(update, context, status, lang, platform: str, url: str
                     os.remove(path)
             except OSError:
                 logger.warning("couldn't remove %s", path)
+
+
+# A large download in progress, for /cancel. `by_person` tells a stop asked for by /cancel from one
+# that comes from a shutdown, which must still end the task.
+class _LargeJob:
+    def __init__(self, task: "asyncio.Task | None"):
+        self.task = task
+        self.by_person = False
+
+
+# person -> their large downloads in progress
+_large_jobs: "dict[int, list[_LargeJob]]" = {}
+
+
+# Stop this person's large downloads. Returns how many were stopped.
+def cancel_large(user_id: int) -> int:
+    stopped = 0
+    for job in list(_large_jobs.get(user_id, [])):
+        if job.task is not None and not job.task.done() and not job.by_person:
+            job.by_person = True
+            job.task.cancel()
+            stopped += 1
+    return stopped
+
+
+# Keep the file id of a large delivery (_send_large's `stored`), as _store_sent_files does for the
+# rest: the next person who sends the post gets it by its id, with nothing fetched and nothing paid.
+async def _store_large(user_id: int, platform: str, url: str, stored) -> None:
+    if stored is None:
+        return
+    lossless, sent = stored
+    await _store_sent_files(user_id, platform, url, lossless, sent)
 
 
 # The "via @bot" line: the group's setting in a group chat, the person's own elsewhere.
@@ -2524,11 +2625,17 @@ async def _credit_wanted(user_id: int) -> bool:
     return await asyncio.to_thread(get_caption_enabled, user_id)
 
 
+# Returns the ℹ️ Details string (or None), and what the file-id store can keep of the delivery:
+# (lossless, [(kind, file id)]) for a single file whose form is known, None otherwise. Only one
+# file is kept: an album that went partly over MTProto and partly through the Bot API is rare, and
+# its parts can be in two forms at once.
 async def _send_large(update, context, items_with_paths, lang, status=None,
-                      as_file: bool = False) -> "str | None":
+                      as_file: bool = False) -> "tuple[str | None, tuple[bool, list] | None]":
     caption = await _caption_for(update, lang)
     probing = video.ProbeRun()
     details = None
+    stored = None
+    single = len(items_with_paths) == 1
 
     async def waiting() -> None:
         if status is not None:
@@ -2537,18 +2644,23 @@ async def _send_large(update, context, items_with_paths, lang, status=None,
     for item, path in items_with_paths:
         if os.path.getsize(path) > large_files.BOT_API_SEND_BYTES:
             shape = await video.probe(path, probing) if item.kind == "video" and not as_file else None
-            if len(items_with_paths) == 1 and item.kind in ("video", "audio"):
+            if single and item.kind in ("video", "audio"):
                 details = await video.details(path, probing)
-            await big_files.send_document(update.effective_chat.id, path,
-                                          os.path.basename(item.filename or path), caption,
-                                          waiting=waiting, html=True,
-                                          video=None if shape is None else {
-                                              "duration": shape.duration or 0, "width": shape.width,
-                                              "height": shape.height})
+            sent = await big_files.send_document(update.effective_chat.id, path,
+                                                 os.path.basename(item.filename or path), caption,
+                                                 waiting=waiting, html=True,
+                                                 video=None if shape is None else {
+                                                     "duration": shape.duration or 0, "width": shape.width,
+                                                     "height": shape.height})
+            if single and sent and item.kind in sent_files.KINDS:
+                # A video that could not be measured goes as a file: that is the "file" form.
+                stored = (sent[0] == "document", [(item.kind, sent[1])])
         else:
-            await _send_media(update, context, [(item, path)], lang, probing=probing,
-                              lossless=True if as_file else None)
-    return details
+            sent = await _send_media(update, context, [(item, path)], lang, probing=probing,
+                                     lossless=True if as_file else None)
+            if single and as_file and sent:
+                stored = (True, sent)
+    return details, stored
 
 
 async def _handle_reddit(update: Update, context: ContextTypes.DEFAULT_TYPE, url: str,
@@ -2646,6 +2758,147 @@ def _allowance_message(lang: str, allowance: dict) -> str:
     return text + problems.code_line("DL-QUOTA-HOUR" if allowance["scope"] == "hour" else "DL-QUOTA-DAY")
 
 
+# ---- /refresh (added after 3.0.0, 2026-12-18) ----
+# Asked for on 2026-12-18: a post that changed after the bot first sent it is otherwise sent as it
+# was, for days, from the stored file ids (sent_files.py). /refresh, sent as a reply to a link,
+# fetches it again. Changes do happen, if rarely: a video on the unadvertised site can be trimmed or
+# blurred after it is published, an Instagram carousel can lose or reorder photos, and a copy fetched
+# from a worse route (lower quality, a watermark) is kept as well as a good one.
+#
+# - **Once a day per post, whoever asks** (db.refreshed_posts). A second /refresh of the same post
+#   within the day is told so, and gets the copy the first one fetched -- which is the latest.
+#   The day is taken only by a refresh that delivered: one that failed leaves it for the next.
+# - **The same gates as a pasted link** (_start_link): a pause for a redeploy, the queue, the
+#   daily allowance, which a refresh counts against like any download. A large file is priced
+#   and charged as usual: refetching it is what costs.
+# - **What it replaces.** Every stored form and quality of the post (sent_files.variant_keys) and
+#   the person's own kept delivery, dropped when the job starts -- not when /refresh is typed, so
+#   a refused /refresh drops nothing.
+# - **Where.** Private chats, as a reply to a message with the link (the person's own, or the
+#   bot's delivery with its buttons). A group never sees it: group_router answers groups.
+REFRESH_EVERY_S = 24 * 60 * 60
+_REFRESH: contextvars.ContextVar = contextvars.ContextVar("refresh", default=None)
+# posts being refreshed right now, by refresh key
+_refreshing_now: set = set()
+
+
+class _Refresh:
+    def __init__(self, platform: str, url: str):
+        self.platform, self.url = platform, url
+        self.key = sent_files.refresh_key(platform, url)
+        self.done = False
+
+
+# The quality marks a stored row can carry, for sent_files.variant_keys: _with_best, a group's
+# cap (_with_group_quality) and an exact height from the picker (_with_height). Sound is never stored.
+def _variant_marks() -> list:
+    heights = sorted(set(resolvers.COBALT_HEIGHTS) | {q for q in groups.QUALITIES if isinstance(q, int) and q > 0})
+    marks = [_BEST_MARK, _BEST_PAID_MARK]
+    marks += [f"{_CAP_MARK}{h}" for h in heights] + [f"{_EXACT_MARK}{h}" for h in heights]
+    return marks
+
+
+# Seconds until this post may be refreshed again; 0 when it may be now. A database that
+# cannot say counts as "may": a refresh costs no more than the link sent again.
+async def _refresh_wait(key) -> int:
+    if key in _refreshing_now:
+        return REFRESH_EVERY_S
+    try:
+        last = await asyncio.to_thread(refreshed_at, key)
+    except Exception as exc:
+        logger.warning("When the post was last refreshed could not be read (%s)", type(exc).__name__)
+        return 0
+    if last is None:
+        return 0
+    left = REFRESH_EVERY_S - (datetime.now(timezone.utc) - last).total_seconds()
+    return max(0, int(left))
+
+
+# A _Refresh for this post if it may be refreshed now, else None (the job then runs as usual).
+async def _refresh_if_due(platform: str, url: str) -> "_Refresh | None":
+    refresh = _Refresh(platform, url)
+    return refresh if not await _refresh_wait(refresh.key) else None
+
+
+# Run one delivery (`deliver`) as a refresh: what is kept of the post goes first, the day is taken
+# if something was delivered. Without a refresh, or for a post another refresh holds right now,
+# it is an ordinary delivery.
+async def _refreshing(update, refresh: "_Refresh | None", deliver) -> None:
+    if refresh is None or refresh.key in _refreshing_now:
+        await deliver()
+        return
+    _refreshing_now.add(refresh.key)
+    token = _REFRESH.set(refresh)
+    try:
+        keys = sent_files.variant_keys(refresh.platform, refresh.url, _variant_marks())
+        for key in keys:
+            sent_files.forget(key)
+        try:
+            await asyncio.to_thread(sent_files_drop_many, keys)
+        except Exception as exc:
+            logger.warning("The stored copies of a refreshed post could not be dropped (%s)", type(exc).__name__)
+        delivery_cache.drop(update.effective_user.id)
+        note_tap("refresh.started")
+        await deliver()
+    finally:
+        _REFRESH.reset(token)
+        _refreshing_now.discard(refresh.key)
+        if refresh.done:
+            note_tap("refresh.delivered")
+            try:
+                await asyncio.to_thread(mark_refreshed, refresh.key)
+            except Exception as exc:
+                logger.warning("The refresh could not be noted (%s)", type(exc).__name__)
+
+
+# Called where a fetched delivery has gone out: if it was a refresh, its day is taken.
+def _refreshed() -> None:
+    refresh = _REFRESH.get()
+    if refresh is not None:
+        refresh.done = True
+
+
+# The (platform, link) a message names, for /refresh: a link in its text or caption, a link
+# behind its words, or -- for one of this bot's deliveries -- the link its buttons remember.
+def _refresh_target(context, message) -> "tuple[str, str] | None":
+    if message is None:
+        return None
+    markup = getattr(message, "reply_markup", None)
+    for row in getattr(markup, "inline_keyboard", None) or ():
+        for button in row:
+            data = getattr(button, "callback_data", None)
+            if isinstance(data, str) and data.startswith(REDELIVER_PREFIX):
+                remembered = context.user_data.get("redeliver", {}).get(data[len(REDELIVER_PREFIX):])
+                if remembered and remembered.get("platform") and remembered.get("url"):
+                    return remembered["platform"], remembered["url"]
+    texts = [message.text or "", message.caption or ""]
+    for entity in list(message.entities or ()) + list(message.caption_entities or ()):
+        if getattr(entity, "url", None):
+            texts.append(entity.url)
+    return platforms.detect_platform("\n".join(text for text in texts if text))
+
+
+async def refresh_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = update.effective_message
+    if message is None or update.effective_chat is None or update.effective_chat.type != "private":
+        return
+    lang = await i18n.get_lang(update.effective_user.id, context)
+    found = _refresh_target(context, message.reply_to_message)
+    if found is None:
+        note_tap("refresh.how")
+        await message.reply_text(i18n.t(lang, "refresh_how"))
+        return
+    platform, url = found
+    refresh = _Refresh(platform, url)
+    wait = await _refresh_wait(refresh.key)
+    if wait:
+        note_tap("refresh.too_soon")
+        await message.reply_text(i18n.t(lang, "refresh_too_soon", hours=max(1, math.ceil(wait / 3600))))
+        await _start_link(update, context, platform, url)
+        return
+    await _start_link(update, context, platform, url, refresh=refresh)
+
+
 async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
     detected = platforms.detect_platform(update.message.text or update.message.caption or "")
     if not detected:
@@ -2656,6 +2909,13 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
     group = _GROUP.get()
     if group is not None and platform not in ("reddit", "twitter"):
         url = _with_group_quality(url, group["quality"])
+    await _start_link(update, context, platform, url)
+
+
+# Everything a link goes through once it is known, from a link message or from /refresh
+# (`refresh`, a _Refresh: fetched again rather than sent from what is kept).
+async def _start_link(update: Update, context: ContextTypes.DEFAULT_TYPE, platform: str, url: str,
+                      refresh: "_Refresh | None" = None) -> None:
     # Another link: the person's last delivery is no longer wanted, and goes now.
     # The same link instead gives it its time again (delivery_cache.LIFE_SECONDS,
     # 10 minutes by default). Before every check below,
@@ -2717,15 +2977,18 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not picking:
             await asyncio.to_thread(record_download, update.effective_user.id, platform)
 
-        async def work():
+        async def deliver():
             if platform == "reddit":
                 await _handle_reddit(update, context, url)
             elif platform == "twitter":
                 await _handle_twitter(update, context, url)
             elif picking:
-                await _offer_choices(update, context, platform, url)
+                await _offer_choices(update, context, platform, url, refresh=refresh is not None)
             else:
                 await _resolve_and_send(update, context, platform, url)
+
+        async def work():
+            await _refreshing(update, refresh, deliver)
 
         # Returns straight away: the next link, and everybody else's, is read now
         # rather than after this one has finished uploading.
@@ -2748,7 +3011,7 @@ PICK_BEST = "b"
 
 # The link, the title and length, and the qualities a card offered, under a short token the buttons
 # carry. The last PICK_MEMORY cards per person.
-def _remember_pick(context, platform: str, url: str, found: "resolvers.Choices") -> str:
+def _remember_pick(context, platform: str, url: str, found: "resolvers.Choices", refresh: bool = False) -> str:
     memory = context.user_data.setdefault("picks", {})
     while len(memory) >= PICK_MEMORY:
         memory.pop(next(iter(memory)))
@@ -2759,6 +3022,9 @@ def _remember_pick(context, platform: str, url: str, found: "resolvers.Choices")
                      "audio": bool(found.audio),
                      "best": found.best is not None, "best_free": bool(found.best and found.best[3]),
                      "at": time.time()}
+    if refresh:
+        # Shown for /refresh: the quality picked is fetched again (pick_callback).
+        memory[token]["refresh"] = True
     return token
 
 
@@ -2810,7 +3076,8 @@ def _pick_caption(lang: str, found: "resolvers.Choices") -> str:
 
 # List the versions (`resolvers.choices`), then send the card -- with the picture when Telegram can
 # fetch it, as text otherwise -- or, when nothing is worth a choice, count the link and download it.
-async def _offer_choices(update: Update, context: ContextTypes.DEFAULT_TYPE, platform: str, url: str) -> None:
+async def _offer_choices(update: Update, context: ContextTypes.DEFAULT_TYPE, platform: str, url: str,
+                         refresh: bool = False) -> None:
     lang = await i18n.get_lang(update.effective_user.id, context)
     status = await LiveMessage.reply_to(update.effective_message, i18n.t(lang, "fetching"))
     paid_bytes = large_files.LARGE_MAX_MB * large_files.MB if large_files.CONFIGURED else 0
@@ -2821,7 +3088,7 @@ async def _offer_choices(update: Update, context: ContextTypes.DEFAULT_TYPE, pla
         await asyncio.to_thread(record_download, update.effective_user.id, platform)
         await _resolve_and_send(update, context, platform, url, status=status)
         return
-    token = _remember_pick(context, platform, url, found)
+    token = _remember_pick(context, platform, url, found, refresh=refresh)
     caption, keyboard = _pick_caption(lang, found), _pick_kb(lang, token, found)
     message = update.effective_message
     card = None
@@ -2889,9 +3156,15 @@ async def pick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     spawned = False
     try:
 
-        async def work():
+        async def deliver():
             await _resolve_and_send(update, context, platform, url, title=remembered.get("title"),
                                     duration=remembered.get("duration"))
+
+        async def work():
+            refresh = None
+            if remembered.get("refresh") and not sound:
+                refresh = await _refresh_if_due(platform, url)
+            await _refreshing(update, refresh, deliver)
 
         _spawn_download(context, update, work, in_flight=key)
         spawned = True
@@ -3606,6 +3879,7 @@ def main():
     app.add_handler(CallbackQueryHandler(help_page_button(HELP_PAGES), pattern=HELP_PAGE_PATTERN))
     app.add_handler(CommandHandler("feedback", feedback_command))
     app.add_handler(CommandHandler("cancel", cancel_command))
+    app.add_handler(CommandHandler("refresh", refresh_command))
     app.add_handler(CommandHandler("settings", settings_command))
     app.add_handler(CommandHandler("channels", channels_command))
     app.add_handler(CommandHandler("caption", caption_toggle))

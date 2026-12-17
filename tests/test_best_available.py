@@ -260,6 +260,7 @@ def test_a_paid_best_that_arrives_small_is_sent_free(picker, resolvers, monkeypa
 
     async def send_large(update, context, items, lang, status=None, as_file=False):
         sent.append(as_file)
+        return None, None
 
     def must_not(*_a, **_k):
         raise AssertionError("nothing is charged for a file within the free limit")
