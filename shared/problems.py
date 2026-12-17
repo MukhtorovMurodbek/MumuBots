@@ -654,8 +654,6 @@ KEYS = {
         "donate_out_of_range": "FM-DONATE-RANGE",
         "donate_invoice_error": "FM-INVOICE",
         "delete_data_failed": "FM-ERASE",
-        "update_soon_try_later": "FM-UPDATING",
-        "update_soon_try_later_soon": "FM-UPDATING",
         "unknown_command": "FM-UNKNOWN-COMMAND",
         "feedback_limit": "FM-FEEDBACK-LIMIT",
         "feedback_failed": "FM-FEEDBACK-FAILED",

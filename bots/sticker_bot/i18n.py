@@ -281,10 +281,6 @@ STRINGS = {
             "⚠️ Telegram didn't confirm in time, but it may have worked — check the pack before retrying. Or /cancel."
         ),
         "restarting_send_again": "🔄 The bot is being updated — send that again in a few seconds.",
-        "update_soon_try_later": "🔧 The bot is about to be updated — please try again in about {minutes} min. A message will follow once it's back.",
-        "update_soon_try_later_soon": "🔧 The bot is being updated — please try again shortly. A message will follow once it's back.",
-        "update_will_reset": "🔧 The bot is about to be updated, and the current step will be reset. It can be started again in a few minutes.",
-        "update_done_try_now": "✅ Update done — try again now.",
         "gift_granted": "🎁 Mumu bots passed 100 users — thanks! {amount} ⚡ of free credit has been added, good until {date}: about {conversions} paid conversions in {convert} or big downloads in {download}. /balance",
         "credit_updated": "🎁 The balance has been updated from {before} ⚡ to {after} ⚡!",
         "video_convert_ffmpeg_missing": (
@@ -635,10 +631,6 @@ STRINGS = {
             "⚠️ Telegram o'z vaqtida tasdiqlamadi, lekin bajarilgan bo'lishi mumkin — qayta urinishdan oldin to'plamni tekshiring. Yoki /cancel."
         ),
         "restarting_send_again": "🔄 Bot yangilanmoqda — bir necha soniyadan keyin qayta yuboring.",
-        "update_soon_try_later": "🔧 Bot hozir yangilanadi — taxminan {minutes} daqiqadan keyin qayta urinib ko'ring. Ishga tushgach, xabar yuboriladi.",
-        "update_soon_try_later_soon": "🔧 Bot yangilanmoqda — birozdan keyin qayta urinib ko'ring. Ishga tushgach, xabar yuboriladi.",
-        "update_will_reset": "🔧 Bot hozir yangilanadi va joriy amal to'xtaydi. Bir necha daqiqadan keyin qaytadan boshlash mumkin.",
-        "update_done_try_now": "✅ Yangilanish tugadi — endi qayta urinib ko'ring.",
         "gift_granted": "🎁 Mumu botlari 100 foydalanuvchidan oshdi — rahmat! {amount} ⚡ bepul kredit qo'shildi, {date} gacha amal qiladi: {convert} da taxminan {conversions} ta pullik konvertatsiya yoki {download} da katta fayllar. /balance",
         "credit_updated": "🎁 Balans {before} ⚡ dan {after} ⚡ ga yangilandi!",
         "video_convert_ffmpeg_missing": (
@@ -1022,10 +1014,6 @@ STRINGS = {
             "⚠️ Telegram не подтвердил вовремя, но это могло сработать — проверьте набор перед повтором. Или /cancel."
         ),
         "restarting_send_again": "🔄 Бот обновляется — отправьте это снова через несколько секунд.",
-        "update_soon_try_later": "🔧 Бот сейчас обновится — попробуйте снова примерно через {minutes} мин. Когда он вернётся, придёт сообщение.",
-        "update_soon_try_later_soon": "🔧 Бот обновляется — попробуйте чуть позже. Когда он вернётся, придёт сообщение.",
-        "update_will_reset": "🔧 Бот сейчас обновится, и текущее действие сбросится. Начать заново можно через несколько минут.",
-        "update_done_try_now": "✅ Обновление готово — попробуйте снова.",
         "gift_granted": "🎁 У Mumu-ботов уже больше 100 пользователей — спасибо! Начислено {amount} ⚡ бесплатного кредита до {date}: это около {conversions} платных конвертаций в {convert} или больших загрузок в {download}. /balance",
         "credit_updated": "🎁 Баланс обновлён: было {before} ⚡, стало {after} ⚡!",
         "video_convert_ffmpeg_missing": (

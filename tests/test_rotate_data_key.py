@@ -32,7 +32,6 @@ def world():
     assert link.check_data_key(fresh=True)["usable"]
     for folder in (STICKER, ANON):
         load(folder, "lifecycle").init_state_table()
-    load(ANON, "lifecycle").init_waitlist_table()
 
     anon = load(ANON, "db")
     token, _ = anon.get_or_create_anon_link(1001)
@@ -55,7 +54,18 @@ def world():
     lifecycle = load(ANON, "lifecycle")
     lifecycle._write_state([("user", "1002", {"lang": "uz"}),
                             ("conversation", "anon|1002:1002", {"step": 2})])
-    lifecycle.hold_for_update(1002, 1002, bot_id="rotate-anon")
+    # /pause's waitlist is gone since 3.0.1, but a database 3.0.0 ran on still has its table, and the
+    # rotation re-seals what it finds there.
+    vault = load(ANON, "vault")
+    with connect() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS family.update_waitlist (bot_id TEXT NOT NULL, "
+                     "user_id BIGINT NOT NULL, chat_id BIGINT NOT NULL, held_at TIMESTAMPTZ NOT NULL "
+                     "DEFAULT now(), who_sealed BYTEA, PRIMARY KEY (bot_id, user_id))")
+        conn.execute("INSERT INTO family.update_waitlist (bot_id, user_id, chat_id, who_sealed) "
+                     "VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                     ("rotate-anon", vault.pseudonym(1002), vault.pseudonym(1002),
+                      vault.seal_json({"user": 1002, "chat": 1002}, "lifecycle.waitlist")))
+        conn.commit()
     os.environ.pop("BACKUP_PUBLIC_KEY", None)
     assert load(STICKER, "reserve").note_erasure(2999)
     return {"token": token, "conversation": conversation["id"], "first": first["id"]}

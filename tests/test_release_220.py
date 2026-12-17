@@ -195,23 +195,23 @@ def test_free_conversion_never_reads_the_wallet(monkeypatch):
     assert asyncio.run(runner.ConvertRunner.charge(None, job)) == 0
 
 
-# ── update waitlist ──────────────────────────────────────────────────────────
+# ── tables retired in 3.0.1 ────────────────────────────────────────────────────
 
-def test_waitlist_hands_back_recent_people_and_forgets_on_request(family):
+def test_the_lease_and_waitlist_tables_go_at_start(family):
     lifecycle = load(STICKER, "lifecycle")
-    vault = load(STICKER, "vault")
-    lifecycle.init_waitlist_table()
-    lifecycle.hold_for_update(101, 101, STICKER)
-    lifecycle.hold_for_update(102, 102, STICKER)
     with connect() as conn:
-        conn.execute(
-            "INSERT INTO family.update_waitlist (bot_id, user_id, chat_id, held_at, who_sealed) "
-            "VALUES (%s, %s, %s, now() - interval '30 days', %s)",
-            (STICKER, vault.pseudonym(103), vault.pseudonym(103),
-             vault.seal_json({"user": 103, "chat": 103}, lifecycle.WAITLIST_PURPOSE)))
-    lifecycle.forget_user(102)
-    assert lifecycle.take_held(STICKER) == [(101, 101)]
-    assert lifecycle.prune_waitlist() == 1
+        conn.execute("CREATE TABLE IF NOT EXISTS family.poll_lease (bot_id TEXT PRIMARY KEY, holder TEXT)")
+        conn.execute("CREATE TABLE IF NOT EXISTS family.update_waitlist (bot_id TEXT, user_id BIGINT)")
+        conn.execute("INSERT INTO family.settings (key, value) VALUES ('maintenance:stickerbot', 'x'), "
+                     "('restarting:stickerbot', 'y') ON CONFLICT (key) DO NOTHING")
+        conn.commit()
+    lifecycle.drop_retired_tables()
+    lifecycle.drop_retired_tables()
+    with connect() as conn:
+        assert conn.execute("SELECT to_regclass('family.poll_lease'), "
+                            "to_regclass('family.update_waitlist')").fetchone() == (None, None)
+        keys = {row[0] for row in conn.execute("SELECT key FROM family.settings").fetchall()}
+    assert "maintenance:stickerbot" not in keys and "restarting:stickerbot" in keys
 
 
 def test_process_groups(monkeypatch):

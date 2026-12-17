@@ -285,7 +285,7 @@ class ConvertRunner(jobs.Runner):
             await self._status(job, text)
             return
         if kind == jobs.PAUSED:
-            await self._status(job, i18n.t(lang, "update_soon_try_later_soon"))
+            await self._status(job, i18n.t(lang, "restarting_send_again"))
             return
         if kind == jobs.NO_CREDIT:
             balance = await asyncio.to_thread(family_link.star_balance, job.user_id)

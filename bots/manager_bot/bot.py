@@ -2791,11 +2791,6 @@ HELP = f"""👪 <b>ManagerBot</b> — the family's manager.
     Once it is down, a copy of the whole database follows, as /backup sends
 /restart &lt;bot&gt; [force] — asks, then restarts its whole service once nobody is
     using it; force restarts that bot alone, at once (for a stuck bot)
-/pause [bot|all] [minutes] — stop them taking work an update would lose;
-    whoever asks is told to come back, and written down
-/warn [bot|all] — tell whoever is mid-something that it is about to reset
-/resume [bot|all] — reopen, and tell everyone who was turned away
-    (only when asked, so one update can span as many deploys as it needs)
 
 <b>Talking to people</b>
 /say &lt;bot&gt; &lt;user_id&gt; &lt;text&gt; — DM someone <i>as</i> that bot
@@ -2829,7 +2824,7 @@ Anyone else who writes here reaches the operator: each message arrives copied,
 
 <b>Still works, not in the menu</b>
 Renamed in 1.7.0, with the old names kept so a habit does not break:
-/problems → /nightly (its name from 1.7.0 to 2.1.2) · /finishupdates → /resume ·
+/problems → /nightly (its name from 1.7.0 to 2.1.2) ·
 /errorlog, /botlog and /problemlog → /logs · /me → /status
 /crashtest &lt;bot&gt; makes a bot raise on purpose, to check the alert arrives
     (no bot named crashes ManagerBot itself)
@@ -2839,31 +2834,6 @@ Any unambiguous prefix works — <code>/logs stick</code> is fine."""
 
 
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
-
-
-def _help_page_pause() -> str:
-    minutes = lifecycle.DEFAULT_MAINTENANCE_MINUTES
-    timeout = COMMAND_TIMEOUT_SECONDS
-    return f"""⏸ Updating the bots: /pause, /warn, /resume
-
-In this order:
-1. /pause — the bots stop starting new long work, the kind an update would cut off. Whoever asks for some is told to come back in about {minutes} minutes, and written down. Work already running carries on.
-2. /warn — only the people in the middle of something right now are told it is about to be reset. It changes nothing, and can be sent again.
-3. Deploy, as many times as it takes. The pause survives restarts and redeploys, and it never ends by itself: the minutes are only what people are told.
-4. /resume — the bots take work again, and everyone who was turned away is told they can try again (each person once).
-
-Forms:
-/pause — all four bots, people told {minutes} minutes
-/pause 30 — all four, 30 minutes
-/pause convert — one bot (any unambiguous start of its name)
-/pause convert 30 — one bot, 30 minutes
-/warn [bot|all] and /resume [bot|all] — the same choice of bots
-/finishupdates is the old name of /resume.
-
-Each bot answers for itself: how many people it warned, or that it is open again and how many it told. A bot that is down gets nothing: after {timeout} seconds without an answer it is reported as looking down; send the command again once it is up. ManagerBot itself is never paused.
-
-Example: /pause 20, then /warn, deploy, check /status, then /resume.
-"""
 
 
 def _help_page_gift() -> str:
@@ -3092,7 +3062,6 @@ Example: /say convert 123456789 The fix is live — the file can be sent again.
 
 
 HELP_PAGES = {
-    "pause": _help_page_pause,
     "gift": _help_page_gift,
     "promo": _help_page_promo,
     "broadcast": _help_page_broadcast,
@@ -3106,7 +3075,7 @@ HELP_PAGES = {
     "sql": _help_page_sql,
     "say": _help_page_say,
 }
-HELP_ALIASES = {"warn": "pause", "resume": "pause", "finishupdates": "pause", "problems": "nightly"}
+HELP_ALIASES = {"problems": "nightly"}
 
 
 def help_page_name(context) -> "str | None":
@@ -3183,66 +3152,6 @@ def _targets(token: str | None) -> list[dict] | None:
     if not bot or bot["id"] == BOT_NAME:
         return None
     return [bot]
-
-
-async def _fan_out(update: Update, context: ContextTypes.DEFAULT_TYPE,
-                   targets: list[dict], command: str, args: str, headline: str) -> None:
-    for bot in targets:
-        await asyncio.to_thread(
-            db.queue_command, bot["id"], command, args,
-            update.effective_user.id, update.effective_chat.id,
-        )
-    names = ", ".join(b["name"] for b in targets)
-    await update.message.reply_text(f"{headline}\n→ {names}")
-
-
-async def pause_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await guard(update, context):
-        return
-    args = list(context.args)
-    minutes = None
-    if args and args[-1].isdigit():
-        minutes = args.pop()
-    targets = _targets(args[0] if args else None)
-    if targets is None:
-        await update.message.reply_text(
-            f"Usage: /pause [bot|all] [minutes]. Known: {bot_list_hint()}"
-        )
-        return
-    promised = minutes or str(lifecycle.DEFAULT_MAINTENANCE_MINUTES)
-    await _fan_out(
-        update, context, targets, "pause", minutes or "",
-        f"⏸ Paused — telling users to come back in about {promised} minute(s).\n"
-        f"They stay paused until /resume, however many deploys that takes.",
-    )
-
-
-async def warn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await guard(update, context):
-        return
-    targets = _targets(context.args[0] if context.args else None)
-    if targets is None:
-        await update.message.reply_text(f"Usage: /warn [bot|all]. Known: {bot_list_hint()}")
-        return
-    await _fan_out(
-        update, context, targets, "warnbusy", "",
-        "📣 Warning everyone with work in flight that it is about to be reset.",
-    )
-
-
-async def finish_updates_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await guard(update, context):
-        return
-    targets = _targets(context.args[0] if context.args else None)
-    if targets is None:
-        await update.message.reply_text(
-            f"Usage: /resume [bot|all]. Known: {bot_list_hint()}"
-        )
-        return
-    await _fan_out(
-        update, context, targets, "resume", "",
-        "✅ Reopening — everyone who was turned away is being told they can try again.",
-    )
 
 
 BROADCAST_PENDING = "broadcast_pending"
@@ -3620,9 +3529,6 @@ BOT_COMMANDS = [
     BotCommand("run", "Run a command inside another bot"),
     BotCommand("restart", "Restart a bot's service once nobody is using it"),
     BotCommand("shutdown", "Stop a bot's service once nobody is using it"),
-    BotCommand("pause", "Stop the bots taking work an update would lose"),
-    BotCommand("warn", "Tell whoever is mid-something that it will reset"),
-    BotCommand("resume", "Reopen, and tell everyone who was waiting"),
     BotCommand("say", "Message one person, as one of the bots"),
     BotCommand("broadcast", "Message everyone, as one of the bots"),
     BotCommand("whois", "Look a user up through a bot"),
@@ -3781,9 +3687,6 @@ def main():
     app.add_handler(CommandHandler("broadcast", broadcast_command))
     app.add_handler(CommandHandler("gift", gift_command))
     app.add_handler(CommandHandler("promo", promo_command))
-    app.add_handler(CommandHandler("pause", pause_command))
-    app.add_handler(CommandHandler("warn", warn_command))
-    app.add_handler(CommandHandler(["resume", "finishupdates"], finish_updates_command))
 
     app.add_handler(CallbackQueryHandler(board_button, pattern=r"^board:"))
     app.add_handler(CallbackQueryHandler(ping_detail_button, pattern=r"^pingdet:"))

@@ -51,7 +51,7 @@ wrote, in the order they wrote it.
 An inbox link is meant to be posted somewhere public, and until now nothing
 at all bounded how fast a stranger could write into it: Block was the only
 defence, and Block is per Telegram account. This is deliberately in memory
-rather than in the database -- one process holds the polling lease, so there
+rather than in the database -- one process polls for the bot, so there
 is exactly one counter to keep, and paying a round trip to a database in
 another continent on every message to enforce a per-minute limit would cost
 more than the limit saves. A redeploy forgets it, which is the right way to

@@ -2200,17 +2200,13 @@ async def track_activity(update, context) -> None:
             logging.getLogger(__name__).debug("Could not check the chat menu", exc_info=True)
 
 
+# The answer to anyone asking for slow work while the bot is stopping (a SIGTERM from a deploy, or a soft
+# stop checking whether anybody is using it), or None to go ahead. user_id and chat_id are unused since
+# 3.0.1, when /pause and its waitlist went; the callers keep passing them.
 async def refuse_new_work(lang: str, user_id: int, chat_id: int) -> str | None:
     if not lifecycle.is_paused():
         return None
-    if not lifecycle.in_maintenance():
-        return i18n.t(lang, "restarting_send_again")
-
-    await asyncio.to_thread(lifecycle.hold_for_update, user_id, chat_id)
-    minutes = lifecycle.maintenance_minutes_left()
-    if minutes is None:
-        return i18n.t(lang, "update_soon_try_later_soon")
-    return i18n.t(lang, "update_soon_try_later", minutes=minutes)
+    return i18n.t(lang, "restarting_send_again")
 
 
 USER_DATA_TTL_HOURS = int(os.environ.get("USER_DATA_TTL_HOURS", "12"))

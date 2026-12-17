@@ -1289,64 +1289,11 @@ visible as it happens. What is actually worth knowing, when a bot has gone
 quiet, is whether \*that\* bot would have said so -- and that is the one test
 that could not be run from here.
 
-## Running an update without ambushing anybody
-
-Four commands, in the order they are meant to be used:
-
-```text
-/pause           the bots stop starting work a restart would throw away,
-                 and tell whoever asks how long they expect to be. Anyone
-                 turned away is written down.
-/warn            everyone already mid-something hears that it is about to
-                 be reset -- before the deploy, not as the door closes.
-...deploy, as many times as it takes...
-/finishupdates   the bots reopen, and everyone who was turned away is
-                 told they can try again.
-```
-
-/broadcast is the odd one out and belongs here anyway: it is the same
-"speak as the bot they actually talk to" mechanism, for anything the operator wants to say that these four sentences do not cover.
-
-Nothing here is on a timer. An update is usually several deploys, and a
-pause that expired on its own would let the bots reopen between two of
-them -- which is the exact window this is meant to close.
-
 ### `_targets()`
 
 The bots a command applies to. No name, or "all", means every child --
 ManagerBot is never a target: it is the one doing the asking, and it has
 no users to announce anything to.
-
-### `_fan_out()`
-
-Queue one family command to several bots and say so once.
-
-Deliberately not a progress report: each bot answers in its own time and
-its answer arrives on its own, the way every other /run result does.
-
-### `pause_command()`
-
-/pause [bot|all] [minutes] — stop taking new long work, and say why.
-
-### `warn_command()`
-
-/warn [bot|all] — tell whoever is mid-something that it will be reset.
-
-### `finish_updates_command()`
-
-/finishupdates [bot|all] — reopen, and go back to everyone turned away.
-
-Explicitly the operator's call and never automatic: one update is usually
-several deploys, and only the person doing them knows which one was the
-last.
-
-_At `BROADCAST_PENDING = "broadcast_pending"`:_
-
----- /broadcast, which asks before it speaks ------------------------------
-Every other command here affects people who are already mid-something with
-a bot. This one reaches everyone the bot has ever met, cannot be recalled,
-and is one fat-fingered bot name away from going to the wrong audience. So
-it is the one command in ManagerBot that asks twice.
 
 ### `broadcast_command()`
 
@@ -1472,7 +1419,7 @@ bot, talk to somebody, money, the database.
 
 Gone from here, still working, because they are second names: /me (its
 own status, which /status already carries), /errorlog, /botlog and
-/problemlog (/logs asks which), /finishupdates (/resume), and since 2.2.0
+/problemlog (/logs asks which), and since 2.2.0
 /problems, the nightly report's name from 1.7.0 (/nightly is its name
 again: it fits better). Not /reports, which was looked for in the menu and not found (2026-10-10): it is its own command, the
 raw list of recent problems with their incident codes, which /report
@@ -1555,10 +1502,6 @@ Never raises, same reasoning as the menu above.
   the command centre does not require remembering which bot has what --
   /providers and /stars are unambiguous, and typing the bot name is
   still allowed for when that stops being true.
-- At `app.add_handler(CommandHandler(["resume", "finishupdates"], finish_updates_command))`:
-  /pause stops the bots for an update, so its opposite should be called
-  /resume rather than /finishupdates -- which is also what every child bot
-  calls it on the bus. The old name keeps working.
 - At `raise SystemExit(`:
   Every other bot degrades quietly without one (family_link just stays
   off). ManagerBot cannot: the watchdog, the alert pump and the command

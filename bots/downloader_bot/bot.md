@@ -1030,7 +1030,7 @@ thank-you turns into a nag, and the ledger already knows.
   Returns straight away: the next link, and everybody else's, is read now
   rather than after this one has finished uploading.
 - At `if not spawned:`:
-  Every way out that did not start the job -- the maintenance refusal,
+  Every way out that did not start the job -- the refusal while stopping,
   the full queue, the allowance, an exception, a create_task that
   raised -- takes the mark back. A job that started clears its own
   (\_spawn_download's finally).

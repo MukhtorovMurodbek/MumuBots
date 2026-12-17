@@ -220,7 +220,7 @@ for every other user in the queue.
 ```
 
 In memory rather than in the database on purpose, for the same reason
-AnonBot's own limiter is: one container holds the polling lease, so there
+AnonBot's own limiter is: one container polls for the bot, so there
 is exactly one counter, and paying a round trip to enforce a per-minute
 limit would cost more than the limit saves. A redeploy forgets it, and the
 worst that costs is one burst getting through after a restart.
@@ -1339,7 +1339,7 @@ Telegram's own ceiling on a message, which an answer cannot pass anyway; a
 _At `_feedback_sent: "OrderedDict[int, deque]" = OrderedDict()`:_
 
 user id -> monotonic times of what they sent in the last day. In memory, for
-the reason the flood gate is: one process holds the polling lease, and a
+the reason the flood gate is: one process polls for the bot, and a
 redeploy forgetting the count costs at most one more day's allowance.
 
 ### `_feedback_room()`
@@ -1924,21 +1924,12 @@ caches of people who have not been seen in a long while.
 
 ## Not starting something an update is about to take away
 
-Two different reasons a bot should decline to begin slow work, and they want
-different sentences:
+A bot declines to begin slow work while it is stopping:
 
 ```text
 A stop signal has already arrived. The container is going in seconds and
 there is nothing to arrange -- "send it again in a moment" is the whole
 truth, and lifecycle.busy() covers anyone already inside a job.
-```
-
-```text
-An update has been announced from ManagerBot. That can last across
-several deploys, so the honest answer carries an estimate and a promise:
-the person is written down, and /finishupdates goes back to them when it
-is over. Being told "try again in a moment" and finding it still shut
-four times running is worse than being told to wait ten minutes once.
 ```
 
 Every handler that starts something slow calls this first and shows what it

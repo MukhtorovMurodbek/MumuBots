@@ -239,7 +239,7 @@ family_link.mark_bus_active() right after this so ManagerBot's own result
 pump goes to the fast cadence while the answer is on its way back.
 
 - At `try:`:
-  One choke point for every /ping, /run, /pause, ... so ManagerBot's result
+  One choke point for every /ping, /run, /broadcast, ... so ManagerBot's result
   pump goes to its fast cadence the instant a command is outstanding,
   without each call site having to remember to say so. Imported here
   rather than at module scope because family_link imports this module.

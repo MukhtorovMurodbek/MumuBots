@@ -30,7 +30,6 @@ The four tests of the keys and the walls are the exception: their notes are kept
 | [test_manager_soft_stop.py](test_manager_soft_stop.py) | ManagerBot's half of the soft stop (since 2.1.6): /shutdown and /restart ask first, the request carries its time, and the watchdog says "stopped as… |
 | [test_office_and_first_download.py](test_office_and_first_download.py) | What 2.1.7 brought, ported to 2.2.0: ConvertBot's first download no longer times out (getFile is given time and retried), failures that pass say "t… |
 | [test_offline_key.py](test_offline_key.py) | Backups encrypted to the offline key (notes kept privately). |
-| [test_poll_lease.py](test_poll_lease.py) | The poll lease: one process at a time polls for a bot, behind any connection pooler. |
 | [test_profile_texts.py](test_profile_texts.py) | Every bot's profile texts fit Telegram's limits (setMyDescription 512, setMyShortDescription 120), in every language. 2.1.7 went out with three of… |
 | [test_quality_picker.py](test_quality_picker.py) | DownloaderBot's quality picker: the card, quality names, the paid row, counting on a tap, and just the sound. |
 | [test_release_220.py](test_release_220.py) | Scenarios for what changed in 2.2.0. |

@@ -261,11 +261,8 @@ conversation it points at rather than back at the greeting.
   and it is one tap to do. A short cooldown is the difference between a
   misfire and somebody filling an inbox with empty threads.
 - At `refusal = await refuse_new_work(lang, follower.id, update.effective_chat.id)`:
-  An announced update can span several deploys, and a
-  conversation opened into one starts a thread the database may be in the
-  middle of migrating underneath. Being told to come back in ten minutes,
-  once, beats finding out afterwards -- and refuse_new_work writes this
-  person down so /finishupdates goes back to them.
+  A conversation opened while the bot is stopping would be cut off at once;
+  being told to send it again in a moment beats finding out afterwards.
 - At `opening = await context.bot.send_message(`:
   Sent rather than edited in place, because this bubble is the
   conversation's permanent anchor -- the thing every swipe in this thread

@@ -1,19 +1,43 @@
+# Surviving a restart or a redeploy without anybody noticing.
+#
+# A redeploy replaces the running container. The old one keeps running while the new one builds. On
+# Railway a service with a volume (all five bots have /data) never has two deployments running at once
+# (its docs: "a small amount of downtime" on a redeploy instead); the old one gets SIGTERM and up to
+# the service's draining time (120 s) before SIGKILL. Telegram keeps the updates sent in the gap (24 h)
+# and hands them over on the next getUpdates, so the gap costs latency and nothing else -- as long as
+# nothing calls run_polling(drop_pending_updates=True).
+#
+# What this file is for, then, is what a restart would otherwise lose:
+#   1. Everything the bot was in the middle of. user_data and every ConversationHandler state live in
+#      the process's memory; PostgresPersistence writes both to the bot's own schema, so the new
+#      process picks a conversation up mid-sentence.
+#   2. Work in flight. An encode or a download running at SIGTERM is waited for (up to
+#      SIGTERM_WAIT_SECONDS); whoever is still waiting after that is told, in their own chat, that an
+#      update interrupted them, instead of watching "converting..." forever. busy() marks that work.
+#   3. The operator being paged for a deploy done on purpose: mark_expected_restart() leaves a note
+#      that ManagerBot's watchdog reads.
+# And, at the end, the soft stop behind ManagerBot's /shutdown and /restart.
+#
+# Until 3.0.0 a lease row (family.poll_lease) made a new process wait for the old one to stop polling,
+# and ManagerBot's /pause, /warn and /resume announced an update and kept a waitlist of people to tell
+# when it was over. Both went in 3.0.1 (the operator's call, 2026-12-17): with one container per
+# service there is never a second poller to wait for. drop_retired_tables() removes their tables.
+#
+# Copied byte-identically into every bot, like shared_features.py, family_link.py and live_message.py.
+# Everything here is opt-out with one setting (DEPLOY_SAFETY=off), and every piece degrades to "the way
+# it worked before" rather than to a bot that will not start.
 from __future__ import annotations
 
 import asyncio
 import base64
 import binascii
-import hashlib
 import logging
 import os
 import signal
-import secrets
-import socket
 import sys
-import threading
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import db
 import vault
@@ -22,202 +46,23 @@ logger = logging.getLogger(__name__)
 
 ENABLED = os.environ.get("DEPLOY_SAFETY", "on").lower() not in ("off", "0", "false", "no")
 
-LEASE_WAIT_SECONDS = float(os.environ.get("DEPLOY_LEASE_WAIT_SECONDS", "240"))
-
+# Saved state older than this is not loaded at startup, and is deleted when noticed. Matches
+# shared_features' USER_DATA_TTL_HOURS: a conversation nobody has touched for half a day is over.
 STATE_TTL_HOURS = int(os.environ.get("DEPLOY_STATE_TTL_HOURS", "12"))
 
+# How often in-memory state is written out besides at shutdown: insurance against the ways a process
+# dies without warning (an OOM kill, a host failure). One small upsert per changed user per pass.
 PERSIST_SECONDS = float(os.environ.get("DEPLOY_PERSIST_SECONDS", "180"))
 
 _app = None
 _draining = False
 _drain_started: float | None = None
-_lease_task: "asyncio.Task | None" = None
-_lease_table_ready = False
-_lease_lock = threading.Lock()
-_lease_handed_back = False
 _bot_id: str | None = None
-
-
-LEASE_TABLE = "poll_lease"
-
-LEASE_TTL_SECONDS = float(os.environ.get("DEPLOY_LEASE_TTL_SECONDS", "30"))
-LEASE_RENEW_SECONDS = LEASE_TTL_SECONDS / 3
-
-_HOST = socket.gethostname()
-_HOLDER = f"{_HOST}:{os.getpid()}:{secrets.token_hex(4)}"
-
-
-def _lock_key(name: str) -> int:
-    digest = hashlib.blake2b(name.encode("utf-8"), digest_size=8).digest()
-    return int.from_bytes(digest, "big", signed=True)
-
-
-def init_lease_table() -> None:
-    global _lease_table_ready
-    schema = _family_schema()
-    with db.pooled() as conn:
-        conn.execute("SELECT pg_advisory_xact_lock(%s)", (_lock_key(f"{schema}.{LEASE_TABLE}"),))
-        conn.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
-        conn.execute(
-            f"""
-            CREATE TABLE IF NOT EXISTS {schema}.{LEASE_TABLE} (
-                bot_id     TEXT PRIMARY KEY,
-                holder     TEXT NOT NULL,
-                taken_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-                expires_at TIMESTAMPTZ NOT NULL
-            )
-            """
-        )
-    _lease_table_ready = True
-
-
-def _take(bot_id: str) -> bool:
-    schema = _family_schema()
-    with db.pooled() as conn:
-        row = conn.execute(
-            f"""
-            INSERT INTO {schema}.{LEASE_TABLE} AS lease (bot_id, holder, taken_at, expires_at)
-            VALUES (%(bot)s, %(me)s, now(), now() + make_interval(secs => %(ttl)s))
-            ON CONFLICT (bot_id) DO UPDATE
-               SET holder = EXCLUDED.holder,
-                   taken_at = CASE WHEN lease.holder = EXCLUDED.holder
-                                   THEN lease.taken_at ELSE now() END,
-                   expires_at = EXCLUDED.expires_at
-             WHERE lease.holder = EXCLUDED.holder OR lease.expires_at <= now()
-            RETURNING holder
-            """,
-            {"bot": bot_id, "me": _HOLDER, "ttl": LEASE_TTL_SECONDS},
-        ).fetchone()
-    return row is not None
-
-
-def _gone(holder: str) -> bool:
-    host, _, rest = holder.partition(":")
-    pid, _, _token = rest.partition(":")
-    if host != _HOST or holder == _HOLDER or not pid.isdigit():
-        return False
-    if int(pid) == os.getpid():
-        return True
-    try:
-        os.kill(int(pid), 0)
-    except ProcessLookupError:
-        return True
-    except OSError:
-        return False
-    return False
-
-
-def _take_from_the_gone(bot_id: str) -> bool:
-    schema = _family_schema()
-    with db.pooled() as conn:
-        row = conn.execute(
-            f"SELECT holder FROM {schema}.{LEASE_TABLE} WHERE bot_id = %s AND expires_at > now()",
-            (bot_id,),
-        ).fetchone()
-        if row is None or not _gone(row[0]):
-            return False
-        row = conn.execute(
-            f"""
-            UPDATE {schema}.{LEASE_TABLE}
-               SET holder = %(me)s, taken_at = now(),
-                   expires_at = now() + make_interval(secs => %(ttl)s)
-             WHERE bot_id = %(bot)s AND holder = %(gone)s
-            RETURNING holder
-            """,
-            {"bot": bot_id, "me": _HOLDER, "ttl": LEASE_TTL_SECONDS, "gone": row[0]},
-        ).fetchone()
-    return row is not None
-
-
-def _try_lease(bot_id: str) -> bool:
-    with _lease_lock:
-        if _lease_handed_back:
-            return False
-        if not _lease_table_ready:
-            init_lease_table()
-        return _take(bot_id) or _take_from_the_gone(bot_id)
-
-
-async def hold_the_lease(bot_id: str) -> bool:
-    global _lease_task, _lease_handed_back
-    if not ENABLED:
-        return False
-    _lease_handed_back = False
-    deadline = time.monotonic() + LEASE_WAIT_SECONDS
-    complained = False
-    ours = False
-    while True:
-        try:
-            if await asyncio.to_thread(_try_lease, bot_id):
-                if complained:
-                    logger.info("Poll lease acquired -- the previous instance has stopped.")
-                ours = True
-                break
-        except Exception as exc:
-            logger.warning("Could not check the poll lease (%s) -- starting without it.", exc)
-            break
-        if time.monotonic() >= deadline:
-            logger.warning(
-                "Another instance of %s still holds the poll lease after %.0fs. Starting "
-                "anyway -- expect 409 Conflict from Telegram until it stops.",
-                bot_id, LEASE_WAIT_SECONDS,
-            )
-            break
-        if not complained:
-            logger.info("Waiting for the previous instance of %s to let go of the poll lease...", bot_id)
-            complained = True
-        await asyncio.sleep(1.0)
-    if _lease_task is None or _lease_task.done():
-        _lease_task = asyncio.get_running_loop().create_task(_mind_the_lease(bot_id, ours))
-    return ours
-
-
-async def _mind_the_lease(bot_id: str, ours: bool) -> None:
-    failing = False
-    while True:
-        await asyncio.sleep(LEASE_RENEW_SECONDS)
-        try:
-            now_ours = await asyncio.to_thread(_try_lease, bot_id)
-        except Exception as exc:
-            if not failing:
-                logger.warning("Could not renew the poll lease (%s); trying again.", exc)
-            failing = True
-            continue
-        failing = False
-        if ours and not now_ours:
-            logger.warning(
-                "Another instance of %s has taken the poll lease: this one went %.0fs without "
-                "renewing it. Expect 409 Conflict from Telegram until one of them stops.",
-                bot_id, LEASE_TTL_SECONDS,
-            )
-        elif now_ours and not ours:
-            logger.info("Poll lease for %s taken -- the instance that held it has stopped.", bot_id)
-        ours = now_ours
-
-
-def release_lease() -> None:
-    global _lease_task, _lease_handed_back
-    if _lease_task is not None:
-        _lease_task.cancel()
-        _lease_task = None
-    with _lease_lock:
-        _lease_handed_back = True
-        if not ENABLED or _bot_id is None or not _lease_table_ready:
-            return
-        try:
-            with db.pooled() as conn:
-                conn.execute(
-                    f"DELETE FROM {_family_schema()}.{LEASE_TABLE} WHERE bot_id = %s AND holder = %s",
-                    (_bot_id, _HOLDER),
-                )
-        except Exception:
-            logger.debug("Could not hand the poll lease back; it expires on its own", exc_info=True)
 
 
 STATE_TABLE = "runtime_state"
 
 STATE_PURPOSE = "lifecycle.state"
-WAITLIST_PURPOSE = "lifecycle.waitlist"
 
 
 def _pseudo_key(kind: str, key: str) -> str:
@@ -383,10 +228,6 @@ def forget_user(user_id: int) -> int:
                 f"OR (kind = 'conversation' AND (key LIKE %s OR key LIKE %s))",
                 (str(who), f"%:{who}", f"%|{who}"),
             )
-            removed += cur.rowcount or 0
-        waitlist = f"{_family_schema()}.{WAITLIST_TABLE}"
-        if conn.execute("SELECT to_regclass(%s)", (waitlist,)).fetchone()[0] is not None:
-            cur = conn.execute(f"DELETE FROM {waitlist} WHERE user_id = %s", (who,))
             removed += cur.rowcount or 0
         conn.commit()
     return removed
@@ -588,180 +429,10 @@ def mark_expected_restart(bot_id: str) -> None:
         logger.debug("Could not leave a redeploy note", exc_info=True)
 
 
-MAINTENANCE_KEY_PREFIX = "maintenance:"
-WAITLIST_TABLE = "update_waitlist"
-
-DEFAULT_MAINTENANCE_MINUTES = int(os.environ.get("DEPLOY_MAINTENANCE_MINUTES", "10"))
-
-_maintenance_on = False
-_maintenance_until: "datetime | None" = None
-
-
-def _family_schema() -> str:
-    import family_link
-
-    return family_link.FAMILY_SCHEMA
-
-
-def init_waitlist_table() -> None:
-    schema = _family_schema()
-    with db.pooled() as conn:
-        conn.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
-        conn.execute(
-            f"""
-            CREATE TABLE IF NOT EXISTS {schema}.{WAITLIST_TABLE} (
-                bot_id  TEXT   NOT NULL,
-                user_id BIGINT NOT NULL,
-                chat_id BIGINT NOT NULL,
-                held_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                who_sealed BYTEA,
-                PRIMARY KEY (bot_id, user_id)
-            )
-            """
-        )
-        import family_link
-
-        if family_link._column_missing(conn, WAITLIST_TABLE, "who_sealed"):
-            conn.execute(f"ALTER TABLE {schema}.{WAITLIST_TABLE} ADD COLUMN IF NOT EXISTS who_sealed BYTEA")
-        conn.commit()
-
-
-def _read_maintenance(bot_id: str) -> "tuple[bool, datetime | None]":
-    schema = _family_schema()
-    with db.pooled() as conn:
-        cur = conn.execute(
-            f"SELECT value FROM {schema}.settings WHERE key = %s",
-            (MAINTENANCE_KEY_PREFIX + bot_id,),
-        )
-        row = cur.fetchone()
-    if row is None or not row[0]:
-        return False, None
-    try:
-        return True, datetime.fromisoformat(row[0])
-    except ValueError:
-        return True, None
-
-
-def refresh_maintenance(bot_id: str) -> bool:
-    global _maintenance_on, _maintenance_until
-    try:
-        _maintenance_on, _maintenance_until = _read_maintenance(bot_id)
-    except Exception:
-        logger.debug("Could not read the maintenance flag", exc_info=True)
-        return _maintenance_on
-    return _maintenance_on
-
-
-def begin_maintenance(bot_id: str, minutes: int) -> "datetime":
-    global _maintenance_on, _maintenance_until
-    until = datetime.now(timezone.utc) + timedelta(minutes=max(1, minutes))
-    schema = _family_schema()
-    with db.pooled() as conn:
-        conn.execute(
-            f"""
-            INSERT INTO {schema}.settings (key, value) VALUES (%s, %s)
-            ON CONFLICT (key) DO UPDATE SET value = excluded.value
-            """,
-            (MAINTENANCE_KEY_PREFIX + bot_id, until.isoformat()),
-        )
-        conn.commit()
-    _maintenance_on, _maintenance_until = True, until
-    return until
-
-
-def end_maintenance(bot_id: str) -> None:
-    global _maintenance_on, _maintenance_until
-    schema = _family_schema()
-    with db.pooled() as conn:
-        conn.execute(
-            f"DELETE FROM {schema}.settings WHERE key = %s",
-            (MAINTENANCE_KEY_PREFIX + bot_id,),
-        )
-        conn.commit()
-    _maintenance_on, _maintenance_until = False, None
-
-
-def in_maintenance() -> bool:
-    return _maintenance_on
-
-
-def maintenance_minutes_left() -> "int | None":
-    if not _maintenance_on or _maintenance_until is None:
-        return None
-    left = (_maintenance_until - datetime.now(timezone.utc)).total_seconds()
-    if left <= 0:
-        return None
-    return max(1, -(-int(left) // 60))
-
-
+# True when nothing slow should be *started*: a stop signal has arrived, or a soft stop is checking
+# whether anybody is using the bot. The check every long handler makes (refuse_new_work).
 def is_paused() -> bool:
-    return _draining or _maintenance_on or _closing
-
-
-WAITLIST_KEEP_DAYS = int(os.environ.get("DEPLOY_WAITLIST_KEEP_DAYS") or 7)
-
-
-def hold_for_update(user_id: int, chat_id: int, bot_id: "str | None" = None) -> None:
-    bot_id = bot_id or _bot_id
-    if not bot_id or not _key_usable():
-        return
-    schema = _family_schema()
-    try:
-        who = vault.seal_json({"user": user_id, "chat": chat_id}, WAITLIST_PURPOSE)
-        with db.pooled() as conn:
-            conn.execute(
-                f"""
-                INSERT INTO {schema}.{WAITLIST_TABLE} (bot_id, user_id, chat_id, who_sealed)
-                VALUES (%s, %s, %s, %s)
-                ON CONFLICT (bot_id, user_id) DO NOTHING
-                """,
-                (bot_id, vault.pseudonym(user_id), vault.pseudonym(chat_id), who),
-            )
-            conn.commit()
-    except Exception:
-        logger.debug("Could not add somebody to the update waitlist", exc_info=True)
-
-
-def take_held(bot_id: str) -> "list[tuple[int, int]]":
-    if not _key_usable():
-        logger.warning("family.%s: the data key is not usable, so the people held for %s stay "
-                       "held until it is.", WAITLIST_TABLE, bot_id)
-        return []
-    schema = _family_schema()
-    with db.pooled() as conn:
-        cur = conn.execute(
-            f"DELETE FROM {schema}.{WAITLIST_TABLE} WHERE bot_id = %s "
-            f"AND held_at > now() - make_interval(days => %s) "
-            f"RETURNING user_id, chat_id, who_sealed",
-            (bot_id, WAITLIST_KEEP_DAYS),
-        )
-        rows = cur.fetchall()
-        conn.commit()
-    held = []
-    for user_pseudonym, chat_pseudonym, sealed in rows:
-        try:
-            who = vault.open_json(sealed, WAITLIST_PURPOSE)
-            user_id, chat_id = int(who["user"]), int(who["chat"])
-            if vault.pseudonym(user_id) != user_pseudonym or vault.pseudonym(chat_id) != chat_pseudonym:
-                raise vault.VaultError("A sealed waitlist entry does not belong to its row")
-        except (vault.VaultError, KeyError, TypeError, ValueError, AttributeError):
-            logger.warning("family.%s: a held row for %s did not open -- skipping it.", WAITLIST_TABLE, bot_id)
-            continue
-        held.append((user_id, chat_id))
-    return held
-
-
-def prune_waitlist() -> int:
-    schema = _family_schema()
-    with db.pooled() as conn:
-        if conn.execute("SELECT to_regclass(%s)", (f"{schema}.{WAITLIST_TABLE}",)).fetchone()[0] is None:
-            return 0
-        removed = conn.execute(
-            f"DELETE FROM {schema}.{WAITLIST_TABLE} WHERE held_at < now() - make_interval(days => %s)",
-            (WAITLIST_KEEP_DAYS,),
-        ).rowcount or 0
-        conn.commit()
-    return removed
+    return _draining or _closing
 
 
 def in_flight() -> "list[tuple[int, str]]":
@@ -878,10 +549,8 @@ def install(app, bot_id: str, admin_ids=()) -> None:
         logger.warning("Running without persistence -- open conversations will not survive a restart.")
     elif app.job_queue is not None:
         app.job_queue.run_repeating(_persist_job, interval=PERSIST_SECONDS, first=PERSIST_SECONDS)
-    logger.info(
-        "Deploy safety on: single-poller lease, state in %s, in-flight work announced on SIGTERM.",
-        STATE_TABLE,
-    )
+    logger.info("Deploy safety on: state in %s, in-flight work waited for and announced on SIGTERM.",
+                STATE_TABLE)
 
 
 async def on_start(bot_id: str) -> None:
@@ -889,20 +558,20 @@ async def on_start(bot_id: str) -> None:
     _bot_id = bot_id
     if not ENABLED:
         return
-    await hold_the_lease(bot_id)
-
+    # Running again, so whatever stop the last /shutdown recorded is over.
     try:
         await asyncio.to_thread(_set_note, STOPPED_NOTE_PREFIX + bot_id, "")
     except Exception:
         logger.debug("Could not clear the stopped-on-purpose note", exc_info=True)
 
     try:
-        await asyncio.to_thread(init_waitlist_table)
-        if await asyncio.to_thread(refresh_maintenance, bot_id):
-            logger.info("Still in maintenance -- not starting new long work yet.")
+        await asyncio.to_thread(drop_retired_tables)
     except Exception:
-        logger.debug("Could not read the maintenance flag at startup", exc_info=True)
+        logger.debug("Could not drop the retired tables; the next start tries again", exc_info=True)
 
+    # polling_kwargs() has told python-telegram-bot not to install its own handlers, so if none of
+    # these land the process would be deaf to SIGTERM and the host would go straight to SIGKILL. The
+    # plain signal.signal() fallback exists for that case alone.
     if not can_handle_signals():
         return
 
@@ -932,7 +601,25 @@ async def on_stop(application) -> None:
             logger.info("In-progress state saved -- the next start picks it up.")
         except Exception:
             logger.warning("Could not save in-progress state on the way out.", exc_info=True)
-    release_lease()
+
+
+RETIRED_TABLES = ("poll_lease", "update_waitlist")
+
+
+# The tables of the poll lease and of /pause's waitlist, and /pause's flags, removed in 3.0.1. The
+# waitlist held sealed ids of people turned away during an update, so it must not be left behind with
+# nothing pruning it. Five services start at once: whichever gets here first does it, and a short lock
+# timeout keeps a start from ever waiting on it. A rollback to 3.0.0 makes both tables again, empty.
+def drop_retired_tables() -> None:
+    import family_link
+
+    with db.pooled() as conn:
+        conn.execute("SET LOCAL lock_timeout = '5s'")
+        for table in RETIRED_TABLES:
+            conn.execute(f"DROP TABLE IF EXISTS {family_link.FAMILY_SCHEMA}.{table}")
+        if conn.execute("SELECT to_regclass(%s)", (f"{family_link.FAMILY_SCHEMA}.settings",)).fetchone()[0]:
+            conn.execute(f"DELETE FROM {family_link.FAMILY_SCHEMA}.settings WHERE key LIKE %s", ("maintenance:%",))
+        conn.commit()
 
 
 QUIET_MINUTES = float(os.environ.get("SOFTSTOP_QUIET_MINUTES", "5"))

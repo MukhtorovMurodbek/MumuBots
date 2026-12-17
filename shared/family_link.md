@@ -115,7 +115,7 @@ APScheduler drops a job whose run time has already passed by more than
 misfire_grace_time, which defaults to one second, and python-telegram-bot
 does not override it. A bot's main() stamps "now" before run_polling()
 starts the scheduler -- and between those two moments sits post_init: an
-advisory lock, the waitlist table, the maintenance flag and set_my_commands,
+the data-key check, the stopped note and set_my_commands,
 each a round trip to a database on another continent. Several seconds, every
 time. So a run_once(when=0) job would be scheduled, silently discarded as a
 misfire, and never run (this is exactly how the old LISTEN listener stayed
@@ -334,7 +334,7 @@ A database that holds none of a stage's tables' rows (a new one) is stamped
 by whichever bot starts first.
 ```
 
-_At `STATE_TABLES = (lifecycle.STATE_TABLE, lifecycle.WAITLIST_TABLE)`:_
+_At `STATE_TABLES = (lifecycle.STATE_TABLE, WAITLIST_TABLE)`:_
 
 Saved state is sealed in every schema, whatever the stage: the family's
 conversion clears what is not sealed (it lives hours).
@@ -1278,26 +1278,6 @@ had it: the amount, the last day to claim, the last day to spend, and how to cla
 
 AnonBot's ad for the gift, in HTML (the last paragraph is in italics): how to claim it (/gift, or
 the button the bots show) and both dates.
-
-### `_cmd_pause()`
-
-Stop starting work a redeploy would throw away, and say so.
-
-Anyone turned away is written down, so `resume` can tell them it is over.
-
-### `_cmd_warnbusy()`
-
-Tell everyone mid-something that it is about to be lost.
-
-Only the people actually inside a slow stretch of work: with state now
-persisted, an open conversation survives a redeploy and warning about it
-would be a false alarm. What does not survive is an encode or a download
-already running, which is exactly what busy() tracks.
-
-### `_cmd_resume()`
-
-The other half of pause: reopen, and go back to everyone who was
-turned away while it was closed.
 
 ### `_claim_next_command()`
 

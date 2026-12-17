@@ -340,7 +340,11 @@ STAGE_TABLES = {
 }
 NAME_PURPOSE = "stars.username"
 OWNER_PURPOSE = "sticker.pack.owner"
-STATE_TABLES = (lifecycle.STATE_TABLE, lifecycle.WAITLIST_TABLE)
+# The waitlist of /pause (gone in 3.0.1; lifecycle.drop_retired_tables removes the table). Named here
+# only so the personal-data conversion below still handles a database that has the table.
+WAITLIST_TABLE = "update_waitlist"
+WAITLIST_PURPOSE = "lifecycle.waitlist"
+STATE_TABLES = (lifecycle.STATE_TABLE, WAITLIST_TABLE)
 
 _TEST_PREFIX = "testbot_"
 
@@ -506,7 +510,7 @@ def _waitlist_row_opens(user_id, chat_id, sealed) -> bool:
     if sealed is None or not (vault.is_pseudonym(user_id) and vault.is_pseudonym(chat_id)):
         return False
     try:
-        who = vault.open_json(sealed, lifecycle.WAITLIST_PURPOSE)
+        who = vault.open_json(sealed, WAITLIST_PURPOSE)
         return (vault.pseudonym(int(who["user"])) == int(user_id)
                 and vault.pseudonym(int(who["chat"])) == int(chat_id))
     except (vault.VaultError, KeyError, TypeError, ValueError, AttributeError):
@@ -519,24 +523,24 @@ def convert_personal_data_v1(conn, family_schema: "str | None" = None) -> dict:
     changed: dict = {}
     skipped: list = []
 
-    for schema in _schemas_with(conn, lifecycle.WAITLIST_TABLE, family_schema):
-        label = f"{schema}.{lifecycle.WAITLIST_TABLE}"
-        if not _column_exists(conn, schema, lifecycle.WAITLIST_TABLE, "who_sealed"):
+    for schema in _schemas_with(conn, WAITLIST_TABLE, family_schema):
+        label = f"{schema}.{WAITLIST_TABLE}"
+        if not _column_exists(conn, schema, WAITLIST_TABLE, "who_sealed"):
             conn.execute(pgsql.SQL("ALTER TABLE {}.{} ADD COLUMN IF NOT EXISTS who_sealed BYTEA").format(
-                pgsql.Identifier(schema), pgsql.Identifier(lifecycle.WAITLIST_TABLE)))
+                pgsql.Identifier(schema), pgsql.Identifier(WAITLIST_TABLE)))
         rows = conn.execute(pgsql.SQL("SELECT bot_id, user_id, chat_id, who_sealed FROM {}.{}").format(
-            pgsql.Identifier(schema), pgsql.Identifier(lifecycle.WAITLIST_TABLE))).fetchall()
+            pgsql.Identifier(schema), pgsql.Identifier(WAITLIST_TABLE))).fetchall()
         gone = 0
         for bot_id, user_id, chat_id, sealed in rows:
             if _waitlist_row_opens(user_id, chat_id, sealed):
                 continue
             gone += conn.execute(
                 pgsql.SQL("DELETE FROM {}.{} WHERE bot_id = %s AND user_id = %s").format(
-                    pgsql.Identifier(schema), pgsql.Identifier(lifecycle.WAITLIST_TABLE)),
+                    pgsql.Identifier(schema), pgsql.Identifier(WAITLIST_TABLE)),
                 (bot_id, user_id)).rowcount or 0
         changed[label] = gone
     if not changed:
-        skipped.append(f"{family_schema}: no {lifecycle.WAITLIST_TABLE} table")
+        skipped.append(f"{family_schema}: no {WAITLIST_TABLE} table")
 
     states = _schemas_with(conn, lifecycle.STATE_TABLE, family_schema)
     for schema in states:
@@ -565,19 +569,19 @@ def verify_personal_data_v1(conn, family_schema: "str | None" = None) -> dict:
     skipped: list = []
     problems: list = []
 
-    for schema in _schemas_with(conn, lifecycle.WAITLIST_TABLE, family_schema):
-        label = f"{schema}.{lifecycle.WAITLIST_TABLE}"
-        if not _column_exists(conn, schema, lifecycle.WAITLIST_TABLE, "who_sealed"):
+    for schema in _schemas_with(conn, WAITLIST_TABLE, family_schema):
+        label = f"{schema}.{WAITLIST_TABLE}"
+        if not _column_exists(conn, schema, WAITLIST_TABLE, "who_sealed"):
             problems.append(f"{label} has no who_sealed column")
             continue
         rows = conn.execute(pgsql.SQL("SELECT bot_id, user_id, chat_id, who_sealed FROM {}.{}").format(
-            pgsql.Identifier(schema), pgsql.Identifier(lifecycle.WAITLIST_TABLE))).fetchall()
+            pgsql.Identifier(schema), pgsql.Identifier(WAITLIST_TABLE))).fetchall()
         for index, (bot_id, user_id, chat_id, sealed) in enumerate(rows, 1):
             if not _waitlist_row_opens(user_id, chat_id, sealed):
                 problems.append(f"{label} row {index} ({bot_id}): not sealed, or does not open")
         checked[label] = len(rows)
     if not checked:
-        skipped.append(f"{family_schema}: no {lifecycle.WAITLIST_TABLE} table")
+        skipped.append(f"{family_schema}: no {WAITLIST_TABLE} table")
 
     states = _schemas_with(conn, lifecycle.STATE_TABLE, family_schema)
     for schema in states:
@@ -1937,10 +1941,6 @@ def _i18n():
 
 
 _PLAIN = {
-    "update_soon_try_later": "\U0001f527 The bot is about to be updated — please try again in about {minutes} min. A message will follow once it's back.",
-    "update_soon_try_later_soon": "\U0001f527 The bot is being updated — please try again shortly. A message will follow once it's back.",
-    "update_will_reset": "\U0001f527 The bot is about to be updated, and the current step will be reset. It can be started again in a few minutes.",
-    "update_done_try_now": "✅ Update done — try again now.",
     "gift_granted": "\U0001f381 Mumu bots passed 100 users — thanks! {amount} ⚡ of free credit has been added, "
                     "good until {date}: about {conversions} paid conversions in {convert} or big downloads "
                     "in {download}. /balance",
@@ -2365,54 +2365,6 @@ def promo_ad(lang: "str | None", closes: datetime) -> str:
     )
 
 
-async def _cmd_pause(context, args):
-    minutes = int(args[0]) if args and args[0].isdigit() else lifecycle.DEFAULT_MAINTENANCE_MINUTES
-    until = await asyncio.to_thread(lifecycle.begin_maintenance, _bot_id, minutes)
-    return (
-        f"Paused. New long work is declined until `resume`; "
-        f"users are being told to come back in about {minutes} minute(s) "
-        f"(around {until.strftime('%H:%M')} UTC).",
-        None, None,
-    )
-
-
-async def _cmd_warnbusy(context, args):
-    waiting = lifecycle.in_flight()
-    if not waiting:
-        return "Nobody is mid-anything right now -- nothing to warn about.", None, None
-    seen = set()
-    targets = []
-    for chat_id, _ in waiting:
-        if chat_id not in seen:
-            seen.add(chat_id)
-            targets.append((chat_id, chat_id))
-    delivered, skipped = await _send_to_each(
-        context, targets,
-        lambda uid: phrase("update_will_reset", _language_of(uid)),
-    )
-    return (
-        f"Warned {delivered} user(s) with work in flight"
-        + (f"; {skipped} unreachable." if skipped else "."),
-        None, None,
-    )
-
-
-async def _cmd_resume(context, args):
-    await asyncio.to_thread(lifecycle.end_maintenance, _bot_id)
-    held = await asyncio.to_thread(lifecycle.take_held, _bot_id)
-    if not held:
-        return "Open again. Nobody had been turned away.", None, None
-    delivered, skipped = await _send_to_each(
-        context, held,
-        lambda uid: phrase("update_done_try_now", _language_of(uid)),
-    )
-    return (
-        f"Open again. Told {delivered} of {len(held)} user(s) who had been "
-        f"turned away" + (f"; {skipped} unreachable." if skipped else "."),
-        None, None,
-    )
-
-
 COMMANDS = {
     "ping": _cmd_ping,
     "status": _cmd_status,
@@ -2428,9 +2380,6 @@ COMMANDS = {
     "softstopbot": _cmd_softstopbot,
     "crashtest": _cmd_crashtest,
     "broadcast": _cmd_broadcast,
-    "pause": _cmd_pause,
-    "warnbusy": _cmd_warnbusy,
-    "resume": _cmd_resume,
     "gift": _cmd_gift,
     "tellcredit": _cmd_tellcredit,
 }
@@ -2450,9 +2399,6 @@ COMMAND_HELP = {
     "softstopbot": "stop only that bot, if nobody is using it; the rest of its service carries on",
     "crashtest": "raise on purpose, to check the crash alert still works",
     "broadcast": "broadcast [--active] <text> -- one message as that bot; --active aims it at recent users only",
-    "pause": "pause [minutes] -- decline new long work and say why",
-    "warnbusy": "tell whoever is mid-something that it is about to be reset",
-    "resume": "reopen, and tell everyone who was turned away",
     "gift": "gift <key> <credits> <last day YYYY-MM-DD> [--go] -- bonus credit for everyone, once each; counts unless --go",
     "tellcredit": "tellcredit <user_id> <before> <after> -- tell one person, as that bot, that the balance changed",
 }
@@ -2645,10 +2591,6 @@ def _prune() -> str:
         parts.append(f"{prune_feedback()} feedback row(s)")
     except Exception:
         logger.debug("Could not prune feedback", exc_info=True)
-    try:
-        parts.append(f"{lifecycle.prune_waitlist()} stale waitlist row(s)")
-    except Exception:
-        logger.debug("Could not prune the update waitlist", exc_info=True)
     own = getattr(db, "prune_old_data", None)
     if own is not None:
         parts.append(f"{own()} activity row(s)")
