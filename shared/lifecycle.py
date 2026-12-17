@@ -1,11 +1,14 @@
 # Surviving a restart or a redeploy without anybody noticing.
 #
-# A redeploy replaces the running container. The old one keeps running while the new one builds. On
-# Railway a service with a volume (all five bots have /data) never has two deployments running at once
-# (its docs: "a small amount of downtime" on a redeploy instead); the old one gets SIGTERM and up to
-# the service's draining time (120 s) before SIGKILL. Telegram keeps the updates sent in the gap (24 h)
-# and hands them over on the next getUpdates, so the gap costs latency and nothing else -- as long as
-# nothing calls run_polling(drop_pending_updates=True).
+# A redeploy replaces the running container. The old one keeps running while the new one builds; once
+# the new one has started, Railway keeps the old one for the service's overlap time, then sends it SIGTERM
+# and allows up to its draining time (120 s) before SIGKILL. Railway's docs say a service with a volume
+# never has two deployments mounted at once, but on 2026-11-10 production (MumuCombined, which had a
+# volume) showed a new container starting while the old one still polled, so the code does not count on
+# it: on SIGTERM a bot stops polling at once (_drain_and_stop), and an overlap of 0 keeps the two from
+# ever polling together. Telegram keeps the updates sent in any gap (24 h) and hands them over on the
+# next getUpdates, so a gap costs latency and nothing else -- as long as nothing calls
+# run_polling(drop_pending_updates=True).
 #
 # What this file is for, then, is what a restart would otherwise lose:
 #   1. Everything the bot was in the middle of. user_data and every ConversationHandler state live in
@@ -20,8 +23,9 @@
 #
 # Until 3.0.0 a lease row (family.poll_lease) made a new process wait for the old one to stop polling,
 # and ManagerBot's /pause, /warn and /resume announced an update and kept a waitlist of people to tell
-# when it was over. Both went after 3.0.0 (the operator's call, 2026-12-17): with one container per
-# service there is never a second poller to wait for. drop_retired_tables() removes their tables.
+# when it was over. Both went after 3.0.0 (the operator's call, 2026-12-17): Railway starts the new
+# container only once its build is done, and the old one now stops polling the moment it is told to stop.
+# drop_retired_tables() removes their tables.
 #
 # Copied byte-identically into every bot, like shared_features.py, family_link.py and live_message.py.
 # Everything here is opt-out with one setting (DEPLOY_SAFETY=off), and every piece degrades to "the way
@@ -598,6 +602,16 @@ def _on_stop_signal(sig: int) -> None:
 
 
 async def _drain_and_stop(app) -> None:
+    # Stop taking updates first, before waiting for the work in flight: the new container may already be
+    # polling (Railway's overlap), and Telegram hands each update to one poller only. Updates already
+    # fetched are still handled (Application.stop() queues its stop signal behind them), and the work
+    # in flight carries on below. Without the poll lease this is what keeps two copies from sharing a
+    # token for the whole drain.
+    try:
+        if app.updater is not None and app.updater.running:
+            await app.updater.stop()
+    except Exception:
+        logger.debug("Could not stop polling ahead of the drain", exc_info=True)
     # Off the event loop: this is a database write, and the signal handler
     # that led here runs *in* the loop -- blocking it would hold up the
     # very shutdown it is announcing.

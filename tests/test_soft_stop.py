@@ -256,6 +256,30 @@ def test_the_stop_requests_themselves_do_not_count_as_use(bots):
     assert "Stopping" in answer and "convertbot" not in answer
 
 
+def test_a_stop_signal_stops_polling_before_it_waits_for_work(bots, monkeypatch):
+    """With no poll lease, the old copy must let go of the token at once: a new one may be polling."""
+    order = []
+
+    class Updater:
+        running = True
+
+        async def stop(self):
+            order.append("polling stopped")
+            self.running = False
+
+    async def wait_for_work(limit):
+        order.append("waited for work")
+
+    app = bots.convert._app
+    app.updater = Updater()
+    app.bot = types.SimpleNamespace()
+    app.stop_running = lambda: order.append("stopped")
+    monkeypatch.setattr(bots.convert, "_wait_for_work", wait_for_work)
+    monkeypatch.setattr(bots.convert, "mark_expected_restart", lambda bot_id: None)
+    asyncio.run(bots.convert._drain_and_stop(app))
+    assert order == ["polling stopped", "waited for work", "stopped"]
+
+
 # --- the launcher: what a stop means to the process ---------------------------------------------
 
 def _fake_bot(name):
