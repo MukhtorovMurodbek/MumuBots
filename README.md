@@ -91,9 +91,9 @@ The rest is the bot's own:
 - `big_files.py`: files past the Bot API's limits, moved over MTProto
 - `pricing.py`: what a job costs the machine, and what it is sold for in ⚡
 - `resources.py`: what the machine allows, and what each bot may count on
-- `security/`: the data key, the offline key for backups, the erasure notes, the walls around programs that open strangers' files, and the scrubbing of secrets from logs (see Security below)
+- `security/`: the offline key for backups, the erasure notes, the walls around programs that open strangers' files, the scrubbing of secrets from logs, and the one-way opening of what versions up to 3.0.0 sealed with a data key (see Security below)
 
-**scripts/**: `scan_secrets.py` refuses a commit or a CI run that would publish a secret (`--install` puts it in a clone's pre-commit hook). `security/`: `backup_key.py` makes the offline key pair for backups, or prints the public half of one; `encrypt_personal_data.py` the one-off migration that sealed personal data already stored in plain form; `rotate_data_key.py` re-seals everything under a new data key, in one transaction; `restore_reserve.py` restores the database from a reserve copy, and forgets again whoever erased since. Each says how it is run with `--help`.
+**scripts/**: `scan_secrets.py` refuses a commit or a CI run that would publish a secret (`--install` puts it in a clone's pre-commit hook). `security/`: `backup_key.py` makes the offline key pair for backups, or prints the public half of one; `open_sealed_data.py` opens what versions up to 3.0.0 sealed with the data key (the bots do it themselves at start; the script is for a dry run, a restored copy and TestBot); `restore_reserve.py` restores the database from a reserve copy, and forgets again whoever erased since. Each says how it is run with `--help`.
 
 ## How it fits together
 
@@ -148,10 +148,10 @@ python main.py                     # runs every bot that has a token
 2. Add a service from this repository. It builds from the `Dockerfile` (`railway.json` sets this up).
 3. Set the variables from `.env.example` on the service: at least `DATABASE_URL`, `ADMIN_ID`, and
    `<PREFIX>_TOKEN` / `<PREFIX>_USERNAME` for each bot that should run.
-4. Put the data key in a file on a volume and point `DATA_KEY_FILE` at it, never in a variable
-   (Railway keeps every deployment's variables). Set `BACKUP_PUBLIC_KEY` to the offline key's public
-   half. Keep a copy of both private keys somewhere safe: sealed data cannot be read without the data
-   key, nor backups without the other. The Security section below says what each key does.
+4. Set `BACKUP_PUBLIC_KEY` to the offline key's public half, and keep the private half somewhere
+   safe: backups cannot be opened without it. A database written by 3.0.0 or earlier also needs its
+   data key once, as a file on a volume that `DATA_KEY_FILE` points at (never a variable: Railway
+   keeps every deployment's variables), until the first start of 3.1.0 has opened what it sealed.
 
 Run a single replica: two copies polling the same token split its updates between them.
 To split the bots across services, give each service the same image and its own `BOTS=` list.
@@ -166,7 +166,7 @@ To split the bots across services, give each service the same image and its own 
 |---|---|
 | What one bot does | `bots/<bot>_bot/` (handlers in `bot.py`, tables in `db.py`, texts in `i18n.py`) |
 | Something every public bot does | `shared/` (each bot gets its own copy) |
-| Keys, sealing, walls around strangers' files | `shared/security/` |
+| Keys, backups' encryption, walls around strangers' files | `shared/security/` |
 | A new module for one bot | `bots/<bot>_bot/<name>.py`, then `import <name>` from that bot's code |
 | A new shared module | `shared/<name>.py`; add it to `NOT_FOR` in `main.py` for bots that must not get it |
 | How the bots are started or supervised | `main.py` |
@@ -182,8 +182,8 @@ Rules that keep the bots apart:
 - Every user-facing text goes in that bot's `i18n.py`, in all three languages (en, uz, ru), and says what
   happens rather than who does it ("The file has been converted.").
 - A bot's tables live in its own schema (`DB_SCHEMA`); cross-bot state goes through `family_link`.
-- Anything that identifies a person is sealed with `vault` before it is stored, and anything new that is kept
-  about people is described in `LEGAL.md` and the bot's `/privacy` text, with how long it is kept.
+- Anything new that is kept about people is described in `LEGAL.md` and the bot's `/privacy` text, with how
+  long it is kept.
 
 To add a sixth bot: create `bots/<name>_bot/bot.py` with a `main()` that builds a `telegram.ext.Application`
 and calls `run_polling()`, add `db.py` / `i18n.py` as the others do, and add a line to `BOTS` in `main.py`
@@ -213,17 +213,17 @@ people, and their terms of use, are in [LEGAL.md](LEGAL.md).
 
 How the bots keep what they hold about people, and their own keys, out of reach. The notes on these files and the operator's runbooks are kept privately, outside this repository. `shared/security/` holds:
 
-- `vault.py`: sealing personal data with the data key: keyed pseudonyms for ids, AES-256-GCM for what must be read back
+- `unseal.py` and `vault.py`: until 3.0.0 personal data was sealed with a data key (keyed pseudonyms for ids, AES-256-GCM for what had to be read back); since 3.1.0 it is stored plain, and each bot opens what is still sealed in its schema at start. Both go once no database written by 3.0.0 is left
 - `offline_key.py`: encrypting backups to an offline key (the standard age format); the bots hold only its public half
 - `reserve.py`: the erasure notes that keep a restored copy from bringing back someone who used `/deletemydata`
 - `sandbox.py`: the walls around the programs that open strangers' files
 - `redact.py`: secrets scrubbed from logs, alerts and problem reports
 
-**Personal data at rest.** Anything that identifies a person is sealed before it is stored. Ids that are only
-compared become keyed pseudonyms (HMAC-SHA256); what has to be read back (an id a message must be delivered to,
-a username on a payment, saved conversation state) is encrypted with AES-256-GCM, each kind under its own
-purpose. The keys come from one data key, which lives in a file on the server's volume and never in an
-environment variable of the hosting platform, so a copy of the database alone shows no names.
+**Personal data at rest.** Stored as it is: people and chats by their Telegram ids, usernames as Telegram gave
+them. Until 3.1.0 AnonBot's ids, saved conversation state and some names were sealed with a data key kept on the
+server's volume; the operator judged that layer not worth its cost, and 3.1.0 removed it (a one-way migration at
+its first start). The database is reached only over TLS, and what is in it is protected by the host's access
+controls and by the encrypted backups below, not by encryption of its own.
 
 **Backups.** Every reserve copy and every backup sent to the operator is encrypted to an offline key (X25519,
 in the standard `age` format). The bots hold only the public half, so nothing on the server can open a copy.

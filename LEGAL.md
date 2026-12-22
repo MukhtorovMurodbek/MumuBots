@@ -8,7 +8,7 @@ sections apply to all four; a bot's own section adds what is particular to it.
 
 **Operator contact:** mukhtorovmurodbek@gmail.com
 
-_Last reviewed: 14 December 2026._
+_Last reviewed: 22 December 2026._
 
 **Privacy:** [every bot](#privacy-every-bot) ·
 [StickerBot](#stickerbot-privacy) · [ConvertBot](#convertbot-privacy) ·
@@ -98,18 +98,15 @@ Telegram bot has no browser to put one in.
 
 ### How it is protected
 
-AnonBot's records are not stored in readable form. Every person and chat in
-AnonBot is stored as a keyed pseudonym — a number computed with a secret key
-that is kept apart from the database — and the ids the bot needs in order to
-deliver a message are encrypted (AES-256) with that key, as is the username on
-an AnonBot payment. The work in progress every bot saves for a few hours (where
-a conversation with a bot had got to) is encrypted the same way. A copy of the
-database without the key shows that AnonBot conversations exist and when, not
-who is in them. It does show, in the family's ⚡ credit ledger, the Telegram id
-of anyone who paid in AnonBot or was given credit there: a refund needs it. The other bots' records — user ids, and the usernames kept with
-a payment, a sticker pack or a problem report — are not stored this way yet.
-The bots need the key to work, so none of this protects against someone who
-takes over the machine running them.
+Records are stored as they are: people and chats by their Telegram ids, and
+usernames as Telegram gave them. (Until version 3.1.0 AnonBot's ids were stored
+as keyed pseudonyms, with the ids needed for delivery encrypted; that layer was
+removed.) A copy of the database therefore shows which Telegram ids use each
+bot and when, and in AnonBot which two ids are in a conversation, but never
+what was written, because messages are not stored. The database is reached only
+over an encrypted connection, and every reserve copy of it is encrypted to a key
+the operator keeps offline, which the bots never hold. None of this protects
+against someone who takes over the machine running the bots.
 
 ### Why
 
@@ -135,7 +132,7 @@ collected speculatively, and nothing is collected to be sold later.
 | gifts given (which gift was given to which id, and when) | kept, like the ledger |
 | feedback sent with `/feedback` | 30 days |
 | reserve copies of the database | see below; never used once older than 30 days |
-| a note that `/deletemydata` was used (the id, encrypted) | 30 days |
+| a note that `/deletemydata` was used (which bot, the id, and when) | 30 days |
 
 Reserve copies of the whole database are made every night, whenever a bot is
 shut down on purpose and, for what changes, within minutes, and kept by the
@@ -149,7 +146,7 @@ account, no form, and no waiting period. It erases what that bot holds; each
 bot has its own `/deletemydata`.
 
 A reserve copy taken before an erase still holds what was erased. So the erase
-leaves a note — which bot, the id encrypted with the key, and when — and a restore
+leaves a note — which bot, the id, and when — and a restore
 from a reserve copy erases again everyone whose note is newer than the copy.
 The note is deleted after 30 days, the age past which no copy is used.
 
@@ -193,9 +190,8 @@ Everything under [Privacy, every bot](#privacy-every-bot) applies. Also held:
   co-editors each lets in, until when, and whether co-editors may delete
   stickers), who has been granted permission to add
   to it, and the Telegram usernames its creator invited who have not used the bot
-  yet. An invited username is kept sealed with the data key, beside a keyed hash
-  to recognise it by; it is deleted when that person next uses the bot (they then
-  become a co-editor), when the creator removes it, or after 30 days.
+  yet. An invited username is deleted when that person next uses the bot (they
+  then become a co-editor), when the creator removes it, or after 30 days.
 - **Whether each pack is public.** Packs are private unless their creator makes
   them public. A public pack is listed by `/packs` in the group chats where its
   creator or a co-editor uses the bot, and anybody in such a group can add to it.
@@ -388,11 +384,10 @@ further; no outside service is called.
 **What "anonymous" means here.** Anonymity is towards the person being written
 to: they are never shown a sender's name, username or user id, and there is no
 command, button or inbox-side view that reveals one. It is not anonymity from
-the service: the pairing above is stored — as pseudonyms, with the ids needed
-for delivery encrypted, so a copy of the database alone does not show who is in
-a conversation (see "How it is protected"). The operator, who holds the key,
-could still work out which two ids are in a conversation — though not anything
-that was said, because none of it is stored. Anyone who needs anonymity from the
+the service: the pairing above is stored as the two Telegram ids behind each
+conversation (see "How it is protected"). The operator, and anyone who obtained
+a copy of the database, could see which two ids are in a conversation — though
+not anything that was said, because none of it is stored. Anyone who needs anonymity from the
 service as well should not use a service like this one.
 
 For an inbox holder, erasing invalidates the link — permanently, including every
