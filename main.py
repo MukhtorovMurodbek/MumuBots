@@ -39,7 +39,6 @@ import re
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 import types
 import weakref
@@ -836,9 +835,6 @@ TEARDOWN_STEP_SECONDS = float(os.environ.get("UNIFIED_TEARDOWN_STEP_SECONDS") or
 
 
 def end_now(code: int) -> None:
-    if _KEY_COPY:
-        with contextlib.suppress(OSError):
-            os.remove(_KEY_COPY)
     logging.shutdown()
     for stream in (sys.stdout, sys.stderr):
         with contextlib.suppress(Exception):
@@ -1341,47 +1337,6 @@ def _clear_per_bot_settings() -> None:
             log.warning("Ignoring %s=%s: in one process it would apply to every bot. "
                         "Give it to one bot with its prefix, e.g. SBOT_%s.", key, shown, key)
         del os.environ[key]
-
-
-KEY_VARIABLE = "DATA_KEY"
-_KEY_COPY: "str | None" = None
-
-KEY_IN_VARIABLE_WARNING = (
-    "The data key reached this service through the Railway variable %s. Railway keeps every "
-    "deployment's variables, and they leaked on 2026-10-21: write the key file on the volume "
-    "instead (railway ssh), delete the variable, and rotate the key -- private/runbooks/data-protection.md.")
-
-
-def _on_railway() -> bool:
-    return bool(os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("RAILWAY_ENVIRONMENT_NAME")
-                or os.environ.get("RAILWAY_PROJECT_ID"))
-
-
-def _key_in_variable_note() -> None:
-    for name in (KEY_VARIABLE, "DATA_KEY_INIT"):
-        if os.environ.get(name, "").strip() and _on_railway():
-            os.environ["DATA_KEY_CAME_FROM"] = name
-            log.warning(KEY_IN_VARIABLE_WARNING, name)
-            return
-
-
-def _key_from_variable() -> None:
-    global _KEY_COPY
-    _key_in_variable_note()
-    text = os.environ.pop(KEY_VARIABLE, "").strip()
-    if not text:
-        return
-    if not re.fullmatch(r"[0-9a-fA-F]{64}|[A-Za-z0-9+/]{43}=", text):
-        log.critical("%s is set but holds no data key (32 bytes, as base64 or 64 hex digits); "
-                     "it is ignored.", KEY_VARIABLE)
-        return
-    if os.environ.get("DATA_KEY_FILE"):
-        log.warning("Both %s and DATA_KEY_FILE are set; %s is used.", KEY_VARIABLE, KEY_VARIABLE)
-    handle, path = tempfile.mkstemp(prefix="mumu-data-key-", dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
-    with os.fdopen(handle, "w", encoding="ascii") as out:
-        out.write(text + "\n")
-    os.environ["DATA_KEY_FILE"] = _KEY_COPY = path
-    log.info("The data key comes from %s; this run reads it from %s.", KEY_VARIABLE, path)
 
 
 def _hold_secrets() -> None:
@@ -1914,7 +1869,6 @@ def main(argv: list[str]) -> int:
     setup_logging()
     _load_dotenv()
     _clear_per_bot_settings()
-    _key_from_variable()
     _hold_secrets()
     _quiet_bot_dotenv()
     _database_tls()

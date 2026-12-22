@@ -299,41 +299,6 @@ def _column(conn, table: str, column: str):
     ).fetchone()
 
 
-NAME_PURPOSE = "stars.username"
-OWNER_PURPOSE = "sticker.pack.owner"
-_plain_names: "dict[str, bool]" = {}
-
-
-def _names_sealable() -> bool:
-    import family_link
-
-    return family_link.vault_usable()
-
-
-def seal_name(value, purpose: str):
-    if value is None or not _names_sealable():
-        return None
-    import vault
-
-    return vault.seal_json(value, purpose) if not isinstance(value, str) else vault.seal_text(value, purpose)
-
-
-def open_name(blob, purpose: str, as_json: bool = False):
-    if blob is None or not _names_sealable():
-        return None
-    import vault
-
-    try:
-        return vault.open_json(blob, purpose) if as_json else vault.open_text(blob, purpose)
-    except (vault.VaultError, ValueError, UnicodeDecodeError):
-        return None
-
-
-def _note_plain_names(conn) -> None:
-    for table, column in (("star_transactions", "username"), ("packs", "owner_username")):
-        _plain_names[table] = _column(conn, table, column) is not None
-
-
 def init_db(dsn: str = DATABASE_URL) -> None:
     for _problem in check_database_url(dsn):
         logging.getLogger(__name__).warning("%s", _problem)
@@ -352,12 +317,17 @@ def init_db(dsn: str = DATABASE_URL) -> None:
                 name TEXT NOT NULL UNIQUE,
                 title TEXT NOT NULL,
                 created_at TEXT NOT NULL,
-                owner_sealed BYTEA
+                owner_username TEXT,
+                owner_name TEXT
             )
             """
         )
-        if _column(conn, "packs", "owner_sealed") is None:
-            conn.execute("ALTER TABLE packs ADD COLUMN IF NOT EXISTS owner_sealed BYTEA")
+        # The creator's username and display name when the pack was made. From 2.2.0 to 3.0.0 new packs
+        # kept them sealed in owner_sealed instead, until unseal.py opens them into these columns.
+        if _column(conn, "packs", "owner_username") is None:
+            conn.execute("ALTER TABLE packs ADD COLUMN IF NOT EXISTS owner_username TEXT")
+        if _column(conn, "packs", "owner_name") is None:
+            conn.execute("ALTER TABLE packs ADD COLUMN IF NOT EXISTS owner_name TEXT")
         # 2.2.0: private (the default, and every pack made before) or public in groups.
         if _column(conn, "packs", "public") is None:
             conn.execute("ALTER TABLE packs ADD COLUMN IF NOT EXISTS public BOOLEAN NOT NULL DEFAULT FALSE")
@@ -409,24 +379,27 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             conn.execute("ALTER TABLE pack_share_tokens ADD COLUMN IF NOT EXISTS editors_delete BOOLEAN "
                          "NOT NULL DEFAULT FALSE")
         # People the creator invited by @username who have not used the bot since:
-        # a keyed hash to find them by, and the name sealed for the creator's list.
+        # the lower-case name to find them by, and the name as typed for the creator's list. Until 3.1.0
+        # the first was a keyed hash and the second sealed; unseal.py turns those rows into these.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS pack_invites (
                 pack_name TEXT NOT NULL,
                 username_mark TEXT NOT NULL,
-                username_sealed BYTEA,
+                username TEXT,
                 added_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                 PRIMARY KEY (pack_name, username_mark)
             )
             """
         )
+        if _column(conn, "pack_invites", "username") is None:
+            conn.execute("ALTER TABLE pack_invites ADD COLUMN IF NOT EXISTS username TEXT")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS star_transactions (
                 id BIGSERIAL PRIMARY KEY,
                 user_id BIGINT NOT NULL,
-                username_sealed BYTEA,
+                username TEXT,
                 amount_stars BIGINT NOT NULL,
                 item TEXT NOT NULL,
                 status TEXT NOT NULL,
@@ -439,12 +412,12 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             """
         )
         # Each safe to re-run on an existing table, and each runs only when it is
-        # needed (see _column): username_sealed for tables from before 2.2.0 sealed
-        # the names; amount_stars widened, since some fiat currencies' minor-unit
+        # needed (see _column): username for tables made from 2.2.0 to 3.0.0, which
+        # sealed it in username_sealed (unseal.py opens those); amount_stars widened, since some fiat currencies' minor-unit
         # amounts can exceed a plain INTEGER's range; currency for bots migrating
         # from Stars-only donations (see shared_features.py's FIAT_CURRENCIES).
-        if _column(conn, "star_transactions", "username_sealed") is None:
-            conn.execute("ALTER TABLE star_transactions ADD COLUMN IF NOT EXISTS username_sealed BYTEA")
+        if _column(conn, "star_transactions", "username") is None:
+            conn.execute("ALTER TABLE star_transactions ADD COLUMN IF NOT EXISTS username TEXT")
         amount = _column(conn, "star_transactions", "amount_stars")
         if amount is not None and amount[0] != "bigint":
             conn.execute("ALTER TABLE star_transactions ALTER COLUMN amount_stars TYPE BIGINT")
@@ -492,7 +465,6 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             )
             """
         )
-        _note_plain_names(conn)
         conn.commit()
 
 
@@ -582,13 +554,12 @@ def add_pack(
     owner_name: str | None = None,
 ) -> None:
     with pooled() as conn:
-        owner = {"username": owner_username, "name": owner_name} if owner_username or owner_name else None
         conn.execute(
             """
-            INSERT INTO packs (user_id, name, title, created_at, owner_sealed)
-            VALUES (%s, %s, %s, %s, %s)
+            INSERT INTO packs (user_id, name, title, created_at, owner_username, owner_name)
+            VALUES (%s, %s, %s, %s, %s, %s)
             """,
-            (user_id, name, title, datetime.now(timezone.utc).isoformat(), seal_name(owner, OWNER_PURPOSE)),
+            (user_id, name, title, datetime.now(timezone.utc).isoformat(), owner_username, owner_name),
         )
         conn.commit()
 
@@ -615,24 +586,20 @@ def get_pack_owner(name: str) -> int | None:
 
 
 def get_pack_creator_info(name: str) -> dict | None:
-    plain = ", owner_username, owner_name" if _plain_names.get("packs") else ", NULL, NULL"
     with pooled_read() as conn:
         cur = conn.execute(
-            f"SELECT user_id, title, created_at, owner_sealed{plain} FROM packs WHERE name = %s",
+            "SELECT user_id, title, created_at, owner_username, owner_name FROM packs WHERE name = %s",
             (name,),
         )
         row = cur.fetchone()
         if not row:
             return None
-        owner = open_name(row[3], OWNER_PURPOSE, as_json=True)
-        if not isinstance(owner, dict):
-            owner = {"username": row[4], "name": row[5]}
         return {
             "owner_id": row[0],
             "title": row[1],
             "created_at": row[2],
-            "owner_username": owner.get("username"),
-            "owner_name": owner.get("name"),
+            "owner_username": row[3],
+            "owner_name": row[4],
         }
 
 
@@ -680,7 +647,6 @@ MAX_EDITORS_CHOICES = (3, 5, 10, 20, 50)
 VALID_DAYS_CHOICES = (1, 7, 30, None)
 # An invitation nobody has used is dropped after this many days.
 INVITE_KEEP_DAYS = 30
-INVITE_PURPOSE = "sticker.invite.username"
 
 
 # Everything the co-edit screen renders, on one connection, making the
@@ -838,23 +804,16 @@ def shared_packs(user_id: int) -> "list[tuple[str, str]]":
         ).fetchall()
 
 
+# What an invitation is found by: the username without its @, in lower case (Telegram usernames
+# are case-insensitive).
 def _username_mark(username: str) -> str:
-    import vault
-    return vault.text_mark(username.lstrip("@").lower(), "sticker.invite")
-
-
-# Invitations hold a name, so they need the data key.
-def invites_usable() -> bool:
-    return _names_sealable()
+    return username.lstrip("@").lower()
 
 
 # Invite these @usernames (already checked to look like usernames) to co-edit:
 # (invited, refused for the pack being at its limit). Editors and pending invitations
-# together stay within the link's max_editors. Refuses without the data key: the
-# names are kept sealed, or not at all.
+# together stay within the link's max_editors.
 def add_invites(pack_name: str, usernames: "list[str]") -> "tuple[list[str], list[str]]":
-    if not invites_usable():
-        raise RuntimeError("invitations need the data key")
     view = get_coedit_view(pack_name)
     room = view["max_editors"] - view["editors"] - view["invited"]
     invited, full = [], []
@@ -871,9 +830,9 @@ def add_invites(pack_name: str, usernames: "list[str]") -> "tuple[list[str], lis
             conn.execute(
                 # clock_timestamp(), not now(): every row of one message would otherwise
                 # carry the same time, and the creator's list is in the order they were typed.
-                "INSERT INTO pack_invites (pack_name, username_mark, username_sealed, added_at) "
+                "INSERT INTO pack_invites (pack_name, username_mark, username, added_at) "
                 "VALUES (%s, %s, %s, clock_timestamp())",
-                (pack_name, mark, seal_name(name.lstrip("@"), INVITE_PURPOSE)),
+                (pack_name, mark, name.lstrip("@")),
             )
             room -= 1
             invited.append(name)
@@ -885,9 +844,9 @@ def add_invites(pack_name: str, usernames: "list[str]") -> "tuple[list[str], lis
 def pack_invites(pack_name: str) -> "list[tuple[str, str]]":
     with pooled_read() as conn:
         rows = conn.execute(
-            "SELECT username_mark, username_sealed FROM pack_invites WHERE pack_name = %s "
+            "SELECT username_mark, COALESCE(username, username_mark) FROM pack_invites WHERE pack_name = %s "
             "ORDER BY added_at, username_mark", (pack_name,)).fetchall()
-    return [(mark, open_name(sealed, INVITE_PURPOSE) or "?") for mark, sealed in rows]
+    return [(mark, name) for mark, name in rows]
 
 
 def remove_invite(pack_name: str, mark: str) -> None:
@@ -900,7 +859,7 @@ def remove_invite(pack_name: str, mark: str) -> None:
 # co-editor now, and the invitation goes. Returns (name, title) of those packs. A pack
 # they own is not joined, only its invitation dropped.
 def claim_invites(user_id: int, username: "str | None") -> "list[tuple[str, str]]":
-    if not username or not invites_usable():
+    if not username:
         return []
     mark = _username_mark(username)
     with pooled() as conn:
@@ -1062,10 +1021,10 @@ def record_star_invoice(
         conn.execute(
             """
             INSERT INTO star_transactions
-                (user_id, username_sealed, amount_stars, item, status, payload, currency, created_at, updated_at)
+                (user_id, username, amount_stars, item, status, payload, currency, created_at, updated_at)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
-            (user_id, seal_name(username, NAME_PURPOSE), amount_stars, item, status, payload, currency, now, now),
+            (user_id, username, amount_stars, item, status, payload, currency, now, now),
         )
         conn.commit()
 
@@ -1232,16 +1191,10 @@ def erase_user(user_id: int) -> int:
             cur = conn.execute(f"DELETE FROM {table} WHERE user_id = %s", (user_id,))
             removed += cur.rowcount or 0
         conn.execute(
-            "UPDATE star_transactions SET username_sealed = NULL "
-            "WHERE user_id = %s AND username_sealed IS NOT NULL",
+            "UPDATE star_transactions SET username = NULL "
+            "WHERE user_id = %s AND username IS NOT NULL",
             (user_id,),
         )
-        if _plain_names.get("star_transactions"):
-            conn.execute(
-                "UPDATE star_transactions SET username = NULL "
-                "WHERE user_id = %s AND username IS NOT NULL",
-                (user_id,),
-            )
         conn.commit()
     return removed
 

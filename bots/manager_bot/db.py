@@ -616,25 +616,14 @@ PEOPLE_TABLES = ("activity_events", "user_settings", "settings")
 # needs to stay true. Schema and table names come from the registry and the catalog, never
 # from a person.
 #
-# AnonBot stores its people as pseudonyms (negative numbers, which the
-# `user_id > 0` test below leaves out) and keeps each real id sealed beside
-# its pseudonym in user_settings.user_sealed. So the count is made in two
-# steps: the ids the other tables hold in the clear, and the ids opened from
-# those sealed values (shared/security/vault.py, purpose "anon.user", checked against
-# the row's pseudonym), joined in memory. A row that does not open is skipped
-# and counted in one warning that names the table only. Since 2.1.2 an
-# AnonBot user_settings row exists for everyone with activity, so its
-# activity_events need not be opened. Before the conversion nothing is
-# sealed, the plain ids are all there is, and the answer is the same as it
-# always was. Nothing is stored and no id is logged.
+# AnonBot kept its people as pseudonyms until 3.1.0; since then every table holds plain
+# Telegram ids, so one UNION counts everyone. Nothing is stored and no id is logged.
 def unique_people(schemas: list[str]) -> int:
     if not schemas:
         return 0
     # Inside the function: family_link imports `db` (this module) at its top, so
     # importing it at the top here would be circular.
     import family_link
-    import vault
-    from psycopg import sql as pgsql
     not_people = set(family_link._GIFT_NOT_PEOPLE)
     with pooled_read() as conn:
         found = []
@@ -660,37 +649,6 @@ def unique_people(schemas: list[str]) -> int:
                 "WHERE user_id > 0 AND user_id <> ALL(%s)",
                 (sorted(not_people),),
             ).fetchall()}
-        # AnonBot's people: any schema with anon_conversations is AnonBot's
-        # (the same mark the key guard uses), and its settings hold the sealed ids.
-        for schema in sorted(_existing_tables(conn, schemas, "anon_conversations")):
-            if conn.execute(
-                "SELECT 1 FROM information_schema.columns WHERE table_schema = %s "
-                "AND table_name = 'user_settings' AND column_name = 'user_sealed'",
-                (schema,),
-            ).fetchone() is None:
-                continue
-            # Only the rows that hold a pseudonym: a plain id (unconverted data)
-            # was counted above, and has nothing to open.
-            rows = conn.execute(
-                pgsql.SQL("SELECT user_id, user_sealed FROM {}.user_settings "
-                          "WHERE user_id < %s").format(pgsql.Identifier(schema)),
-                (vault.PSEUDONYM_CEILING,),
-            ).fetchall()
-            skipped = 0
-            for pseudonym, sealed in rows:
-                try:
-                    if sealed is None:
-                        raise ValueError("no sealed id")
-                    real = vault.open_id(sealed, "anon.user", expected=pseudonym)
-                except (vault.VaultError, TypeError, ValueError):
-                    skipped += 1
-                    continue
-                if real > 0 and real not in not_people:
-                    people.add(real)
-            if skipped:
-                logging.getLogger(__name__).warning(
-                    "%d sealed value(s) in %s.user_settings did not open and were not counted",
-                    skipped, schema)
         return len(people)
 
 
@@ -738,39 +696,12 @@ def _next_month(day):
     return (day.replace(day=28) + timedelta(days=4)).replace(day=1)
 
 
-# AnonBot's pseudonyms -> the real ids sealed beside them, so "*" counts a person once.
-def _real_ids_of(conn, schema: str, pseudonyms: set) -> dict:
-    import vault
-    from psycopg import sql as pgsql
-    if not pseudonyms:
-        return {}
-    rows = conn.execute(
-        pgsql.SQL("SELECT user_id, user_sealed FROM {}.user_settings WHERE user_id = ANY(%s)")
-        .format(pgsql.Identifier(schema)),
-        (sorted(pseudonyms),),
-    ).fetchall()
-    real = {}
-    for pseudonym, sealed in rows:
-        try:
-            real[pseudonym] = vault.open_id(sealed, "anon.user", expected=pseudonym)
-        except (vault.VaultError, TypeError, ValueError):
-            continue
-    return real
-
-
 # {day: {bot id or "*": set of people}} from first_day to last_day, both included, in
-# memory only. "*" is everyone across the `everyone` schemas, each real person once (AnonBot's
-# pseudonyms opened), and only while the data key opens; without it "*" is left out.
+# memory only. "*" is everyone across the `everyone` schemas, each person once.
 def _active_by_day(conn, bots: "list[tuple[str, str]]", everyone: "list[str]", first_day, last_day) -> dict:
     import family_link
-    import vault
     schemas = sorted({schema for _, schema in bots} | set(everyone))
     present = _existing_tables(conn, schemas, "activity_events")
-    sealed = {row[0] for row in conn.execute(
-        "SELECT table_schema FROM information_schema.columns WHERE table_schema = ANY(%s) "
-        "AND table_name = 'user_settings' AND column_name = 'user_sealed'", (schemas,),
-    ).fetchall()}
-    with_everyone = family_link.vault_usable()
     not_people = set(family_link._GIFT_NOT_PEOPLE)
     found: dict = {}
     for schema in sorted(present):
@@ -779,56 +710,34 @@ def _active_by_day(conn, bots: "list[tuple[str, str]]", everyone: "list[str]", f
             f'FROM "{schema}".activity_events WHERE occurred_at >= %s AND occurred_at < %s',
             (_midnight(first_day), _midnight(last_day + timedelta(days=1))),
         ).fetchall()
-        real = (_real_ids_of(conn, schema, {u for _, u in seen if vault.is_pseudonym(u)})
-                if with_everyone and schema in sealed else {})
         owners = [bot_id for bot_id, bot_schema in bots if bot_schema == schema]
         for day, user_id in seen:
             on_day = found.setdefault(day, {})
             for bot_id in owners:
                 on_day.setdefault(bot_id, set()).add(user_id)
-            person = real.get(user_id, user_id)
-            if with_everyone and schema in everyone and person > 0 and person not in not_people:
-                on_day.setdefault(EVERYONE, set()).add(person)
+            if schema in everyone and user_id > 0 and user_id not in not_people:
+                on_day.setdefault(EVERYONE, set()).add(user_id)
     return found
 
 
 # (unique people across `schemas` with activity since `since`, whether that is complete).
-# For the nightly report's "last 24 hours", which is a window and not whole days. Each real
-# person once: AnonBot's pseudonyms are opened as in _active_by_day. Without the data key they
-# cannot be, so they are left out and the answer says it is short. Nothing is stored.
+# For the nightly report's "last 24 hours", which is a window and not whole days. Each person
+# once. Always complete since 3.1.0 (it could be short while AnonBot's ids needed the data key).
+# Nothing is stored.
 def people_since(schemas: "list[str]", since) -> "tuple[int, bool]":
     import family_link
-    import vault
     if not schemas:
         return 0, True
-    with_key = family_link.vault_usable()
     not_people = set(family_link._GIFT_NOT_PEOPLE)
     people: set = set()
-    complete = True
     with pooled_read() as conn:
-        sealed = {row[0] for row in conn.execute(
-            "SELECT table_schema FROM information_schema.columns WHERE table_schema = ANY(%s) "
-            "AND table_name = 'user_settings' AND column_name = 'user_sealed'", (schemas,),
-        ).fetchall()}
         for schema in sorted(_existing_tables(conn, schemas, "activity_events")):
             seen = {row[0] for row in conn.execute(
                 f'SELECT DISTINCT user_id FROM "{schema}".activity_events WHERE occurred_at >= %s',
                 (since,),
             ).fetchall()}
-            pseudonyms = {u for u in seen if vault.is_pseudonym(u)}
-            real = {}
-            if pseudonyms and schema in sealed:
-                if with_key:
-                    # One that does not open has no seal beside it any more: somebody who
-                    # has since erased their data, and is not counted, rightly.
-                    real = _real_ids_of(conn, schema, pseudonyms)
-                else:
-                    complete = False
-            for user_id in seen:
-                person = real.get(user_id, user_id)
-                if person > 0 and person not in not_people:
-                    people.add(person)
-    return len(people), complete
+            people |= {u for u in seen if u > 0 and u not in not_people}
+    return len(people), True
 
 
 def _counts(by_day: dict, days) -> dict:
@@ -848,12 +757,8 @@ def people_live(bots: "list[tuple[str, str]]", everyone: "list[str]", first_day,
 
 
 # Write the count of every day and month that is over and still wholly inside the
-# activity window but not written yet. Only while the data key opens, so "*" is never
-# stored short. Returns how many periods were written.
+# activity window but not written yet. Returns how many periods were written.
 def record_people_counts(bots: "list[tuple[str, str]]", everyone: "list[str]", now=None) -> int:
-    import family_link
-    if not family_link.vault_usable():
-        return 0
     now = now or datetime.now(timezone.utc)
     first = first_exact_day(now)
     wanted = []

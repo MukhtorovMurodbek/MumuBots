@@ -289,41 +289,6 @@ def _column(conn, table: str, column: str):
     ).fetchone()
 
 
-NAME_PURPOSE = "stars.username"
-OWNER_PURPOSE = "sticker.pack.owner"
-_plain_names: "dict[str, bool]" = {}
-
-
-def _names_sealable() -> bool:
-    import family_link
-
-    return family_link.vault_usable()
-
-
-def seal_name(value, purpose: str):
-    if value is None or not _names_sealable():
-        return None
-    import vault
-
-    return vault.seal_json(value, purpose) if not isinstance(value, str) else vault.seal_text(value, purpose)
-
-
-def open_name(blob, purpose: str, as_json: bool = False):
-    if blob is None or not _names_sealable():
-        return None
-    import vault
-
-    try:
-        return vault.open_json(blob, purpose) if as_json else vault.open_text(blob, purpose)
-    except (vault.VaultError, ValueError, UnicodeDecodeError):
-        return None
-
-
-def _note_plain_names(conn) -> None:
-    for table, column in (("star_transactions", "username"), ("packs", "owner_username")):
-        _plain_names[table] = _column(conn, table, column) is not None
-
-
 def init_db(dsn: str = DATABASE_URL) -> None:
     for _problem in check_database_url(dsn):
         logging.getLogger(__name__).warning("%s", _problem)
@@ -349,7 +314,7 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             CREATE TABLE IF NOT EXISTS star_transactions (
                 id BIGSERIAL PRIMARY KEY,
                 user_id BIGINT NOT NULL,
-                username_sealed BYTEA,
+                username TEXT,
                 amount_stars BIGINT NOT NULL,
                 item TEXT NOT NULL,
                 status TEXT NOT NULL,
@@ -362,12 +327,12 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             """
         )
         # Each safe to re-run on an existing table, and each runs only when it is
-        # needed (see _column): username_sealed for tables from before 2.2.0 sealed
-        # the names; amount_stars widened, since some fiat currencies' minor-unit
+        # needed (see _column): username for tables made from 2.2.0 to 3.0.0, which
+        # sealed it in username_sealed (unseal.py opens those); amount_stars widened, since some fiat currencies' minor-unit
         # amounts can exceed a plain INTEGER's range; currency for bots migrating
         # from Stars-only donations (see shared_features.py's FIAT_CURRENCIES).
-        if _column(conn, "star_transactions", "username_sealed") is None:
-            conn.execute("ALTER TABLE star_transactions ADD COLUMN IF NOT EXISTS username_sealed BYTEA")
+        if _column(conn, "star_transactions", "username") is None:
+            conn.execute("ALTER TABLE star_transactions ADD COLUMN IF NOT EXISTS username TEXT")
         amount = _column(conn, "star_transactions", "amount_stars")
         if amount is not None and amount[0] != "bigint":
             conn.execute("ALTER TABLE star_transactions ALTER COLUMN amount_stars TYPE BIGINT")
@@ -424,7 +389,6 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             )
             """
         )
-        _note_plain_names(conn)
         conn.commit()
 
 
@@ -586,10 +550,10 @@ def record_star_invoice(
         conn.execute(
             """
             INSERT INTO star_transactions
-                (user_id, username_sealed, amount_stars, item, status, payload, currency, created_at, updated_at)
+                (user_id, username, amount_stars, item, status, payload, currency, created_at, updated_at)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
-            (user_id, seal_name(username, NAME_PURPOSE), amount_stars, item, status, payload, currency, now, now),
+            (user_id, username, amount_stars, item, status, payload, currency, now, now),
         )
         conn.commit()
 
@@ -604,25 +568,18 @@ def update_star_transaction(payload: str, status: str, charge_id: str | None = N
         conn.commit()
 
 
-def _username(sealed, plain=None):
-    return open_name(sealed, NAME_PURPOSE) or plain
-
-
 def get_star_transaction(payload: str) -> dict | None:
-    plain = ", username" if _plain_names.get("star_transactions") else ", NULL"
     with pooled_read() as conn:
         cur = conn.execute(
-            "SELECT user_id, username_sealed, amount_stars, item, status, payload, charge_id, created_at"
-            f"{plain} FROM star_transactions WHERE payload = %s",
+            "SELECT user_id, username, amount_stars, item, status, payload, charge_id, created_at"
+            " FROM star_transactions WHERE payload = %s",
             (payload,),
         )
         row = cur.fetchone()
         if not row:
             return None
         keys = ["user_id", "username", "amount_stars", "item", "status", "payload", "charge_id", "created_at"]
-        found = dict(zip(keys, row))
-        found["username"] = _username(row[1], row[8])
-        return found
+        return dict(zip(keys, row))
 
 
 # (total Stars actually paid, most recent transactions) for /mystars.
@@ -685,17 +642,16 @@ def get_star_ledger(limit: int = 20) -> tuple[dict, list[dict]]:
             "free_count": free_count,
             "paying_users": paying_users,
         }
-        plain = ", username" if _plain_names.get("star_transactions") else ", NULL"
         cur = conn.execute(
-            f"""
-            SELECT user_id, username_sealed, amount_stars, item, status, currency, created_at{plain}
+            """
+            SELECT user_id, username, amount_stars, item, status, currency, created_at
             FROM star_transactions ORDER BY created_at DESC LIMIT %s
             """,
             (limit,),
         )
         recent = [
             {
-                "user_id": r[0], "username": _username(r[1], r[7]), "amount_stars": r[2],
+                "user_id": r[0], "username": r[1], "amount_stars": r[2],
                 "item": r[3], "status": r[4], "currency": r[5], "created_at": r[6],
             }
             for r in cur.fetchall()
@@ -836,16 +792,10 @@ def erase_user(user_id: int) -> int:
             cur = conn.execute(f"DELETE FROM {table} WHERE user_id = %s", (user_id,))
             removed += cur.rowcount or 0
         conn.execute(
-            "UPDATE star_transactions SET username_sealed = NULL "
-            "WHERE user_id = %s AND username_sealed IS NOT NULL",
+            "UPDATE star_transactions SET username = NULL "
+            "WHERE user_id = %s AND username IS NOT NULL",
             (user_id,),
         )
-        if _plain_names.get("star_transactions"):
-            conn.execute(
-                "UPDATE star_transactions SET username = NULL "
-                "WHERE user_id = %s AND username IS NOT NULL",
-                (user_id,),
-            )
         conn.commit()
     return removed
 

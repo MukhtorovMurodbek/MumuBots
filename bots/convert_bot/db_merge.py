@@ -35,9 +35,8 @@ import db
 
 PLAIN_TABLES = [
     {"name": "star_transactions", "key": ("payload",),
-     "cols": ["user_id", "username_sealed", "amount_stars", "item", "status", "payload",
-              "charge_id", "currency", "created_at", "updated_at"],
-     "sealed": {"username_sealed": ("stars.username", False)}},
+     "cols": ["user_id", "username", "amount_stars", "item", "status", "payload",
+              "charge_id", "currency", "created_at", "updated_at"]},
     {"name": "donation_prompts", "key": ("user_id",),
      "cols": ["user_id", "action_count", "last_shown_at"]},
     {"name": "user_settings", "key": ("user_id",),
@@ -77,50 +76,27 @@ def fetch_rows(conn, table: str, cols: list[str]) -> list[tuple]:
     return cur.fetchall()
 
 
-KEY_STAMP = "data_key:v1"
-NAMES_STAMP = "sealed:names:v1"
-
-
 class MergeRefused(RuntimeError):
     pass
 
 
-def key_stamp(conn, key: str = KEY_STAMP) -> "str | None":
-    if conn.execute("SELECT to_regclass('family.settings')").fetchone()[0] is None:
-        return None
-    row = conn.execute("SELECT value FROM family.settings WHERE key = %s", (key,)).fetchone()
-    return row[0] if row else None
-
-
-def require_same_key(src_conn, dst_conn) -> None:
-    import vault
-
-    src, dst = key_stamp(src_conn), key_stamp(dst_conn)
-    if src is None or dst is None or src != dst or src != vault.fingerprint():
-        raise MergeRefused("Usernames are sealed with the data key, so both databases have to be "
-                           "stamped with DATA_KEY_FILE's key. Nothing was merged.")
-    if key_stamp(src_conn, NAMES_STAMP) != "1" or key_stamp(dst_conn, NAMES_STAMP) != "1":
-        raise MergeRefused("One of the databases still keeps usernames in plain text: run "
-                           "scripts/security/encrypt_personal_data.py on both first. Nothing was merged.")
-
-
-def _logical(row: tuple, cols: list[str], sealed: dict) -> tuple:
-    import vault
-
-    out = list(row)
-    for column, (purpose, as_json) in sealed.items():
-        i = cols.index(column)
-        if out[i] is not None:
-            try:
-                out[i] = (vault.open_json if as_json else vault.open_text)(out[i], purpose)
-            except (vault.VaultError, ValueError):
-                out[i] = ("<does not open>", bytes(out[i]))
-    return tuple(repr(value) for value in out)
+# Until 3.1.0 usernames (and pack creators' names) could be sealed with the data key, which makes rows
+# of two databases incomparable. Both have to be opened first.
+def require_plain(src_conn, dst_conn) -> None:
+    for conn in (src_conn, dst_conn):
+        for table, column in (("star_transactions", "username_sealed"), ("packs", "owner_sealed")):
+            if conn.execute(
+                "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
+                "AND table_name = %s AND column_name = %s", (table, column),
+            ).fetchone() and conn.execute(
+                f"SELECT 1 FROM {table} WHERE {column} IS NOT NULL LIMIT 1"
+            ).fetchone():
+                raise MergeRefused("One of the databases still holds names sealed by 3.0.0: run "
+                                   "scripts/security/open_sealed_data.py on it first. Nothing was merged.")
 
 
 def merge_plain_table(src_conn, dst_conn, spec: dict, report: list[str]) -> None:
     name, key_cols, cols = spec["name"], spec["key"], spec["cols"]
-    sealed = spec.get("sealed") or {}
     key_idx = [cols.index(k) for k in key_cols]
 
     src_rows = fetch_rows(src_conn, name, cols)
@@ -135,7 +111,7 @@ def merge_plain_table(src_conn, dst_conn, spec: dict, report: list[str]) -> None
         if existing is None:
             dst_conn.execute(f"INSERT INTO {name} ({', '.join(cols)}) VALUES ({placeholders})", row)
             added += 1
-        elif existing == row or (sealed and _logical(existing, cols, sealed) == _logical(row, cols, sealed)):
+        elif existing == row:
             identical += 1
         else:
             conflicts.append((key, existing, row))
@@ -152,18 +128,17 @@ def merge_plain_table(src_conn, dst_conn, spec: dict, report: list[str]) -> None
 
 
 def _shown(row: tuple, cols: list[str], spec: dict) -> dict:
-    sealed = spec.get("sealed") or {}
-    return {c: ("<sealed>" if c in sealed and v is not None else v) for c, v in zip(cols, row)}
+    return dict(zip(cols, row))
 
 
 def run_merge(src_dsn: str, dst_dsn: str, dry_run: bool) -> list[str]:
     report: list[str] = []
     if not dry_run:
         with closing(db.connect(src_dsn)) as src_conn, closing(db.connect(dst_dsn)) as dst_conn:
-            require_same_key(src_conn, dst_conn)
+            require_plain(src_conn, dst_conn)
         db.init_db(dst_dsn)
     with closing(db.connect(src_dsn)) as src_conn, closing(db.connect(dst_dsn)) as dst_conn:
-        require_same_key(src_conn, dst_conn)
+        require_plain(src_conn, dst_conn)
         for spec in PLAIN_TABLES:
             merge_plain_table(src_conn, dst_conn, spec, report)
         if dry_run:

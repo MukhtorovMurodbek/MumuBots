@@ -2174,6 +2174,8 @@ def main():
         raise SystemExit("Set CBOT_TOKEN and CBOT_USERNAME environment variables first.")
 
     init_db()
+    # Opens what 3.0.0 left sealed in this bot's schema, before saved state is read (unseal.py).
+    family_link.open_sealed_data()
     # Which backends this host actually has. Once, before the first menu is
     # ever built, so nothing is offered that cannot run -- see formats.py.
     formats.probe()

@@ -26,7 +26,7 @@ def databases():
     with dl_db.pooled() as conn:
         conn.execute("DELETE FROM copyright_note_off")
         conn.commit()
-    people = [anon_db.vault.pseudonym(OWNER), anon_db.vault.pseudonym(GUEST)]
+    people = [OWNER, GUEST]
     with anon_db.pooled() as conn:
         conn.execute("DELETE FROM anon_relay WHERE conversation_id IN "
                      "(SELECT id FROM anon_conversations WHERE owner_user_id = ANY(%s))", (people,))

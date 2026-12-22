@@ -17,12 +17,11 @@
 #
 # Encrypted means encrypted to the operator's offline key (offline_key.py,
 # BACKUP_PUBLIC_KEY): the bots hold only the public half, so nothing on the
-# server opens a copy -- not the volume, which also holds the data key, and not
-# leaked variables. Until 2026-11-09 the volume copies were sealed with the data
+# server opens a copy -- not the volume, and not leaked variables. Until 2026-11-09 the volume copies were sealed with the data
 # key itself, so the volume alone gave the whole database away; a copy is now
 # written to the volume only when BACKUP_PUBLIC_KEY is set (volume_problem). The
 # Telegram copy is encrypted the same way when the key is set, and sent as it is
-# otherwise (what is personal in it is sealed column by column already); the
+# otherwise (and then shows everything it holds, since 3.1.0 stores ids plain); the
 # private key that opens them stays in the operator's password manager, and
 # scripts/security/restore_reserve.py takes it on the day of a restore.
 #
@@ -121,16 +120,16 @@ def write_atomic(path: Path, data: bytes) -> None:
 
 # Why the volume can't be written, in words, or None. Railway mounts a
 # volume as root, and the bots run as their own user. And a copy goes there
-# only encrypted to the operator's offline key: the volume holds the data key
-# too, so anything sealed with that key would leak with it.
+# only encrypted to the operator's offline key: a plain copy there would leak
+# with the volume.
 def volume_problem() -> "str | None":
     if not reserve.RESERVE_DIR:
         return None
     try:
         if not offline_key.recipient():
             return (f"Reserve copies on the volume need {offline_key.RECIPIENT_VARIABLE}, the public half of "
-                    f"the offline key (private/runbooks/data-protection.md): the volume also holds the data key, so a "
-                    f"copy sealed with that key would give the database away with the volume.")
+                    f"the offline key (private/runbooks/data-protection.md): a plain copy would give the database away "
+                    f"with the volume.")
     except offline_key.OfflineKeyError as exc:
         return str(exc)
     folder = Path(reserve.RESERVE_DIR)

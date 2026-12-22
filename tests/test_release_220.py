@@ -25,7 +25,7 @@ def family():
     load(MANAGER, "db").init_db()
     link = load(STICKER, "family_link")
     link.init_family_schema()
-    assert link.check_data_key(fresh=True)["usable"]
+    assert link.open_sealed_data(fresh=True) is None
     return link
 
 
@@ -44,7 +44,7 @@ def _activity(schema: str, users, when: datetime) -> None:
 
 @pytest.fixture(scope="module")
 def activity(family):
-    load(MANAGER, "family_link").check_data_key(fresh=True)
+    load(MANAGER, "family_link").open_sealed_data(fresh=True)
     now = datetime.now(timezone.utc)
     _activity(STICKER, range(1, 301), now - timedelta(days=2))
     _activity(STICKER, range(1, 11), now - timedelta(days=1))
@@ -122,11 +122,10 @@ def test_refunded_payment_stays_refunded(family):
     db.update_star_transaction("pay-refund", "refunded", "charge-r")
     db.update_star_transaction("pay-refund", "paid", "charge-r")
     with connect() as conn:
-        status, sealed = conn.execute(
-            "SELECT status, username_sealed FROM sticker_bot.star_transactions WHERE payload = %s",
+        status, username = conn.execute(
+            "SELECT status, username FROM sticker_bot.star_transactions WHERE payload = %s",
             ("pay-refund",)).fetchone()
-    assert status == "refunded"
-    assert db.open_name(sealed, db.NAME_PURPOSE) == "someone"
+    assert (status, username) == ("refunded", "someone")
 
 
 def test_topup_whose_answer_was_lost_is_not_credited_twice(family, monkeypatch):
@@ -268,43 +267,6 @@ def test_startup_waits_for_the_database_instead_of_ending(monkeypatch):
     assert "password" in main._database_problem("postgresql://u:p@db.internal:5432/x", sleep=sleep)
 
 
-# ── data key and the names stage ─────────────────────────────────────────────
-
-def test_key_problem_only_for_the_stages_a_bot_needs(family):
-    good = {"usable": True, "sealed": frozenset({"anon"}), "problem": None}
-    assert family.key_problem(good, ()) is None
-    assert family.key_problem(good, ("anon",)) is None
-    assert family.key_problem(good, ("names",)) is not None
-    broken = {"usable": False, "sealed": frozenset(), "problem": "no key"}
-    assert family.key_problem(broken, ()) == "no key"
-
-
-def test_names_stage_seals_and_drops_plain_columns(family):
-    vault = load(STICKER, "vault")
-    with connect() as conn:
-        conn.execute('CREATE SCHEMA "names_case"')
-        conn.execute("CREATE TABLE names_case.star_transactions (id SERIAL PRIMARY KEY, username TEXT)")
-        conn.execute("CREATE TABLE names_case.packs (id SERIAL PRIMARY KEY, owner_username TEXT, owner_name TEXT)")
-        conn.execute("INSERT INTO names_case.star_transactions (username) VALUES ('alice'), (NULL)")
-        conn.execute("INSERT INTO names_case.packs (owner_username, owner_name) VALUES ('bob', 'Bob B')")
-        conn.commit()
-        counts = family.convert_names_v1(conn, "names_case")
-        conn.commit()
-        assert counts == {"star_transactions.username_sealed": 1, "packs.owner_sealed": 1}
-        assert family.verify_names_v1(conn, "names_case") == counts
-        sealed = conn.execute("SELECT username_sealed FROM names_case.star_transactions "
-                              "WHERE username_sealed IS NOT NULL").fetchone()[0]
-        owner = conn.execute("SELECT owner_sealed FROM names_case.packs").fetchone()[0]
-        conn.execute("ALTER TABLE names_case.packs ADD COLUMN owner_name TEXT")
-        with pytest.raises(RuntimeError, match="still there"):
-            family.verify_names_v1(conn, "names_case")
-        conn.rollback()
-        conn.execute('DROP SCHEMA "names_case" CASCADE')
-        conn.commit()
-    assert vault.open_text(sealed, family.NAME_PURPOSE) == "alice"
-    assert vault.open_json(owner, family.OWNER_PURPOSE) == {"username": "bob", "name": "Bob B"}
-
-
 # ── downloader ───────────────────────────────────────────────────────────────
 
 def _token(payload: dict) -> str:
@@ -426,46 +388,3 @@ def test_per_user_updates_drop_extras_but_keep_payments():
     dropped, ran = asyncio.run(scenario())
     assert dropped == 2
     assert "paid" in ran and len(ran) == 4
-
-
-# ── the data key from a sealed variable ──────────────────────────────────────
-
-def test_data_key_variable_becomes_a_private_file(monkeypatch):
-    import main
-    from conftest import TEST_KEY
-    monkeypatch.setattr(main, "_KEY_COPY", None)
-    monkeypatch.setenv("DATA_KEY_FILE", "/run/secrets/mumu_data_key")
-    monkeypatch.setenv("DATA_KEY", TEST_KEY)
-    main._key_from_variable()
-    path = os.environ["DATA_KEY_FILE"]
-    try:
-        assert "DATA_KEY" not in os.environ and path == main._KEY_COPY
-        assert open(path, encoding="ascii").read().strip() == TEST_KEY
-    finally:
-        os.remove(path)
-
-    monkeypatch.setenv("DATA_KEY_FILE", "/run/secrets/mumu_data_key")
-    monkeypatch.setenv("DATA_KEY", "not a key")
-    main._key_from_variable()
-    assert os.environ["DATA_KEY_FILE"] == "/run/secrets/mumu_data_key" and "DATA_KEY" not in os.environ
-
-
-def test_encryption_script_takes_the_key_from_a_variable(family, monkeypatch, capsys):
-    import importlib.util
-    from conftest import DATABASE_URL, ROOT, TEST_KEY
-    spec = importlib.util.spec_from_file_location("encrypt_script", ROOT / "scripts" / "security" / "encrypt_personal_data.py")
-    script = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(script)
-    monkeypatch.setenv("REHEARSAL_DB", DATABASE_URL)
-    monkeypatch.setenv("REHEARSAL_KEY", TEST_KEY)
-    assert script.main(["--database-url-env", "REHEARSAL_DB", "--key-env", "REHEARSAL_KEY", "--dry-run"]) == 0
-    said = capsys.readouterr().out
-    assert "Dry run: rolled back" in said
-    assert not [name for name in os.listdir(tempfile_dir()) if name.startswith("mumu-data-key-")]
-    with pytest.raises(SystemExit):
-        script.main(["--database-url-env", "REHEARSAL_DB", "--key-env", "REHEARSAL_KEY", "--key-file", "x"])
-
-
-def tempfile_dir() -> str:
-    import tempfile
-    return tempfile.gettempdir()

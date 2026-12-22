@@ -149,7 +149,7 @@ def packs():
     db.init_db()
     link = load(STICKER, "family_link")
     link.init_family_schema()
-    assert link.check_data_key(fresh=True)["usable"]
+    assert link.open_sealed_data(fresh=True) is None
     db.add_pack(OWNER, "open_by_bot", "Open")
     db.add_pack(OWNER, "closed_by_bot", "Closed")
     db.add_editor("closed_by_bot", EDITOR)
@@ -225,7 +225,7 @@ def test_nightly_report_is_named_nightly_and_counts_people():
     assert people[2].endswith("14 (-6 since the last report)")
     first = bot.people_section(5, 2, True, None)
     assert first[1].endswith(": 5") and first[2].endswith(": 2")
-    assert "AnonBot left out" in bot.people_section(5, 2, False, None)[2]
+    assert "(incomplete)" in bot.people_section(5, 2, False, None)[2]
     report = bot.build_problem_report([], 24, people=people, now=0)
     assert report.startswith("🌙 <b>Nightly report, last 24h</b>")
     assert "Unique users" in report
@@ -236,7 +236,7 @@ def test_people_in_the_last_day_counts_each_person_once():
     db = load(MANAGER, "db")
     load(STICKER, "db").init_db()
     load(STICKER, "family_link").init_family_schema()
-    load(MANAGER, "family_link").check_data_key(fresh=True)
+    load(MANAGER, "family_link").open_sealed_data(fresh=True)
     now = datetime.now(timezone.utc)
     with connect() as conn:
         conn.execute(f"DELETE FROM {STICKER}.activity_events")
@@ -295,10 +295,11 @@ def test_invitations_by_username(packs):
     assert [name for _, name in packs.pack_invites("invited_by_bot")] == ["Alice_one", "bob_two", "carol_3"]
     # Invitations count against the link's limit too.
     assert packs.join_by_token(packs.get_coedit_view("invited_by_bot")["token"], OTHER)[0] == "full"
-    # Stored sealed and as a keyed hash: the name is nowhere in the clear.
+    # Stored as typed, and found by the lower-case name (3.1.0: no longer sealed).
     with connect() as conn:
-        rows = conn.execute(f"SELECT username_mark, username_sealed FROM {STICKER}.pack_invites").fetchall()
-    assert rows and all("alice" not in mark.lower() and b"Alice" not in bytes(sealed) for mark, sealed in rows)
+        rows = conn.execute(f"SELECT username_mark, username FROM {STICKER}.pack_invites "
+                            f"WHERE pack_name = 'invited_by_bot' ORDER BY added_at").fetchall()
+    assert rows == [("alice_one", "Alice_one"), ("bob_two", "bob_two"), ("carol_3", "carol_3")]
 
     assert packs.claim_invites(FRIEND, "@ALICE_ONE") == [("invited_by_bot", "Invited")]
     assert packs.pack_access("invited_by_bot", FRIEND)["allowed"]
@@ -487,27 +488,22 @@ def test_a_kept_page_read_is_handed_out_as_a_copy():
     assert video._recall_read(f"https://{SHORT}/copy") == {"formats": [{"format_id": "18"}]}
 
 
-def test_people_who_erased_their_data_leave_the_count_complete():
+def test_people_since_counts_each_person_once_across_bots():
     db = load(MANAGER, "db")
-    vault = load(MANAGER, "vault")
-    assert load(MANAGER, "family_link").check_data_key(fresh=True)["usable"]
     since = datetime.now(timezone.utc) - timedelta(hours=24)
     with connect() as conn:
-        conn.execute("CREATE SCHEMA IF NOT EXISTS review_anon")
-        conn.execute("CREATE TABLE IF NOT EXISTS review_anon.user_settings (user_id BIGINT PRIMARY KEY, "
-                     "user_sealed BYTEA)")
-        conn.execute("CREATE TABLE IF NOT EXISTS review_anon.activity_events (user_id BIGINT, "
-                     "occurred_at TIMESTAMPTZ)")
-        conn.execute("INSERT INTO review_anon.activity_events VALUES (%s, now()), (%s, now())",
-                     (vault.pseudonym(12345), vault.pseudonym(67890)))
-        conn.execute("INSERT INTO review_anon.user_settings VALUES (%s, %s)",
-                     (vault.pseudonym(12345), vault.seal_id(12345, "anon.user")))
+        for schema in ("review_anon", "review_other"):
+            conn.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+            conn.execute(f"CREATE TABLE IF NOT EXISTS {schema}.activity_events (user_id BIGINT, "
+                         f"occurred_at TIMESTAMPTZ)")
+        conn.execute("INSERT INTO review_anon.activity_events VALUES (12345, now()), (67890, now())")
+        conn.execute("INSERT INTO review_other.activity_events VALUES (12345, now())")
     try:
-        # 67890 has no seal any more (erased): left out, and the count is still whole.
-        assert db.people_since(["review_anon"], since) == (1, True)
+        assert db.people_since(["review_anon", "review_other"], since) == (2, True)
     finally:
         with connect() as conn:
             conn.execute("DROP SCHEMA review_anon CASCADE")
+            conn.execute("DROP SCHEMA review_other CASCADE")
 
 
 def test_a_picture_sent_during_a_question_goes_into_the_open_pack(monkeypatch):
@@ -773,7 +769,7 @@ GUEST, INBOX_OWNER = 4242, 4343
 def _tapped_link(opening_line):
     db = load(ANON, "db")
     db.init_db()
-    assert load(ANON, "family_link").check_data_key(fresh=True)["usable"]
+    assert load(ANON, "family_link").open_sealed_data(fresh=True) is None
     conv = db.start_new_anon_conversation(INBOX_OWNER, GUEST)
     db.record_anon_relays(GUEST, [opening_line], conv["id"])
     assert db.get_routing_context(GUEST, GUEST)["active"]["id"] == conv["id"]
@@ -861,7 +857,7 @@ def test_a_link_opened_by_someone_who_blocked_the_bot_at_once_leaves_no_conversa
     bot = load(ANON, "bot")
     db = load(ANON, "db")
     db.init_db()
-    assert load(ANON, "family_link").check_data_key(fresh=True)["usable"]
+    assert load(ANON, "family_link").open_sealed_data(fresh=True) is None
     guest = 4444
 
     async def nothing_to_refuse(*_args, **_kwargs):

@@ -33,8 +33,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import logging
 import os
 import signal
@@ -44,7 +42,6 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 import db
-import vault
 
 logger = logging.getLogger(__name__)
 
@@ -78,66 +75,11 @@ STATE_TABLE = "runtime_state"
 # place that keeps one (AnonBot's held message) has said "expired" when it is
 # missing since the day it was written.
 #
-# What the table's rows are sealed under (shared/security/vault.py).
-STATE_PURPOSE = "lifecycle.state"
-
-
-# Sealed since 2.1.2CHL. user_data holds a person's language, a half-built
-# pack's name, an AnonBot inbox token; a conversation's key says who is in
-# which chat. So a row keeps neither in the clear:
-#   key    the same shape as before, each id replaced by its pseudonym, so the
-#          primary key still finds a person's row and /deletemydata can still
-#          delete it (forget_user);
-#   value  {"sealed": <base64>}, which opens to {"key": <the original key>,
-#          "data": <the original value>}.
-# Reading opens every row and hands back the original key and value, so
-# nothing above this block ever sees a pseudonym. A row that does not open,
-# or whose sealed key is not the one it sits under, is skipped with a warning
-# (the table and the kind, never a key or a value).
-#
-# The key a row is stored under. ValueError when `key` is not one this
-# table knows how to hide (a part that is not a number, a part that already
-# is a pseudonym, a kind not stored here) -- never a plain key by default.
-def _pseudo_key(kind: str, key: str) -> str:
-    if kind == "user":
-        return str(vault.pseudonym(int(key)))
-    if kind == "conversation":
-        name, bar, pair = key.partition("|")
-        if not bar:
-            raise ValueError("a conversation key has the form name|chat:user")
-        return f"{name}|" + ":".join(str(vault.pseudonym(int(part))) for part in pair.split(":"))
-    raise ValueError(f"unknown kind of saved state: {kind!r}")
-
-
-# (the key to store, the value to store) for one row.
-def _seal_state(kind: str, key: str, value) -> "tuple[str, dict]":
-    stored_key = _pseudo_key(kind, key)
-    blob = vault.seal_json({"key": key, "data": value}, STATE_PURPOSE)
-    return stored_key, {"sealed": base64.b64encode(blob).decode("ascii")}
-
-
-# (the original key, the original value) of a stored row. VaultError when
-# the row is not sealed, does not open, or has been moved to another key.
-def unseal_state(kind: str, stored_key: str, stored_value) -> "tuple[str, object]":
-    if not isinstance(stored_value, dict) or not isinstance(stored_value.get("sealed"), str):
-        raise vault.VaultError("A saved state row is not sealed")
-    try:
-        blob = base64.b64decode(stored_value["sealed"], validate=True)
-    except (ValueError, binascii.Error):
-        raise vault.VaultError("A saved state row is not sealed") from None
-    try:
-        payload = vault.open_json(blob, STATE_PURPOSE)
-    # it opened, but is not the JSON that was sealed
-    except ValueError:
-        raise vault.VaultError("A saved state row is malformed") from None
-    try:
-        key, data = payload["key"], payload["data"]
-        belongs = _pseudo_key(kind, key) == stored_key
-    except (KeyError, TypeError, ValueError, AttributeError):
-        raise vault.VaultError("A saved state row is malformed") from None
-    if not belongs:
-        raise vault.VaultError("A saved state row does not belong to its key")
-    return key, data
+# Rows are stored as they are since 3.1.0: the key (a user id, or name|chat:user) and the value. From
+# 2.1.2CHL to 3.0.0 each row was sealed with the data key under pseudonymised ids; unseal.py opens such
+# rows at the first start of 3.1.0, and a row still in that form is skipped here, never read as data.
+def _still_sealed(value) -> bool:
+    return isinstance(value, dict) and set(value) == {"sealed"} and isinstance(value["sealed"], str)
 
 
 def init_state_table() -> None:
@@ -197,16 +139,7 @@ def _write_state(rows: list[tuple[str, str, dict]]) -> None:
         return
     from psycopg.types.json import Jsonb
 
-    sealed = []
-    for kind, key, value in rows:
-        try:
-            stored_key, stored_value = _seal_state(kind, key, value)
-        except ValueError:
-            logger.warning("%s: not saving a %s row whose key cannot be hidden.", STATE_TABLE, kind)
-            continue
-        sealed.append((kind, stored_key, Jsonb(stored_value)))
-    if not sealed:
-        return
+    stored = [(kind, key, Jsonb(value)) for kind, key, value in rows]
     with db.pooled() as conn:
         with conn.cursor() as cur:
             cur.executemany(
@@ -216,19 +149,13 @@ def _write_state(rows: list[tuple[str, str, dict]]) -> None:
                 ON CONFLICT (kind, key) DO UPDATE
                 SET value = excluded.value, updated_at = excluded.updated_at
                 """,
-                sealed,
+                stored,
             )
         conn.commit()
 
 
 def _delete_state(rows: list[tuple[str, str]]) -> None:
-    stored = []
-    for kind, key in rows:
-        try:
-            stored.append((kind, _pseudo_key(kind, key)))
-        except ValueError:
-            # never saved under a key that could be hidden, so there is nothing to delete
-            continue
+    stored = list(rows)
     if not stored:
         return
     with db.pooled() as conn:
@@ -239,8 +166,7 @@ def _delete_state(rows: list[tuple[str, str]]) -> None:
 
 # Everything of one kind that is still young enough to mean something,
 # deleting the rest on the way past -- the only pruning this table needs,
-# and it happens once per process start. (key, value) as they were saved,
-# the ids real again; a row that does not open is skipped.
+# and it happens once per process start. (key, value) as they were saved.
 def _read_state(kind: str) -> list[tuple[str, dict]]:
     with db.pooled() as conn:
         conn.execute(
@@ -250,25 +176,17 @@ def _read_state(kind: str) -> list[tuple[str, dict]]:
         cur = conn.execute(f"SELECT key, value FROM {STATE_TABLE} WHERE kind = %s", (kind,))
         rows = cur.fetchall()
         conn.commit()
-    opened = []
-    for stored_key, stored_value in rows:
-        try:
-            opened.append(unseal_state(kind, stored_key, stored_value))
-        except vault.VaultError:
-            logger.warning("%s: a saved %s row did not open -- skipping it.", STATE_TABLE, kind)
-    return opened
-
-
-def _key_usable() -> bool:
-    import family_link
-
-    return family_link.vault_usable()
+    kept = []
+    for key, value in rows:
+        if _still_sealed(value):
+            logger.warning("%s: a saved %s row is still sealed -- skipping it.", STATE_TABLE, kind)
+            continue
+        kept.append((key, value))
+    return kept
 
 
 def forget_user(user_id: int) -> int:
-    if not _key_usable():
-        return 0
-    who = vault.pseudonym(user_id)
+    who = int(user_id)
     removed = 0
     with db.pooled() as conn:
         if conn.execute("SELECT to_regclass(%s)", (STATE_TABLE,)).fetchone()[0] is not None:
@@ -561,10 +479,6 @@ def in_flight() -> "list[tuple[int, str]]":
 # persistent=True -- which is what persistent() below is for.
 def persistence():
     if not ENABLED:
-        return None
-    if not _key_usable():
-        logger.warning("No saved state: the data key is not usable, so conversations will not "
-                       "survive a restart until it is.")
         return None
     try:
         init_state_table()

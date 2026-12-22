@@ -3549,6 +3549,8 @@ def main():
         raise SystemExit("Set DBOT_TOKEN and DBOT_USERNAME environment variables first.")
 
     init_db()
+    # Opens what 3.0.0 left sealed in this bot's schema, before saved state is read (unseal.py).
+    family_link.open_sealed_data()
     log_capacity()
     builder = (
         ApplicationBuilder().token(BOT_TOKEN)

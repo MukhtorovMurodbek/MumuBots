@@ -72,7 +72,6 @@ from psycopg import sql as pgsql
 import db
 import lifecycle
 import redact
-import vault
 
 logger = logging.getLogger(__name__)
 
@@ -552,167 +551,41 @@ def init_family_schema() -> None:
             f"ON {FAMILY_SCHEMA}.feedback (delivered_at, id)"
         )
         # Who used /deletemydata, so that restoring a reserve copy taken before
-        # it erases them again (reserve.py; 2026-11-03). The id is
-        # sealed: only the restore, which holds the key, can read it. Kept for
-        # reserve.KEEP_DAYS, the age past which no copy is ever restored.
+        # it erases them again (reserve.py; 2026-11-03). Kept for
+        # reserve.KEEP_DAYS, the age past which no copy is ever restored. The id
+        # is encrypted to the offline key in sealed_user while backups are
+        # (BACKUP_PUBLIC_KEY), so only the restore can read it; otherwise it is
+        # the plain user_id (3.1.0). Until 3.1.0 a note could also be sealed
+        # with the data key, which unseal.py opens.
         conn.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {FAMILY_SCHEMA}.erasures (
                 id BIGSERIAL PRIMARY KEY,
                 bot TEXT NOT NULL,
                 db_schema TEXT NOT NULL,
-                sealed_user BYTEA NOT NULL,
+                sealed_user BYTEA,
+                user_id BIGINT,
                 erased_at TIMESTAMPTZ NOT NULL DEFAULT now()
             )
             """
         )
+        if _column_missing(conn, "erasures", "user_id"):
+            conn.execute(f"ALTER TABLE {FAMILY_SCHEMA}.erasures ADD COLUMN IF NOT EXISTS user_id BIGINT")
+        if conn.execute(
+            "SELECT is_nullable FROM information_schema.columns "
+            "WHERE table_schema = %s AND table_name = 'erasures' AND column_name = 'sealed_user'",
+            (FAMILY_SCHEMA,),
+        ).fetchone() == ("NO",):
+            conn.execute(f"ALTER TABLE {FAMILY_SCHEMA}.erasures ALTER COLUMN sealed_user DROP NOT NULL")
         conn.commit()
 
 
-DATA_KEY_SETTING = "data_key:v1"
-
-SEAL_STAGES = ("anon", "names")
-
-
-def sealed_setting(stage: str) -> str:
-    return f"sealed:{stage}:v1"
-
-
-STAGE_MARK = {"anon": "anon_conversations", "names": "star_transactions"}
-STAGE_TABLES = {
-    "anon": frozenset((
-        "anon_links", "anon_conversations", "anon_follower_state", "anon_relay", "anon_blocks",
-        "user_settings", "donation_prompts", "promo_seen", "activity_events", "star_transactions")),
-    "names": frozenset(("star_transactions", "packs")),
-}
-NAME_PURPOSE = "stars.username"
-OWNER_PURPOSE = "sticker.pack.owner"
-# The waitlist of /pause (gone after 3.0.0; lifecycle.drop_retired_tables removes the table). Named here
-# only so the personal-data conversion below still handles a database that has the table.
-WAITLIST_TABLE = "update_waitlist"
-WAITLIST_PURPOSE = "lifecycle.waitlist"
-# ---- The data key (2.1.2CHL) ----
-# Personal data in the database is sealed or pseudonymised with a key that
-# lives in a file of its own (shared/security/vault.py). Two mistakes would be silent
-# and bad: a bot started with the wrong key file would seal new rows under a
-# key nothing else can open, and a bot started on a database nobody has
-# converted would read plain ids as if they were pseudonyms. So every bot
-# checks, before it polls, that the key it holds is the one this database was
-# stamped with -- and that what the database holds is sealed, not just
-# stamped.
-#
-# Two kinds of stamp, in family.settings:
-#   data_key:v1      the key's fingerprint (16 hex digits that name the key
-#                    without revealing it): which key this database is sealed
-#                    with. One for the whole database.
-#   sealed:<stage>:v1  "1" once that stage's tables are converted. A stage is
-#                    a group of tables converted together; releases seal them one group at a time (AnonBot first),
-#                    and a bot refuses to start while a stage its release
-#                    needs is not stamped. Written by
-#                    scripts/security/encrypt_personal_data.py after it has verified
-#                    the stage, in the transaction that converted it.
-# A database that holds none of a stage's tables' rows (a new one) is stamped
-# by whichever bot starts first.
-#
-# Saved state is sealed in every schema, whatever the stage: the family's
-# conversion clears what is not sealed (it lives hours).
-STATE_TABLES = (lifecycle.STATE_TABLE, WAITLIST_TABLE)
-
-# TestBot (testbot/) keeps its own family in `testbot_family` and its bots'
-# tables in `testbot_*`, on the same database as the real family. Each family
-# is stamped, and judged, on its own schemas only: the test bot must not be
-# refused because the real tables are full, nor the real bots because of a
-# test schema.
-_TEST_PREFIX = "testbot_"
-
-
-# Is `schema` one of the schemas of the family kept in `family_schema`
-# (default: this process's)? `family` owns every schema but TestBot's; a
-# family named `<prefix>family` owns the schemas that start with <prefix>.
-def belongs_to_family(schema: str, family_schema: "str | None" = None) -> bool:
-    family_schema = family_schema or FAMILY_SCHEMA
-    prefix = family_schema[:-len("family")] if family_schema.endswith("family") else ""
-    return schema.startswith(prefix) if prefix else not schema.startswith(_TEST_PREFIX)
-
-
-# {schema: {tables}} for this family's schemas, whatever the connection's
-# role may read (pg_tables lists all of them).
-def _tables_of_family(conn, family_schema: str) -> dict:
-    found: dict = {}
-    for schema, table in conn.execute(
-        "SELECT schemaname, tablename FROM pg_catalog.pg_tables "
-        "WHERE schemaname <> 'information_schema' AND schemaname NOT LIKE 'pg\\_%'"
-    ).fetchall():
-        if belongs_to_family(schema, family_schema):
-            found.setdefault(schema, set()).add(table)
-    return found
-
-
-# The schemas of this family that belong to `stage`'s bot.
-def stage_schemas(conn, stage: str, family_schema: "str | None" = None) -> "list[str]":
-    family_schema = family_schema or FAMILY_SCHEMA
-    return sorted(schema for schema, tables in _tables_of_family(conn, family_schema).items()
-                  if STAGE_MARK[stage] in tables)
-
-
-# (schema, table) of every table that exists in this family's schemas and
-# that the conversion of `stages` touches: each stage's tables in its bot's
-# schemas, and the saved-state tables everywhere.
-def personal_data_tables(conn, stages=SEAL_STAGES, family_schema: "str | None" = None) -> "list[tuple[str, str]]":
-    family_schema = family_schema or FAMILY_SCHEMA
-    out: set = set()
-    for schema, tables in _tables_of_family(conn, family_schema).items():
-        for stage in stages:
-            if STAGE_MARK[stage] in tables:
-                out |= {(schema, table) for table in tables & STAGE_TABLES[stage]}
-        out |= {(schema, table) for table in tables & set(STATE_TABLES)}
-    return sorted(out)
-
-
-def _has_rows(conn, schema: str, table: str) -> bool:
-    return bool(conn.execute(
-        pgsql.SQL("SELECT EXISTS (SELECT 1 FROM {}.{})").format(
-            pgsql.Identifier(schema), pgsql.Identifier(table))
-    ).fetchone()[0])
-
-
-# One of the stamps above, or None when it is not there (or the settings
-# table is not).
-def read_stamp(conn, key: str, family_schema: "str | None" = None) -> "str | None":
-    family_schema = family_schema or FAMILY_SCHEMA
-    if conn.execute("SELECT to_regclass(%s)", (f"{family_schema}.settings",)).fetchone()[0] is None:
-        return None
-    row = conn.execute(
-        pgsql.SQL("SELECT value FROM {}.settings WHERE key = %s").format(pgsql.Identifier(family_schema)),
-        (key,)).fetchone()
-    return row[0] if row else None
-
-
-# Make family.settings if the family has none (a family that never ran a
-# bot: TestBot's on a database that has only its bots' schemas). The same
-# table init_family_schema() makes. True when it had to be made.
-def ensure_settings_table(conn, family_schema: str) -> bool:
-    if conn.execute("SELECT to_regclass(%s)", (f"{family_schema}.settings",)).fetchone()[0] is not None:
-        return False
-    conn.execute(pgsql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(pgsql.Identifier(family_schema)))
-    conn.execute(pgsql.SQL("CREATE TABLE IF NOT EXISTS {}.settings (key TEXT PRIMARY KEY, value TEXT)")
-                 .format(pgsql.Identifier(family_schema)))
-    return True
-
-
-# Stamp the family with the key and with every one of `stages`. The key's
-# stamp never overwrites another (the caller compares afterwards); a
-# stage's stamp is set to "1", because the caller has just converted it or
-# found nothing to convert.
-def write_stamps(conn, fingerprint: str, stages=SEAL_STAGES, family_schema: "str | None" = None) -> None:
-    family_schema = family_schema or FAMILY_SCHEMA
-    ensure_settings_table(conn, family_schema)
-    insert = pgsql.SQL("INSERT INTO {}.settings (key, value) VALUES (%s, %s) "
-                       "ON CONFLICT (key) DO NOTHING").format(pgsql.Identifier(family_schema))
-    conn.execute(insert, (DATA_KEY_SETTING, fingerprint))
-    for stage in stages:
-        conn.execute(insert, (sealed_setting(stage), "1"))
-
+# ---- Sealed data from 2.1.1 to 3.0.0 ----
+# Until 3.1.0 AnonBot's ids, saved state, the usernames on payments, pack creators' names, invited
+# usernames and some erasure notes were sealed with a data key (shared/security/vault.py). The operator
+# found that overkill (2026-12-22): since 3.1.0 they are stored plain, and each bot opens what is still
+# sealed in its own schema at start, before it reads anything (open_sealed_data below, unseal.py). The key
+# file (DATA_KEY_FILE) is needed only while something sealed is left.
 
 # The bot ids whose heartbeat in this family is younger than
 # `within_seconds`: a bot that is, or may still be, running.
@@ -725,302 +598,6 @@ def fresh_heartbeats(conn, within_seconds: int = 180, family_schema: "str | None
                   "WHERE last_seen > now() - make_interval(secs => %s) ORDER BY bot_id")
         .format(pgsql.Identifier(family_schema)), (within_seconds,)).fetchall()
     return [row[0] for row in rows]
-
-
-_NOT_SEALED = ("Personal data in this database is not sealed yet: stop the bots and run "
-               "scripts/security/encrypt_personal_data.py")
-_WRONG_KEY = "The data key file is not the key this database was sealed with"
-
-
-# The data key guard ended this bot: the key is missing, unusable or not
-# the one this database was sealed with, the data is not sealed, or the
-# check could not be made. A SystemExit, so it passes through every
-# `except Exception` and ends a bot that runs alone. A process that runs
-# every bot (main.py) catches SystemExit per bot, and reads
-# `data_key` to tell this apart from a bot that merely quit: with the key
-# unchecked nothing may run beside it.
-class DataKeyRefused(SystemExit):
-    data_key = True
-
-
-# Say it at CRITICAL and end the process. The message goes into the
-# exception as well: a process that runs every bot (main.py)
-# catches it per bot and reports it as the reason that bot is not running.
-def _refuse(message: str):
-    logger.critical("%s", message)
-    raise DataKeyRefused(message)
-
-
-def inspect_data_key(conn) -> dict:
-    try:
-        fingerprint = vault.require()
-    except vault.VaultError as exc:
-        return {"usable": False, "sealed": frozenset(), "problem": f"The data key is not usable: {exc}"}
-    if vault.init_note:
-        logger.warning("%s", vault.init_note)
-
-    stamped = read_stamp(conn, DATA_KEY_SETTING)
-    if stamped is None:
-        holding = [f"{schema}.{table}" for schema, table in personal_data_tables(conn)
-                   if _has_rows(conn, schema, table)]
-        if holding:
-            # Not a new database -- unless another bot, starting at the same
-            # moment on a new one, has stamped it and written its first row
-            # since this one looked.
-            stamped = read_stamp(conn, DATA_KEY_SETTING)
-            if stamped is None:
-                logger.warning("Rows that are not sealed may be in: %s", ", ".join(holding))
-                return {"usable": False, "sealed": frozenset(), "problem": _NOT_SEALED}
-        else:
-            write_stamps(conn, fingerprint)
-            conn.commit()
-            stamped = read_stamp(conn, DATA_KEY_SETTING)
-    if stamped != fingerprint:
-        return {"usable": False, "sealed": frozenset(), "problem": _WRONG_KEY}
-    sealed = frozenset(stage for stage in SEAL_STAGES if read_stamp(conn, sealed_setting(stage)) == "1")
-    return {"usable": True, "sealed": sealed, "problem": None}
-
-
-def key_problem(state: dict, stages=()) -> "str | None":
-    if not state["usable"]:
-        return state["problem"]
-    unsealed = [stage for stage in stages if stage not in state["sealed"]]
-    if unsealed:
-        logger.warning("Not sealed yet, by stage: %s", ", ".join(unsealed))
-        return _NOT_SEALED
-    return None
-
-
-def ensure_data_key(conn, stages=SEAL_STAGES) -> None:
-    problem = key_problem(inspect_data_key(conn), stages)
-    if problem:
-        _refuse(problem)
-    logger.info("Data key checked: it is the key this database is sealed with.")
-
-
-# --- converting a database sealed under 2.1.1 or earlier -----------------------
-# scripts/security/encrypt_personal_data.py runs these, with the bots' own, in one
-# transaction. Both take the caller's connection, never commit, and use only
-# what they are given.
-def _require_transaction(conn) -> None:
-    if getattr(conn, "autocommit", False):
-        raise ValueError("The conversion has to run in one transaction: give it a connection "
-                         "with autocommit off")
-
-
-def _schemas_with(conn, table: str, family_schema: str) -> "list[str]":
-    return sorted(schema for schema, tables in _tables_of_family(conn, family_schema).items()
-                  if table in tables)
-
-
-def _column_exists(conn, schema: str, table: str, column: str) -> bool:
-    return conn.execute(
-        "SELECT 1 FROM information_schema.columns "
-        "WHERE table_schema = %s AND table_name = %s AND column_name = %s",
-        (schema, table, column)).fetchone() is not None
-
-
-# Is this update_waitlist row in the sealed layout, and does its seal
-# open to the very ids its pseudonyms stand for?
-def _waitlist_row_opens(user_id, chat_id, sealed) -> bool:
-    if sealed is None or not (vault.is_pseudonym(user_id) and vault.is_pseudonym(chat_id)):
-        return False
-    try:
-        who = vault.open_json(sealed, WAITLIST_PURPOSE)
-        return (vault.pseudonym(int(who["user"])) == int(user_id)
-                and vault.pseudonym(int(who["chat"])) == int(chat_id))
-    except (vault.VaultError, KeyError, TypeError, ValueError, AttributeError):
-        return False
-
-
-# Clear the saved state that is not sealed. `family_schema` is the real
-# family's (the default) or TestBot's.
-#
-# Both tables live hours at most -- the persistence drops a runtime_state
-# row after STATE_TTL_HOURS, and an update_waitlist row is someone told to
-# come back after an update -- so, rather than sealing 2.1.1's rows in
-# place, the rows that are not in the sealed layout are deleted:
-#   - runtime_state, in every schema of the family;
-#   - update_waitlist, wherever the family has one (the column who_sealed is
-#     added first if the table is older than that).
-# A row that is already sealed and opens is left alone, so a second run
-# changes nothing. Nothing is committed; nothing but `conn` and
-# `family_schema` is used.
-#
-# Returns {"changed": {"schema.table": rows deleted}, "skipped": [...]}.
-def convert_personal_data_v1(conn, family_schema: "str | None" = None) -> dict:
-    _require_transaction(conn)
-    family_schema = family_schema or FAMILY_SCHEMA
-    changed: dict = {}
-    skipped: list = []
-
-    for schema in _schemas_with(conn, WAITLIST_TABLE, family_schema):
-        label = f"{schema}.{WAITLIST_TABLE}"
-        if not _column_exists(conn, schema, WAITLIST_TABLE, "who_sealed"):
-            conn.execute(pgsql.SQL("ALTER TABLE {}.{} ADD COLUMN IF NOT EXISTS who_sealed BYTEA").format(
-                pgsql.Identifier(schema), pgsql.Identifier(WAITLIST_TABLE)))
-        rows = conn.execute(pgsql.SQL("SELECT bot_id, user_id, chat_id, who_sealed FROM {}.{}").format(
-            pgsql.Identifier(schema), pgsql.Identifier(WAITLIST_TABLE))).fetchall()
-        gone = 0
-        for bot_id, user_id, chat_id, sealed in rows:
-            if _waitlist_row_opens(user_id, chat_id, sealed):
-                continue
-            gone += conn.execute(
-                pgsql.SQL("DELETE FROM {}.{} WHERE bot_id = %s AND user_id = %s").format(
-                    pgsql.Identifier(schema), pgsql.Identifier(WAITLIST_TABLE)),
-                (bot_id, user_id)).rowcount or 0
-        changed[label] = gone
-    if not changed:
-        skipped.append(f"{family_schema}: no {WAITLIST_TABLE} table")
-
-    states = _schemas_with(conn, lifecycle.STATE_TABLE, family_schema)
-    for schema in states:
-        rows = conn.execute(pgsql.SQL("SELECT kind, key, value FROM {}.{}").format(
-            pgsql.Identifier(schema), pgsql.Identifier(lifecycle.STATE_TABLE))).fetchall()
-        gone = 0
-        for kind, key, value in rows:
-            try:
-                lifecycle.unseal_state(kind, key, value)
-                continue
-            except vault.VaultError:
-                pass
-            gone += conn.execute(
-                pgsql.SQL("DELETE FROM {}.{} WHERE kind = %s AND key = %s").format(
-                    pgsql.Identifier(schema), pgsql.Identifier(lifecycle.STATE_TABLE)),
-                (kind, key)).rowcount or 0
-        changed[f"{schema}.{lifecycle.STATE_TABLE}"] = gone
-    if not states:
-        skipped.append(f"{family_schema}: no {lifecycle.STATE_TABLE} table in any schema")
-    return {"changed": changed, "skipped": skipped}
-
-
-# Check that the family's saved state is all sealed: every runtime_state
-# row opens and belongs to its key, every update_waitlist row has
-# pseudonyms and a seal that opens to them. Raises RuntimeError naming the
-# tables and the position of the rows (never a value) when not. Returns
-# {"checked": {"schema.table": rows}, "skipped": [...]}.
-def verify_personal_data_v1(conn, family_schema: "str | None" = None) -> dict:
-    family_schema = family_schema or FAMILY_SCHEMA
-    checked: dict = {}
-    skipped: list = []
-    problems: list = []
-
-    for schema in _schemas_with(conn, WAITLIST_TABLE, family_schema):
-        label = f"{schema}.{WAITLIST_TABLE}"
-        if not _column_exists(conn, schema, WAITLIST_TABLE, "who_sealed"):
-            problems.append(f"{label} has no who_sealed column")
-            continue
-        rows = conn.execute(pgsql.SQL("SELECT bot_id, user_id, chat_id, who_sealed FROM {}.{}").format(
-            pgsql.Identifier(schema), pgsql.Identifier(WAITLIST_TABLE))).fetchall()
-        for index, (bot_id, user_id, chat_id, sealed) in enumerate(rows, 1):
-            if not _waitlist_row_opens(user_id, chat_id, sealed):
-                problems.append(f"{label} row {index} ({bot_id}): not sealed, or does not open")
-        checked[label] = len(rows)
-    if not checked:
-        skipped.append(f"{family_schema}: no {WAITLIST_TABLE} table")
-
-    states = _schemas_with(conn, lifecycle.STATE_TABLE, family_schema)
-    for schema in states:
-        label = f"{schema}.{lifecycle.STATE_TABLE}"
-        rows = conn.execute(pgsql.SQL("SELECT kind, key, value FROM {}.{}").format(
-            pgsql.Identifier(schema), pgsql.Identifier(lifecycle.STATE_TABLE))).fetchall()
-        for index, (kind, key, value) in enumerate(rows, 1):
-            try:
-                lifecycle.unseal_state(kind, key, value)
-            except vault.VaultError:
-                problems.append(f"{label} row {index} ({kind}): not sealed, or does not open")
-        checked[label] = len(rows)
-    if not states:
-        skipped.append(f"{family_schema}: no {lifecycle.STATE_TABLE} table in any schema")
-
-    if problems:
-        raise RuntimeError("Saved state in the family is not sealed: " + "; ".join(problems[:20])
-                           + (f" (and {len(problems) - 20} more)" if len(problems) > 20 else ""))
-    return {"checked": checked, "skipped": skipped}
-
-
-def _changed_one(cur, what: str) -> None:
-    if cur.rowcount != 1:
-        raise RuntimeError(f"the names stage expected to change one row of {what}, changed {cur.rowcount}")
-
-
-def _table_exists(conn, schema: str, table: str) -> bool:
-    return conn.execute("SELECT to_regclass(%s)", (f'"{schema}"."{table}"',)).fetchone()[0] is not None
-
-
-def convert_names_v1(conn, schema: str) -> dict:
-    _require_transaction(conn)
-    counts: dict = {}
-    ident = pgsql.Identifier
-    if _table_exists(conn, schema, "star_transactions"):
-        table = pgsql.SQL("{}.star_transactions").format(ident(schema))
-        if not _column_exists(conn, schema, "star_transactions", "username_sealed"):
-            conn.execute(pgsql.SQL("ALTER TABLE {} ADD COLUMN IF NOT EXISTS username_sealed BYTEA").format(table))
-        sealed = 0
-        if _column_exists(conn, schema, "star_transactions", "username"):
-            rows = conn.execute(pgsql.SQL(
-                "SELECT id, username FROM {} WHERE username IS NOT NULL AND username_sealed IS NULL"
-            ).format(table)).fetchall()
-            for row_id, username in rows:
-                _changed_one(conn.execute(
-                    pgsql.SQL("UPDATE {} SET username_sealed = %s WHERE id = %s").format(table),
-                    (vault.seal_text(username, NAME_PURPOSE), row_id)), f"{schema}.star_transactions")
-            sealed = len(rows)
-            conn.execute(pgsql.SQL("ALTER TABLE {} DROP COLUMN IF EXISTS username").format(table))
-        counts["star_transactions.username_sealed"] = sealed
-    if _table_exists(conn, schema, "packs"):
-        table = pgsql.SQL("{}.packs").format(ident(schema))
-        if not _column_exists(conn, schema, "packs", "owner_sealed"):
-            conn.execute(pgsql.SQL("ALTER TABLE {} ADD COLUMN IF NOT EXISTS owner_sealed BYTEA").format(table))
-        sealed = 0
-        if _column_exists(conn, schema, "packs", "owner_username"):
-            rows = conn.execute(pgsql.SQL(
-                "SELECT id, owner_username, owner_name FROM {} "
-                "WHERE (owner_username IS NOT NULL OR owner_name IS NOT NULL) AND owner_sealed IS NULL"
-            ).format(table)).fetchall()
-            for row_id, username, name in rows:
-                _changed_one(conn.execute(
-                    pgsql.SQL("UPDATE {} SET owner_sealed = %s WHERE id = %s").format(table),
-                    (vault.seal_json({"username": username, "name": name}, OWNER_PURPOSE), row_id)),
-                    f"{schema}.packs")
-            sealed = len(rows)
-            conn.execute(pgsql.SQL("ALTER TABLE {} DROP COLUMN IF EXISTS owner_username, "
-                                   "DROP COLUMN IF EXISTS owner_name").format(table))
-        counts["packs.owner_sealed"] = sealed
-    return counts
-
-
-def verify_names_v1(conn, schema: str) -> dict:
-    counts: dict = {}
-    problems: list = []
-    for table, column, plain, purpose, as_json in (
-            ("star_transactions", "username_sealed", ("username",), NAME_PURPOSE, False),
-            ("packs", "owner_sealed", ("owner_username", "owner_name"), OWNER_PURPOSE, True)):
-        if not _table_exists(conn, schema, table):
-            continue
-        left = [name for name in plain if _column_exists(conn, schema, table, name)]
-        if left:
-            problems.append(f"{schema}.{table}: the plain column(s) {', '.join(left)} are still there")
-        if not _column_exists(conn, schema, table, column):
-            problems.append(f"{schema}.{table}.{column}: the column is missing")
-            continue
-        rows = conn.execute(pgsql.SQL("SELECT {} FROM {}.{} WHERE {} IS NOT NULL").format(
-            pgsql.Identifier(column), pgsql.Identifier(schema), pgsql.Identifier(table),
-            pgsql.Identifier(column))).fetchall()
-        opened = 0
-        for (blob,) in rows:
-            try:
-                (vault.open_json if as_json else vault.open_text)(blob, purpose)
-                opened += 1
-            except (vault.VaultError, ValueError, UnicodeDecodeError):
-                pass
-        counts[f"{table}.{column}"] = opened
-        if opened != len(rows):
-            problems.append(f"{schema}.{table}.{column}: {len(rows) - opened} of {len(rows)} sealed "
-                            f"value(s) do not open")
-    if problems:
-        raise RuntimeError("Names are not sealed: " + "; ".join(problems))
-    return counts
 
 
 TOPUP_MULTIPLIER = float(os.environ.get("FAMILY_TOPUP_MULTIPLIER", "2"))
@@ -3467,87 +3044,75 @@ async def _housekeeping(context) -> None:
 _GUARD_RETRY_SLEEPS = (2, 4, 8, 16, 30, 30)
 _sleep = time.sleep
 
-_key_state: "dict | None" = None
+_open_state: "dict | None" = None
 KEY_RECHECK_SECONDS = int(os.environ.get("FAMILY_KEY_RECHECK_SECONDS") or 60)
 
 
-def _unchecked(problem: str) -> dict:
-    return {"usable": False, "sealed": frozenset(), "problem": problem}
+# Open what is still sealed in this bot's schema (unseal.open_schema), once per process unless `fresh`.
+# None when nothing sealed is left; otherwise the problem, and the bot runs with what depends on that data
+# switched off (AnonBot opens in maintenance) until a recheck finds it put right and restarts the process.
+def open_sealed_data(fresh: bool = False) -> "str | None":
+    global _open_state
+    if _open_state is not None and not fresh:
+        return _open_state["problem"]
+    import unseal
 
-
-def check_data_key(fresh: bool = False) -> dict:
-    global _key_state
-    if _key_state is not None and not fresh:
-        return _key_state
     attempts = len(_GUARD_RETRY_SLEEPS) + 1
-    state = None
+    problem = None
     for attempt in range(1, attempts + 1):
         try:
             init_family_schema()
             with _connect() as conn:
-                state = inspect_data_key(conn)
+                report = unseal.open_schema(conn, db.DB_SCHEMA, FAMILY_SCHEMA)
+                conn.commit()
+            changed = [f"{what}: {count}" for what, count in report.items() if isinstance(count, int) and count]
+            if changed:
+                logger.warning("Sealed data in %s was opened and is stored plain now. %s",
+                               db.DB_SCHEMA, "; ".join(changed))
             break
         except psycopg.OperationalError as exc:
             if attempt == attempts or fresh:
-                state = _unchecked("The data key could not be checked: the database is not answering")
+                problem = "Sealed data could not be checked: the database is not answering"
                 break
             wait = _GUARD_RETRY_SLEEPS[attempt - 1]
-            logger.warning("The data key could not be checked yet (%s); trying again in %ss "
+            logger.warning("Sealed data could not be checked yet (%s); trying again in %ss "
                            "(attempt %s of %s).", type(exc).__name__, wait, attempt, attempts)
             _sleep(wait)
-        except Exception as exc:
-            state = _unchecked(f"The data key could not be checked against the database "
-                               f"({type(exc).__name__})")
+        except (unseal.KeyNeeded, unseal.TooMuchLoss) as exc:
+            problem = str(exc)
             break
-    if state["usable"]:
-        logger.info("Data key checked: it is the key this database is sealed with.")
-        unsealed = [stage for stage in SEAL_STAGES if stage not in state["sealed"]]
-        if unsealed and (_key_state is None or _key_state.get("sealed") != state["sealed"]):
-            logger.warning("Personal data is not sealed yet for stage(s) %s: run "
-                           "scripts/security/encrypt_personal_data.py when the bots can be stopped. "
-                           "New rows are sealed already.", ", ".join(unsealed))
-    elif _key_state is None or _key_state.get("problem") != state["problem"]:
-        logger.critical("%s. What needs the data key is switched off until it is put right.",
-                        state["problem"])
-    _key_state = state
-    return state
+        except Exception as exc:
+            logger.exception("Sealed data could not be opened")
+            problem = f"Sealed data could not be opened ({type(exc).__name__})"
+            break
+    if problem and (_open_state is None or _open_state.get("problem") != problem):
+        logger.critical("%s. What depends on it is switched off until it is put right.", problem)
+    _open_state = {"problem": problem}
+    return problem
 
 
-def vault_usable() -> bool:
-    return check_data_key()["usable"]
-
-
-def guard_data_key(stages=SEAL_STAGES) -> None:
-    problem = key_problem(check_data_key(), stages)
-    if problem:
-        _refuse(problem)
-
-
-async def _recheck_key(context) -> None:
-    state = await asyncio.to_thread(check_data_key, True)
-    if state["usable"] and not key_problem(state, context.job.data or ()):
+async def _recheck_sealed(context) -> None:
+    if await asyncio.to_thread(open_sealed_data, True) is None:
         if lifecycle.in_flight():
-            logger.info("The data key checks out now; restarting once the work in flight is done.")
+            logger.info("Sealed data is open now; restarting once the work in flight is done.")
             return
-        logger.warning("The data key checks out now; restarting to switch on what needs it.")
+        logger.warning("Sealed data is open now; restarting to switch on what needs it.")
         context.job.schedule_removal()
         os._exit(1)
 
 
-def watch_data_key(app, stages=()) -> None:
-    if app.job_queue is not None and key_problem(check_data_key(), stages):
-        app.job_queue.run_repeating(_recheck_key, interval=KEY_RECHECK_SECONDS, first=KEY_RECHECK_SECONDS,
-                                    data=tuple(stages))
+def watch_sealed_data(app) -> None:
+    if app.job_queue is not None and open_sealed_data():
+        app.job_queue.run_repeating(_recheck_sealed, interval=KEY_RECHECK_SECONDS, first=KEY_RECHECK_SECONDS)
 
 
-def attach(app, bot_id: str, display_name: str, start_time: datetime, needs=()) -> None:
+def attach(app, bot_id: str, display_name: str, start_time: datetime) -> None:
     global _bot_id, _display_name, _start_time, _enabled
 
     keep_recent_log_lines()
 
-    state = check_data_key()
-    problem = key_problem(state, needs)
-    watch_data_key(app, needs)
+    problem = open_sealed_data()
+    watch_sealed_data(app)
 
     if os.environ.get("FAMILY_BUS", "on").lower() in ("off", "0", "false", "no"):
         logger.info("Family bus disabled (FAMILY_BUS=off) -- running standalone.")
@@ -3569,7 +3134,7 @@ def attach(app, bot_id: str, display_name: str, start_time: datetime, needs=()) 
     lifecycle.add_work_source("family command(s)", running_here)
     if problem:
         report_event_soon("critical", "data_key", f"{display_name}: {problem}. It runs, with what "
-                          f"needs the key switched off.", keep=True)
+                          f"depends on that data switched off.", keep=True)
 
     sf = _monitoring()
     if sf and hasattr(sf, "set_event_hook"):

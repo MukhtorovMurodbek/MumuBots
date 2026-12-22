@@ -757,16 +757,12 @@ async def _usage_sample_job(context) -> None:
     await asyncio.to_thread(_sample_usage_now)
 
 
-# How this service's data is kept safe, in a line or two for the operator: where the data
-# key came from, and whether the backups are encrypted to the offline key
+# How this service's data is kept safe, in a line for the operator: whether the backups are
+# encrypted to the offline key
 # (private/runbooks/data-protection.md). Only what needs doing is flagged.
 def data_protection_lines() -> "list[str]":
     import offline_key
     lines = []
-    came = os.environ.get("DATA_KEY_CAME_FROM")
-    if came:
-        lines.append(f"⚠️ Data key: came through the Railway variable {came}. Put it on the volume and "
-                     f"rotate it (private/runbooks/data-protection.md).")
     try:
         public = offline_key.recipient()
         lines.append(f"Backups: encrypted to the offline key {offline_key.fingerprint(public)}" if public

@@ -21,8 +21,8 @@ def family():
     load(MANAGER, "db").init_db()
     link = load(STICKER, "family_link")
     link.init_family_schema()
-    assert link.check_data_key(fresh=True)["usable"]
-    assert load(MANAGER, "family_link").check_data_key(fresh=True)["usable"]
+    assert link.open_sealed_data(fresh=True) is None
+    assert load(MANAGER, "family_link").open_sealed_data(fresh=True) is None
     return link
 
 
@@ -63,8 +63,8 @@ def _restore_script():
     return module
 
 
-def _encrypt_script():
-    return _restore_script()._encrypt_script()
+def _open_script():
+    return _restore_script()._open_script()
 
 
 def _emergency() -> None:
@@ -85,21 +85,19 @@ def test_an_erasure_is_noted_for_the_offline_key_in_the_table_and_the_journal(fa
     assert (bot, schema) == (STICKER, STICKER)
     assert b"7001" not in bytes(sealed)
     assert offline_key.decrypt(bytes(sealed), offline) == b"7001"
-    with pytest.raises(load(STICKER, "vault").VaultError):
-        load(STICKER, "vault").open_id(bytes(sealed), reserve.ERASURE_PURPOSE)
     line = json.loads((volume / "erasures.jsonl").read_text().splitlines()[-1])
     assert line["bot"] == STICKER and "7001" not in json.dumps(line)
     assert offline_key.decrypt(base64.b64decode(line["user"]), offline) == b"7001"
 
 
-def test_without_the_offline_key_a_note_is_sealed_with_the_data_key(family, monkeypatch):
+def test_without_the_offline_key_a_note_keeps_the_plain_id(family, monkeypatch, volume):
     reserve = load(STICKER, "reserve")
     monkeypatch.delenv("BACKUP_PUBLIC_KEY", raising=False)
-    monkeypatch.setattr(reserve, "RESERVE_DIR", "")
     assert reserve.note_erasure(7003)
     with connect() as conn:
-        sealed = conn.execute("SELECT sealed_user FROM family.erasures ORDER BY id DESC LIMIT 1").fetchone()[0]
-    assert load(STICKER, "vault").open_id(bytes(sealed), reserve.ERASURE_PURPOSE) == 7003
+        row = conn.execute("SELECT sealed_user, user_id FROM family.erasures ORDER BY id DESC LIMIT 1").fetchone()
+    assert row == (None, 7003)
+    assert json.loads((volume / "erasures.jsonl").read_text().splitlines()[-1])["user_id"] == 7003
 
 
 def test_without_a_volume_the_note_still_goes_in_the_table(family, monkeypatch, tmp_path):
@@ -192,7 +190,7 @@ def test_a_restore_erases_again_whoever_erased_after_the_copy(family, volume, tm
     copies.write_latest(DATABASE_URL)
     _emergency()
 
-    script = _encrypt_script()
+    script = _open_script()
     restore.restore(DATABASE_URL, nightly, volume / "latest.mumu-reserve", volume / "erasures.jsonl",
                     script, say=lambda *_: None, identity=offline)
     assert _rows("user_settings", 8001) == 0
@@ -214,9 +212,9 @@ def test_a_note_only_in_the_journal_still_erases(family, volume, tmp_path, offli
 
     with pytest.raises(restore.Refusal, match="backup-key-file"):
         restore.restore(DATABASE_URL, nightly, volume / "latest.mumu-reserve", volume / "erasures.jsonl",
-                        _encrypt_script(), say=lambda *_: None)
+                        _open_script(), say=lambda *_: None)
     restore.restore(DATABASE_URL, nightly, volume / "latest.mumu-reserve", volume / "erasures.jsonl",
-                    _encrypt_script(), say=lambda *_: None, identity=offline)
+                    _open_script(), say=lambda *_: None, identity=offline)
     assert _rows("user_settings", 8101) == 0
     with connect() as conn:
         assert conn.execute("SELECT count(*) FROM family.erasures").fetchone()[0] >= 1
@@ -229,7 +227,7 @@ def test_a_copy_older_than_the_promise_is_refused(family, tmp_path, offline):
     old.write_bytes(copies.seal_archive(copies.build_archive(DATABASE_URL), "nightly",
                                         datetime.now(timezone.utc) - timedelta(days=31)))
     with pytest.raises(restore.Refusal, match="more than 30 days"):
-        restore.restore(DATABASE_URL, old, None, None, _encrypt_script(), say=lambda *_: None, identity=offline)
+        restore.restore(DATABASE_URL, old, None, None, _open_script(), say=lambda *_: None, identity=offline)
 
 
 def test_the_address_is_never_an_argument():

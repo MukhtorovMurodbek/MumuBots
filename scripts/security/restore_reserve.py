@@ -22,8 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]
 MANAGER = "manager_bot"
 
 
-def _encrypt_script():
-    spec = importlib.util.spec_from_file_location("encrypt_personal_data", ROOT / "scripts" / "security" / "encrypt_personal_data.py")
+def _open_script():
+    spec = importlib.util.spec_from_file_location("open_sealed_data", ROOT / "scripts" / "security" / "open_sealed_data.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -62,8 +62,8 @@ def journal_notes(path: "Path | None") -> list:
     for line in path.read_text(encoding="ascii").splitlines():
         try:
             entry = json.loads(line)
-            notes.append((entry["bot"], entry["db_schema"], datetime.fromisoformat(entry["at"]),
-                          base64.b64decode(entry["user"])))
+            user = int(entry["user_id"]) if "user_id" in entry else base64.b64decode(entry["user"])
+            notes.append((entry["bot"], entry["db_schema"], datetime.fromisoformat(entry["at"]), user))
         except (ValueError, KeyError, TypeError):
             print("  (a damaged line in the journal was skipped)")
     return notes
@@ -73,8 +73,13 @@ def table_notes(url: str, family_schema: str) -> list:
     with psycopg.connect(url) as conn:
         if conn.execute("SELECT to_regclass(%s)", (f"{family_schema}.erasures",)).fetchone()[0] is None:
             return []
-        return [(bot, schema, at, bytes(sealed)) for bot, schema, at, sealed in conn.execute(
-            f"SELECT bot, db_schema, erased_at, sealed_user FROM {family_schema}.erasures").fetchall()]
+        plain = conn.execute(
+            "SELECT 1 FROM information_schema.columns WHERE table_schema = %s "
+            "AND table_name = 'erasures' AND column_name = 'user_id'", (family_schema,)).fetchone()
+        column = "user_id" if plain else "NULL::bigint"
+        return [(bot, schema, at, int(user) if user is not None else bytes(sealed))
+                for bot, schema, at, sealed, user in conn.execute(
+                    f"SELECT bot, db_schema, erased_at, sealed_user, {column} FROM {family_schema}.erasures").fetchall()]
 
 
 def erase_again(notes: list, since: datetime, script, reserve, say=print,
@@ -85,10 +90,13 @@ def erase_again(notes: list, since: datetime, script, reserve, say=print,
         if at <= since:
             continue
         try:
-            if offline_key.is_encrypted(sealed):
+            if isinstance(sealed, int):
+                user_id = sealed
+            elif offline_key.is_encrypted(sealed):
                 user_id = int(offline_key.decrypt(sealed, _need(identity, "an erasure note")).decode("ascii"))
             else:
-                user_id = importlib.import_module(f"{bot}.vault").open_id(sealed, reserve.ERASURE_PURPOSE)
+                # sealed with the data key, before 3.1.0: needs --key-file
+                user_id = importlib.import_module(f"{bot}.vault").open_id(sealed, "reserve.erasure")
             if (bot, user_id) in people:
                 continue
             db = script.load_bot_db(bot)
@@ -109,8 +117,10 @@ def keep_journal_notes(url: str, family_schema: str, notes: list, present: list)
     missing = [note for note in notes if note[:3] not in have]
     with psycopg.connect(url) as conn:
         for bot, schema, at, sealed in missing:
-            conn.execute(f"INSERT INTO {family_schema}.erasures (bot, db_schema, erased_at, sealed_user) "
-                         f"VALUES (%s, %s, %s, %s)", (bot, schema, at, sealed))
+            plain = sealed if isinstance(sealed, int) else None
+            conn.execute(f"INSERT INTO {family_schema}.erasures (bot, db_schema, erased_at, sealed_user, user_id) "
+                         f"VALUES (%s, %s, %s, %s, %s)",
+                         (bot, schema, at, None if plain is not None else sealed, plain))
         conn.commit()
     return len(missing)
 
@@ -154,6 +164,11 @@ def restore(url: str, copy_path: Path, latest_path: "Path | None", journal: "Pat
             second.write_bytes(latest)
             family_db.restore(url, second, "replace", None, False)
 
+    # A copy taken before 3.1.0 holds data sealed with the data key: it is opened first (--key-file),
+    # since everything below, and the bots, read plain ids.
+    say("\nOpening what the copy holds sealed:")
+    script.open_all(url, [link.FAMILY_SCHEMA], say=say)
+    link.init_family_schema()
     present = table_notes(url, link.FAMILY_SCHEMA)
     from_journal = journal_notes(journal)
     people, rows, failed = erase_again(present + from_journal, taken_at, script, reserve, say, identity)
@@ -173,8 +188,9 @@ def main(argv=None) -> int:
         return 2
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     parser.add_argument("--database-url-env", required=True, metavar="NAME")
-    keys = parser.add_mutually_exclusive_group(required=True)
-    keys.add_argument("--key-file", metavar="PATH")
+    keys = parser.add_mutually_exclusive_group()
+    keys.add_argument("--key-file", metavar="PATH",
+                      help="the data key, needed only for a copy taken before 3.1.0")
     keys.add_argument("--key-env", metavar="NAME")
     parser.add_argument("--backup-key-file", type=Path, metavar="PATH",
                         help="the offline key's private half (AGE-SECRET-KEY-1...), for encrypted copies and notes")
@@ -205,10 +221,10 @@ def main(argv=None) -> int:
             out.write(text + "\n")
         args.key_file = key_copy
     os.environ["DATABASE_URL"] = url
-    os.environ["DATA_KEY_FILE"] = args.key_file
     try:
-        script = _encrypt_script()
-        script.hand_over_key(args.key_file, {})
+        script = _open_script()
+        if args.key_file:
+            script.hand_over_key(args.key_file)
         identity = args.backup_key_file.read_text(encoding="ascii") if args.backup_key_file else None
         restore(url, args.copy, args.latest, args.erasures, script, identity=identity)
         return 0

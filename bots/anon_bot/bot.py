@@ -2329,9 +2329,6 @@ async def _post_stop(application):
     await lifecycle.on_stop(application)
     await flush_on_shutdown(application)
 
-NEEDED_STAGES = ("anon",)
-
-
 async def _maintenance_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user, chat = update.effective_user, update.effective_chat
     code = (getattr(user, "language_code", None) or "").split("-")[0].lower()
@@ -2351,14 +2348,14 @@ async def _maintenance_post_init(application):
 
 def _maintenance_main(problem: str) -> None:
     logger.critical("AnonBot opens in maintenance: %s. It answers with a note and touches no "
-                    "personal data until the data key checks out.", problem)
+                    "personal data until what 3.0.0 sealed is opened.", problem)
     app = (ApplicationBuilder().token(BOT_TOKEN)
            .post_init(_maintenance_post_init).post_stop(_post_stop).build())
     lifecycle.install(app, BOT_NAME, ADMIN_IDS)
     app.add_error_handler(error_handler)
     attach_flood_gate(app, ADMIN_IDS)
     app.add_handler(TypeHandler(Update, _maintenance_reply))
-    family_link.attach(app, BOT_NAME, "AnonBot", START_TIME, needs=NEEDED_STAGES)
+    family_link.attach(app, BOT_NAME, "AnonBot", START_TIME)
     app.run_polling(**lifecycle.polling_kwargs(
         timeout=POLL_TIMEOUT, allowed_updates=[Update.MESSAGE, Update.CALLBACK_QUERY]))
 
@@ -2368,7 +2365,8 @@ def main():
         raise SystemExit("Set ABOT_TOKEN and ABOT_USERNAME environment variables first.")
 
     init_db()
-    problem = family_link.key_problem(family_link.check_data_key(), NEEDED_STAGES)
+    # Its ids were sealed until 3.1.0: they are opened here, before anything reads them (unseal.py).
+    problem = family_link.open_sealed_data()
     if problem:
         return _maintenance_main(problem)
     builder = (

@@ -116,7 +116,6 @@ from db import (
     pack_invites,
     remove_invite,
     claim_invites,
-    invites_usable,
     pack_access,
     MAX_EDITORS_CHOICES,
     VALID_DAYS_CHOICES,
@@ -1285,8 +1284,15 @@ async def _editor_name(bot, user_id: int) -> str:
 
 # The list shows this many people at most; the rest are summed up in a line.
 CO_LIST_MAX = 30
-# How much of an invitation's mark (64 hex characters) its ✖ button carries.
+# How many hex characters of an invitation's tag (below) its ✖ button carries.
 INVITE_MARK_CHARS = 16
+
+
+# What a remove button names an invitation by: a short hash of its mark, so the button keeps one size
+# and carries no username (the mark is the username itself since 3.1.0).
+def _invite_tag(mark: str) -> str:
+    import hashlib
+    return hashlib.sha256(mark.encode("utf-8")).hexdigest()[:INVITE_MARK_CHARS]
 
 
 async def _send_coedit_list(message, bot, pack_name: str, pid: int, lang: str):
@@ -1305,7 +1311,7 @@ async def _send_coedit_list(message, bot, pack_name: str, pid: int, lang: str):
         # The start of the invitation's mark, not its place in the list: the list can change
         # (somebody takes up an invitation) between drawing it and the tap.
         rows.append([InlineKeyboardButton(f"✖ @{username}",
-                                          callback_data=f"{CO_PREFIX}rmi:{pid}:{mark[:INVITE_MARK_CHARS]}")])
+                                          callback_data=f"{CO_PREFIX}rmi:{pid}:{_invite_tag(mark)}")])
     hidden = max(0, len(editors) - CO_LIST_MAX) + max(0, len(invites) - CO_LIST_MAX)
     if hidden:
         lines.append(i18n.t(lang, "co_list_more", n=hidden))
@@ -1370,7 +1376,7 @@ async def coedit_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif action == "rmi" and rest and len(rest[0]) == INVITE_MARK_CHARS:
         invites = await asyncio.to_thread(pack_invites, pack_name)
         for mark, _ in invites:
-            if mark.startswith(rest[0]):
+            if _invite_tag(mark) == rest[0]:
                 await asyncio.to_thread(remove_invite, pack_name, mark)
                 break
         await query.answer(i18n.t(lang, "co_removed"))
@@ -1395,9 +1401,6 @@ async def invite_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if found is None:
         return None
     pack_name, pid = found[0], found[1]
-    if not invites_usable():
-        await query.answer(i18n.t(lang, "invite_unavailable"), show_alert=True)
-        return None
     await query.answer()
     session = _session_of(context)
     _fresh_session(context, session)
@@ -2988,6 +2991,8 @@ def main():
         raise SystemExit("Set SBOT_TOKEN and SBOT_USERNAME environment variables first.")
 
     init_db()
+    # Opens what 3.0.0 left sealed in this bot's schema, before saved state is read (unseal.py).
+    family_link.open_sealed_data()
 
     builder = (
         ApplicationBuilder().token(BOT_TOKEN)

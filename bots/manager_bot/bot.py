@@ -1786,7 +1786,7 @@ def _people_lines(counts: "list[dict]") -> "list[str]":
     if any(found is not None and db.EVERYONE in found for found in counts):
         lines.append(f"👤 Across all bots: {row(db.EVERYONE)}")
     else:
-        lines.append("👤 Across all bots: needs the data key, which does not open")
+        lines.append("👤 Across all bots: no activity in that time")
     return lines
 
 
@@ -2822,7 +2822,7 @@ def people_section(total: "int | None", last_day: "int | None", complete: bool,
     total_text = "could not count" if total is None else str(total)
     day_text = "could not count" if last_day is None else str(last_day)
     if last_day is not None and not complete:
-        day_text += " (AnonBot left out: the data key does not open)"
+        day_text += " (incomplete)"
     return ["\n👥 <b>Unique users</b>",
             f"  All bots, all time: {total_text}{change(total, before[0] if before else None)}",
             f"  Last 24h: {day_text}{change(last_day, before[1] if before else None)}"]
@@ -4607,6 +4607,8 @@ def main():
         )
 
     init_db()
+    # Opens what 3.0.0 left sealed in this bot's schema, before saved state is read (unseal.py).
+    family_link.open_sealed_data()
 
     builder = (
         ApplicationBuilder().token(BOT_TOKEN)
