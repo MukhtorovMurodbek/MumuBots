@@ -172,7 +172,7 @@ def post_key(platform: str, url: str, lossless: bool) -> uuid.UUID:
     return uuid.UUID(bytes=hmac.new(_key, message, hashlib.sha256).digest()[:16])
 
 
-# ---- /refresh (added after 3.0.0, 2026-12-18) ----
+# ---- /refresh (3.1.0) ----
 # The key a post's last refresh is filed under (db.refreshed_posts): the post without any quality
 # mark, so that a refresh of its 720p and one of its 1080p are the same refresh. Keyed like the rows,
 # so the table holds nothing anybody could read a post out of.

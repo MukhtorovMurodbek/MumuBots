@@ -2,7 +2,8 @@
 
 Needs a Postgres the tests may create and drop a database on:
 TEST_ADMIN_URL (default: the docker-compose.yml database,
-postgresql://postgres:postgres@localhost:5432/postgres).
+postgresql://postgres:postgres@localhost:5432/postgres). Two runs at the same time each need
+a TEST_DB_NAME of their own (default: mumu_tests).
 """
 import importlib
 import os
@@ -14,7 +15,7 @@ import psycopg
 
 ROOT = Path(__file__).resolve().parents[1]
 ADMIN_URL = os.environ.get("TEST_ADMIN_URL", "postgresql://postgres:postgres@localhost:5432/postgres")
-TEST_DB = "mumu_tests"
+TEST_DB = os.environ.get("TEST_DB_NAME", "mumu_tests")
 # A fixed key keeps the people counts the same from run to run.
 TEST_KEY = "dGVzdC1rZXktdGVzdC1rZXktdGVzdC1rZXktMDEyMzQ="
 

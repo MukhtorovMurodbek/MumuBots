@@ -2447,7 +2447,7 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
 # and the switch, or -- for somebody who has switched large files on --
 # fetched, charged once it is here, and sent. Returns whether it was sent.
 #
-# /cancel stops it (added after 3.0.0, 2026-12-18): a 397 MB file takes minutes to fetch and
+# /cancel stops it (since 3.1.0, 2026-12-18): a 397 MB file takes minutes to fetch and
 # more to send, and until then /cancel answered "Nothing to cancel" while it went on. The job is
 # listed in _large_jobs while it runs; cancel_large stops its task, which kills a transfer
 # child (big_files._run_one) and deletes the half-fetched file (resolvers.download). Whatever
@@ -2765,7 +2765,7 @@ def _allowance_message(lang: str, allowance: dict) -> str:
     return text + problems.code_line("DL-QUOTA-HOUR" if allowance["scope"] == "hour" else "DL-QUOTA-DAY")
 
 
-# ---- /refresh (added after 3.0.0, 2026-12-18) ----
+# ---- /refresh (3.1.0) ----
 # Asked for on 2026-12-18: a post that changed after the bot first sent it is otherwise sent as it
 # was, for days, from the stored file ids (sent_files.py). /refresh, sent as a reply to a link,
 # fetches it again. Changes do happen, if rarely: a video on the unadvertised site can be trimmed or

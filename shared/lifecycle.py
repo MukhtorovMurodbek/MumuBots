@@ -23,7 +23,7 @@
 #
 # Until 3.0.0 a lease row (family.poll_lease) made a new process wait for the old one to stop polling,
 # and ManagerBot's /pause, /warn and /resume announced an update and kept a waitlist of people to tell
-# when it was over. Both went after 3.0.0 (the operator's call, 2026-12-17): Railway starts the new
+# when it was over. Both went in 3.1.0 (the operator's call, 2026-12-17): Railway starts the new
 # container only once its build is done, and the old one now stops polling the moment it is told to stop.
 # drop_retired_tables() removes their tables.
 #
@@ -686,7 +686,7 @@ async def on_stop(application) -> None:
 RETIRED_TABLES = ("poll_lease", "update_waitlist")
 
 
-# The tables of the poll lease and of /pause's waitlist, and /pause's flags, removed after 3.0.0. The
+# The tables of the poll lease and of /pause's waitlist, and /pause's flags, removed in 3.1.0. The
 # waitlist held sealed ids of people turned away during an update, so it must not be left behind with
 # nothing pruning it. Five services start at once: whichever gets here first does it, and a short lock
 # timeout keeps a start from ever waiting on it. A rollback to 3.0.0 makes both tables again, empty.

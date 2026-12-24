@@ -450,7 +450,7 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             ) WITH (fillfactor = 90)
             """
         )
-        # When a post was last fetched again with /refresh (added after 3.0.0,
+        # When a post was last fetched again with /refresh (since 3.1.0,
         # 2026-12-18), so that it is refetched at most once a day, whoever asks.
         # The key is a keyed hash of the post (sent_files.refresh_key), as in
         # sent_files: no link, no person. Rows go after REFRESH_KEEP_DAYS.

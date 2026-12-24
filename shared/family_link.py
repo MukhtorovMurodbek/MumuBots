@@ -80,10 +80,10 @@ FAMILY_SCHEMA = "family"
 # Bumped with every deployed version -- reported in heartbeats so /status can
 # show which bots are running stale code after a partial deploy. 3.0.0 because
 # 2.2.0 is taken: it is the deployed codebase's own release (2.1.7 and the gift,
-# 2026-11-18), and this tree is the release after it.
-VERSION = os.environ.get("FAMILY_VERSION", "3.0.0")
+# 2026-11-18), and this tree is the release after it. 3.1.0 (December 2026) is the next one.
+VERSION = os.environ.get("FAMILY_VERSION", "3.1.0")
 
-RELEASE = os.environ.get("FAMILY_RELEASE", "3.0.0")
+RELEASE = os.environ.get("FAMILY_RELEASE", "3.1.0")
 BUILD = (os.environ.get("FAMILY_BUILD") or os.environ.get("RAILWAY_GIT_COMMIT_SHA") or "")[:7]
 LABEL = f"{RELEASE} ({BUILD})" if BUILD else RELEASE
 

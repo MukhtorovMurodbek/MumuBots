@@ -136,7 +136,6 @@ class Bot:
     task: asyncio.Task | None = None
     state: str = "new"
     problem: str = ""
-    data_key: bool = False
     # Kept apart per bot in one process: the threads its blocking work runs on,
     # the asyncio tasks it started (so a restart can end them all), and how often
     # in a row it has failed to load or start (how long the next try waits).
@@ -729,11 +728,9 @@ def load(bot: Bot, wire: bool = True) -> bool:
         return True
     except SystemExit as exc:
         bot.state, bot.problem = "skipped", str(exc)
-        bot.data_key = bool(getattr(exc, "data_key", False))
         log.warning("%s is not running: %s", bot.name, exc)
     except Exception as exc:
         bot.state, bot.problem = "failed", f"{type(exc).__name__}: {exc}"
-        bot.data_key = bool(getattr(exc, "data_key", False))
         log.exception("%s could not be loaded", bot.name)
     finally:
         _CURRENT.reset(token)
@@ -747,7 +744,7 @@ def load(bot: Bot, wire: bool = True) -> bool:
 #
 # Running, or to be tried again: not a bot that ended for good.
 def _will_run(bot: Bot) -> bool:
-    return bot.state not in ("skipped", "stopped") or (bot.state == "skipped" and bot.data_key)
+    return bot.state not in ("skipped", "stopped")
 
 
 # The one bot that records the service's memory (since 2.2.0 the container's,
@@ -1121,7 +1118,7 @@ class Family:
                 forget(bot)
             return
         if not loaded:
-            if bot.state == "skipped" and not bot.data_key:
+            if bot.state == "skipped":
                 log.error("%s is not running: %s. A restart cannot cure that, so it is not tried again.",
                           bot.name, bot.problem)
                 self.hand_over_memory_reports()
@@ -1937,7 +1934,7 @@ def main(argv: list[str]) -> int:
     # A bot that failed is tried again later, alone. One that ended itself with a
     # plain SystemExit (a setting it needs is missing) is not: a restart cannot
     # cure that.
-    retrying = [bot for bot in wanted if bot.state == "failed" or (bot.state == "skipped" and bot.data_key)]
+    retrying = [bot for bot in wanted if bot.state == "failed"]
     if not runnable:
         reasons = sorted({bot.problem for bot in wanted if bot.problem})
         log.error("No bot could be loaded: %s", " / ".join(reasons) or "see the errors above")

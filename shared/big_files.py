@@ -412,7 +412,7 @@ async def send_document(chat_id: int, path, filename: str, caption: str = "", pr
 
 
 # ---- A Bot API file id for a file sent over MTProto ----
-# Added after 3.0.0 (2026-12-18): a 397 MB video was fetched, sent and paid for twice in three days,
+# Since 3.1.0 (2026-12-18): a 397 MB video was fetched, sent and paid for twice in three days,
 # because what went over MTProto left no file id behind, and the file-id store had nothing to send
 # again. The Bot API can send any file it has an id for, of any size, without an upload; it just
 # never sees one that went over MTProto. Telethon's own pack_bot_file_id writes the old format
