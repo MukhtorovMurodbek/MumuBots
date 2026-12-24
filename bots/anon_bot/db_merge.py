@@ -29,6 +29,8 @@
 #     reply-chain at the exact moment hosts were switched, replies to messages
 #     sent before the switch won't resolve on the new side until the next merge -- the bot always starts fresh routing state after a switch, same
 #     as it would after a wiped DB. Everything else merges cleanly.
+#   - Reports, report counts and bars (anon_reports, anon_report_counts, anon_bans) are
+#     not carried over: a bar the target lacks has to be set there again with /ban.
 #   - Always run with --dry-run first. It runs the exact same logic inside a
 #     transaction that gets rolled back instead of committed, and prints what
 #     it *would* do.

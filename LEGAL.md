@@ -8,7 +8,7 @@ sections apply to all four; a bot's own section adds what is particular to it.
 
 **Operator contact:** mukhtorovmurodbek@gmail.com
 
-_Last reviewed: 22 December 2026._
+_Last reviewed: 24 December 2026._
 
 **Privacy:** [every bot](#privacy-every-bot) ·
 [StickerBot](#stickerbot-privacy) · [ConvertBot](#convertbot-privacy) ·
@@ -103,7 +103,9 @@ usernames as Telegram gave them. (Until version 3.1.0 AnonBot's ids were stored
 as keyed pseudonyms, with the ids needed for delivery encrypted; that layer was
 removed.) A copy of the database therefore shows which Telegram ids use each
 bot and when, and in AnonBot which two ids are in a conversation, but never
-what was written, because messages are not stored. The database is reached only
+what was written, because messages are not stored. The one exception in AnonBot
+is a reported message: for 90 days a copy also shows the message, who sent it
+and who reported it. The database is reached only
 over an encrypted connection, and every reserve copy of it is encrypted to a key
 the operator keeps offline, which the bots never hold. None of this protects
 against someone who takes over the machine running the bots.
@@ -370,13 +372,31 @@ applies. Also held:
 - **Announcements shown** — that this bot showed a person a one-time
   announcement (the 220 ⚡ gift), so that it is shown to them only once. Kept
   until erased; `/deletemydata` removes it.
+- **Reports** — when a message is reported to the operator (with the ⚠️ Report
+  button under it, or `/report` sent as a reply to it): the reported message
+  (its text, or the file Telegram holds for a picture, video or voice message),
+  which conversation it was in, the account that sent it, the account that
+  reported it, and when. The reporter is told this before anything is stored;
+  the reported account is told nothing. If the reporter adds the whole
+  conversation, its messages are forwarded from the reporter's own chat to the
+  operator's chat with the bot, where they stay until the operator deletes them;
+  they are not written into the database. Kept 90 days; `/deletemydata` by
+  either account removes them sooner. A person may send at most 10 reports a
+  day, and one per message.
+- **A count of reports** against each account, and when the last one came.
+  Kept until the account is erased.
+- **Bars** — the accounts the operator has barred from AnonBot, when, and the
+  report it followed. A barred account can still read `/privacy` and `/terms`
+  and erase its data, but can do nothing else in the bot, and its inbox link
+  stops working. Kept until the operator lifts the bar, **including after
+  `/deletemydata`**: erasing does not lift a bar.
 
-Not held: **what anybody writes.** Messages are relayed and never stored. They
+Not held: **what anybody writes**, unless it is reported. Messages are relayed and never stored. They
 exist in the two Telegram chats, where each side can delete their own copy, and
 in no database belonging to this bot. An edit is carried to the other side's
 copy the same way, from the edited message, and `/delete` uses the message-id
-map to find the other side's copy; neither writes anything down. The one exception is what a person chooses
-to send the operator themselves, with `/feedback`. Nor are **reactions**: a reaction
+map to find the other side's copy; neither writes anything down. The exceptions are a reported
+message (above) and what a person chooses to send the operator themselves, with `/feedback`. Nor are **reactions**: a reaction
 on a message in a conversation is put on the other side's copy by the bot,
 beside the bot's own picture, so the other person sees the reaction and not
 who made it, and nothing about it is written down. Nor are the names, usernames or profile
@@ -389,7 +409,9 @@ command, button or inbox-side view that reveals one. It is not anonymity from
 the service: the pairing above is stored as the two Telegram ids behind each
 conversation (see "How it is protected"). The operator, and anyone who obtained
 a copy of the database, could see which two ids are in a conversation — though
-not anything that was said, because none of it is stored. Anyone who needs anonymity from the
+not anything that was said, because none of it is stored, unless a message is
+reported. A report shows the operator both accounts: the one that sent the
+message and the one that reported it. Anyone who needs anonymity from the
 service as well should not use a service like this one.
 
 For an inbox holder, erasing invalidates the link — permanently, including every
@@ -609,10 +631,13 @@ answer for. Publishing what somebody wrote anonymously can still harm them, and 
 subject to the same law as sharing any other private correspondence.
 
 Every inbox holder can block a sender permanently, pause new conversations, or
-issue a new link that invalidates the old one. Those three are the tools this
-bot offers, and they work immediately. Reports of abuse should go to the
-operator, and — where a Telegram account is involved — to Telegram, which is
-the only party able to act on an account.
+issue a new link that invalidates the old one, and they work immediately. Either
+side of a conversation can report a message to the operator (⚠️ Report, or
+`/report` as a reply), alone or with the whole conversation; what a report
+stores is described under [AnonBot privacy](#anonbot-privacy). The operator
+reads reports and can bar an account from the bot. Own messages cannot be
+reported. Abuse that involves a Telegram account can also be reported to
+Telegram, the only party able to act on the account itself.
 
 **Edits and deletions.** An edit to a message that was already passed on is
 carried over to the other side's copy. `/delete`, sent as a reply to one's own

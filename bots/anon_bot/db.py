@@ -16,12 +16,13 @@
 # pseudonyms, with the ids the bot sends to sealed beside them; the operator found that overkill
 # (2026-12-22), and shared/security/unseal.py turns such a database back into plain ids at the first
 # start of 3.1.0.
+import json
 import logging
 import os
 import time
 import uuid
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from urllib.parse import urlsplit
 
@@ -553,6 +554,45 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS anon_reports (
+                id BIGSERIAL PRIMARY KEY,
+                reported_at TEXT NOT NULL,
+                conversation_id BIGINT,
+                reporter_user_id BIGINT NOT NULL,
+                reported_user_id BIGINT NOT NULL,
+                message_id BIGINT NOT NULL,
+                whole_conversation BOOLEAN NOT NULL DEFAULT FALSE,
+                content JSONB,
+                UNIQUE (reporter_user_id, message_id)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_anon_reports_reported ON anon_reports (reported_user_id, reported_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_anon_reports_reporter ON anon_reports (reporter_user_id, reported_at)"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS anon_report_counts (
+                user_id BIGINT PRIMARY KEY,
+                times_reported INTEGER NOT NULL DEFAULT 0,
+                last_reported_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS anon_bans (
+                user_id BIGINT PRIMARY KEY,
+                banned_at TEXT NOT NULL,
+                report_id BIGINT
+            )
+            """
+        )
         conn.commit()
 
 
@@ -926,6 +966,8 @@ def regenerate_anon_link(owner_user_id: int) -> tuple[str, bool]:
 # blocked). One query where there used to be three, on a path that runs
 # every time anyone opens anyone's inbox link.
 #
+# The link of an inbox holder the operator has barred (anon_bans) reads as no
+# link at all: a barred account takes no new conversations.
 def get_link_view(token: str, follower_user_id: int) -> tuple[int | None, bool, bool]:
     with pooled_read() as conn:
         cur = conn.execute(
@@ -935,6 +977,7 @@ def get_link_view(token: str, follower_user_id: int) -> tuple[int | None, bool, 
                            WHERE b.owner_user_id = l.owner_user_id
                              AND b.follower_user_id = %s)
             FROM anon_links l WHERE l.token = %s
+              AND NOT EXISTS (SELECT 1 FROM anon_bans x WHERE x.user_id = l.owner_user_id)
             """,
             (int(follower_user_id), token),
         )
@@ -946,18 +989,20 @@ def get_link_view(token: str, follower_user_id: int) -> tuple[int | None, bool, 
 
 # (is this follower blocked, does the inbox still exist, the inbox holder's language). One query on the hot path of every anonymous message -- it was
 # three, and the third of them was a whole extra connection just to look up
-# which language to write the header in.
+# which language to write the header in. A barred inbox holder's inbox counts as
+# gone, so a guest of an open conversation is told so instead of writing into it.
 def get_delivery_context(owner_user_id: int, follower_user_id: int) -> tuple[bool, bool, str | None]:
     with pooled_read() as conn:
         cur = conn.execute(
             """
             SELECT EXISTS (SELECT 1 FROM anon_blocks
                            WHERE owner_user_id = %s AND follower_user_id = %s),
-                   EXISTS (SELECT 1 FROM anon_links WHERE owner_user_id = %s),
+                   EXISTS (SELECT 1 FROM anon_links WHERE owner_user_id = %s)
+                   AND NOT EXISTS (SELECT 1 FROM anon_bans WHERE user_id = %s),
                    (SELECT language FROM user_settings WHERE user_id = %s)
             """,
             (int(owner_user_id), int(follower_user_id),
-             int(owner_user_id), int(owner_user_id)),
+             int(owner_user_id), int(owner_user_id), int(owner_user_id)),
         )
         blocked, inbox_exists, language = cur.fetchone()
         return bool(blocked), bool(inbox_exists), language
@@ -1593,9 +1638,178 @@ def get_anon_stats(owner_user_id: int) -> dict:
 # RELAY_RETENTION_DAYS (30) is closed, and its rows go with it.
 ACTIVITY_RETENTION_DAYS = int(os.environ.get("ACTIVITY_RETENTION_DAYS", "90"))
 RELAY_RETENTION_DAYS = int(os.environ.get("RELAY_RETENTION_DAYS", "30"))
+# ---------- reports and bars (2026-12-11) ----------
+# A person can report a message to the operator (bot.py has the flow). It is the
+# second thing AnonBot writes down that somebody wrote -- /feedback was the first --
+# as a JSON object: its kind, its text, Telegram's file id. Kept this many days, then prune_old_data deletes it. Not a setting, because
+# LEGAL.md and /privacy state the number.
+REPORT_RETENTION_DAYS = 90
+# How many reports one person can send in 24 hours. With one report per message
+# (the table's unique key), it keeps one person from reporting everybody they talk
+# to, or a whole conversation line by line, faster than the operator reads.
+REPORTS_PER_DAY = int(os.environ.get("REPORTS_PER_DAY", "10"))
 
 
-# Returns how many rows were removed. Safe to run at any time.
+def _days_ago(days: float) -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+
+# The report's number and report_patterns(), or "already" (that person reported
+# that message before) or "limit". The count against the reported account goes up
+# in the same transaction and is not lowered when the report ages out: the count is
+# the account's history, kept until the account is erased.
+def save_report(reporter_id: int, reported_id: int, conversation_id: int, message_id: int,
+                content: dict, whole: bool) -> "dict | str":
+    reporter, reported = int(reporter_id), int(reported_id)
+    now = datetime.now(timezone.utc).isoformat()
+    with pooled() as conn:
+        if conn.execute("SELECT 1 FROM anon_reports WHERE reporter_user_id = %s AND message_id = %s",
+                        (reporter, message_id)).fetchone():
+            return "already"
+        today = conn.execute(
+            "SELECT count(*) FROM anon_reports WHERE reporter_user_id = %s AND reported_at >= %s",
+            (reporter, _days_ago(1)),
+        ).fetchone()[0]
+        if today >= REPORTS_PER_DAY:
+            return "limit"
+        row = conn.execute(
+            """
+            INSERT INTO anon_reports (reported_at, conversation_id, reporter_user_id, reported_user_id,
+                                      message_id, whole_conversation, content)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (reporter_user_id, message_id) DO NOTHING
+            RETURNING id
+            """,
+            (now, conversation_id, reporter, reported,
+             message_id, whole, json.dumps(content, ensure_ascii=False)),
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            return "already"
+        conn.execute(
+            """
+            INSERT INTO anon_report_counts (user_id, times_reported, last_reported_at)
+            VALUES (%s, 1, %s)
+            ON CONFLICT (user_id) DO UPDATE SET times_reported = anon_report_counts.times_reported + 1,
+                                                last_reported_at = excluded.last_reported_at
+            """,
+            (reported, now),
+        )
+        conn.commit()
+    return {"id": row[0], "reported_at": now, **report_patterns(reporter_id, reported_id)}
+
+
+# What the operator needs besides the message to judge a report: how often the
+# reported account has been reported in all, and by how many different accounts in
+# the last REPORT_RETENTION_DAYS; how many reports the reporter sent in that time,
+# against how many accounts, and how often they were reported themselves. Somebody
+# reporting everyone they talk to shows here with nothing new stored: the reports
+# already say who sent them.
+def report_patterns(reporter_id: int, reported_id: int) -> dict:
+    reporter, reported = int(reporter_id), int(reported_id)
+    since = _days_ago(REPORT_RETENTION_DAYS)
+    with pooled_read() as conn:
+        counted = dict(conn.execute(
+            "SELECT user_id, times_reported FROM anon_report_counts WHERE user_id = ANY(%s)",
+            ([reporter, reported],),
+        ).fetchall())
+        reporters = conn.execute(
+            "SELECT count(DISTINCT reporter_user_id) FROM anon_reports "
+            "WHERE reported_user_id = %s AND reported_at >= %s",
+            (reported, since),
+        ).fetchone()[0]
+        filed, against = conn.execute(
+            "SELECT count(*), count(DISTINCT reported_user_id) FROM anon_reports "
+            "WHERE reporter_user_id = %s AND reported_at >= %s",
+            (reporter, since),
+        ).fetchone()
+    return {"times_reported": counted.get(reported, 0), "reporters": reporters,
+            "filed": filed, "filed_against": against,
+            "reporter_times_reported": counted.get(reporter, 0)}
+
+
+def _report(row) -> dict:
+    report_id, at, conversation_id, reporter, reported, message_id, whole, content = row
+    return {"id": report_id, "reported_at": at, "conversation_id": conversation_id,
+            "reporter": reporter, "reported": reported, "message_id": message_id,
+            "whole_conversation": bool(whole), "content": content if isinstance(content, dict) else {}}
+
+
+# Newest first, for /reports.
+def list_reports(limit: int = 10) -> list[dict]:
+    with pooled_read() as conn:
+        rows = conn.execute(
+            "SELECT id, reported_at, conversation_id, reporter_user_id, reported_user_id, "
+            "message_id, whole_conversation, content "
+            "FROM anon_reports ORDER BY id DESC LIMIT %s",
+            (limit,),
+        ).fetchall()
+    return [_report(row) for row in rows]
+
+
+# One report, for the bar buttons on its card.
+def get_report(report_id: int) -> "dict | None":
+    with pooled_read() as conn:
+        row = conn.execute(
+            "SELECT id, reported_at, conversation_id, reporter_user_id, reported_user_id, "
+            "message_id, whole_conversation, content "
+            "FROM anon_reports WHERE id = %s",
+            (report_id,),
+        ).fetchone()
+    return _report(row) if row else None
+
+
+# Bars an account from the bot, or lifts the bar; True when something changed.
+# erase_user leaves it: /deletemydata stays open to a barred account, and a bar that
+# erasing lifted would be no bar.
+def set_banned(user_id: int, banned: bool, report_id: "int | None" = None) -> bool:
+    person = int(user_id)
+    with pooled() as conn:
+        if banned:
+            cur = conn.execute(
+                "INSERT INTO anon_bans (user_id, banned_at, report_id) VALUES (%s, %s, %s) "
+                "ON CONFLICT (user_id) DO NOTHING",
+                (person, datetime.now(timezone.utc).isoformat(), report_id),
+            )
+        else:
+            cur = conn.execute("DELETE FROM anon_bans WHERE user_id = %s", (person,))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+# Every barred account, for the check bot.py runs before every update.
+def banned_ids() -> "set[int]":
+    with pooled_read() as conn:
+        return {row[0] for row in conn.execute("SELECT user_id FROM anon_bans").fetchall()}
+
+
+# For /bans: newest bar first.
+def list_bans() -> list[dict]:
+    with pooled_read() as conn:
+        rows = conn.execute(
+            "SELECT user_id, banned_at, report_id FROM anon_bans ORDER BY banned_at DESC"
+        ).fetchall()
+    return [{"user_id": user_id, "banned_at": banned_at, "report_id": report_id}
+            for user_id, banned_at, report_id in rows]
+
+
+# One conversation's messages in one chat, oldest first, as the relay map knows
+# them (rows marked as prompts left out). "The whole conversation" in a report is
+# these, forwarded to the operator from the reporter's own chat, so no more of the
+# conversation is written down than the reported message. Only messages whose relay
+# rows still exist (RELAY_RETENTION_DAYS) can be forwarded.
+def conversation_message_ids(chat_id: int, conversation_id: int) -> list[int]:
+    with pooled_read() as conn:
+        rows = conn.execute(
+            "SELECT message_id FROM anon_relay WHERE chat_id = %s AND conversation_id = %s "
+            "AND NOT is_prompt ORDER BY message_id",
+            (int(chat_id), conversation_id),
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+# Returns how many rows were removed. Safe to run at any time. Reports older than
+# REPORT_RETENTION_DAYS go here too; the counts they added stay.
 #
 # It also archives the conversations it has just taken the last reply
 # anchor from -- see the comment on that statement. Archiving is not a
@@ -1652,6 +1866,9 @@ def prune_old_data() -> int:
             (datetime.now(timezone.utc).isoformat(), RELAY_RETENTION_DAYS),
         )
         archived = cur.rowcount
+        cur = conn.execute("DELETE FROM anon_reports WHERE reported_at < %s",
+                           (_days_ago(REPORT_RETENTION_DAYS),))
+        removed += cur.rowcount
         conn.commit()
     if archived:
         logging.getLogger(__name__).info(
@@ -1703,15 +1920,20 @@ def erase_user(user_id: int) -> int:
             cur = conn.execute("DELETE FROM anon_conversations WHERE id = ANY(%s)", (conversations,))
             removed += cur.rowcount or 0
         # Written out rather than looped, so that no part of a statement here
-        # is assembled at runtime. There are three of them; a loop that built
-        # the WHERE clause saved two lines and cost the guarantee that every
-        # SQL string in this file is visible in this file.
+        # is assembled at runtime. There are five of them; a loop that built
+        # the WHERE clause saved a few lines and cost the guarantee that every
+        # SQL string in this file is visible in this file. Reports go with either
+        # of their two accounts, and the count with the account it counts; a bar
+        # stays (see set_banned).
         for statement, params in (
             ("DELETE FROM anon_follower_state WHERE follower_user_id = %s OR owner_user_id = %s",
              (person, person)),
             ("DELETE FROM anon_blocks WHERE owner_user_id = %s OR follower_user_id = %s",
              (person, person)),
             ("DELETE FROM anon_links WHERE owner_user_id = %s", (person,)),
+            ("DELETE FROM anon_reports WHERE reporter_user_id = %s OR reported_user_id = %s",
+             (person, person)),
+            ("DELETE FROM anon_report_counts WHERE user_id = %s", (person,)),
         ):
             cur = conn.execute(statement, params)
             removed += cur.rowcount or 0
