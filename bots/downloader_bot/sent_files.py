@@ -15,7 +15,8 @@
 #   compute the key of a post they are curious about, and a rotated token makes every old
 #   row unreachable (the sweep deletes them). No new secret to deploy.
 # * the value is the list of (kind, file id) in delivery order, the last time the post was
-#   seen public, and the day it was last used. No user id, chat id, name, link, platform or
+#   seen public, the day it was last used, and for a large file its size, which its price is
+#   counted from (large_files.py). No user id, chat id, name, link, platform or
 #   caption anywhere. /deletemydata has nothing of a person's to delete here.
 # * `form` is "file" when the delivery is lossless (everything went as documents) and "media"
 #   otherwise: Telegram cannot send a video's id as a document, so they are two rows.
@@ -81,7 +82,9 @@ STORE_VERSION = 2
 # several chunks, and an id that is invalid in the second would re-send the first.
 MAX_ITEMS = 10
 
-KINDS = ("video", "photo")
+# "animation" is what Telegram turns a video without sound into (single files only: an album cannot
+# hold one). Until 3.1.0 such a delivery was not stored, and the post was fetched every time.
+KINDS = ("video", "photo", "animation")
 
 
 # The number in the environment, `default` when it is not set, None when it is not a
@@ -141,6 +144,9 @@ _IDENTITIES = (
     ("instagram", re.compile(r"https://www\.instagram\.com/(?:p|reel|tv)/([A-Za-z0-9_-]+)/")),
     ("twitter", re.compile(r"https://x\.com/[^/]+/status/(\d+)")),
     (platforms.UNADVERTISED, re.compile(re.escape(platforms.watch_link("")) + r"([A-Za-z0-9_-]{11})")),
+    ("tiktok", platforms.TIKTOK_POST),
+    ("reddit", platforms.REDDIT_POST),
+    ("reddit", re.compile(r"https://redd\.it/([a-z0-9]+)/?")),
 )
 
 
@@ -148,7 +154,9 @@ _IDENTITIES = (
 # The links arrive cleaned by platforms.canonical_link, which keeps what a fetch needs: an
 # Instagram link stays /p/ or /reel/ as it was shared, an X link keeps the account name. For
 # the store only the post matters. Each pattern reads one shape canonical_link writes; anything
-# else is named by its link, as before.
+# else is named by its link, as before. Since 3.1.0 also a TikTok post under any account name and
+# a Reddit post with any title in its link (or none: redd.it). A share link that only redirects to
+# the post is followed first (platforms.full_link), by bot.py.
 #
 # The post this (canonical) link names, written one way: "instagram:<code>",
 # "twitter:<status id>", the same for the unadvertised site with its video id, or else the link itself. A quality mark the
@@ -220,7 +228,7 @@ def _valid_pairs(pairs) -> bool:
 # alphabet, say) is kept as its text, flagged, rather than refused.
 FORMAT = 1
 TEXT_ID = 0x80
-_KIND_CODES = {"video": 0, "photo": 1}
+_KIND_CODES = {"video": 0, "photo": 1, "animation": 2}
 _KIND_NAMES = {code: kind for kind, code in _KIND_CODES.items()}
 
 
@@ -301,17 +309,17 @@ def is_fresh(confirmed_at, now=None) -> bool:
 RECENT_MAX = 2048
 RECENT_SECONDS = 600
 
-_recent: "OrderedDict[uuid.UUID, tuple[bytes, datetime, date | None, float]]" = OrderedDict()
+_recent: "OrderedDict[uuid.UUID, tuple[bytes, datetime, date | None, float, int | None]]" = OrderedDict()
 
 
 # ---- The rows this process used lately ----
-# A copy of a database row, kept RECENT_SECONDS: (items bytes, confirmed_at, last_used). Only
+# A copy of a database row, kept RECENT_SECONDS: (items bytes, confirmed_at, last_used, large_bytes). Only
 # this process writes the table in normal running (one DownloaderBot at a time); for the minute
 # two overlap during a redeploy, the worst a stale copy can do is send an id the other one has
 # just dropped, which Telegram refuses, and that path drops the row and downloads as usual.
 #
 # The remembered row for this key, if it is recent enough; None to ask the database.
-def recall(key) -> "tuple[bytes, datetime, date | None] | None":
+def recall(key) -> "tuple[bytes, datetime, date | None, int | None] | None":
     entry = _recent.get(key)
     if entry is None:
         return None
@@ -319,11 +327,12 @@ def recall(key) -> "tuple[bytes, datetime, date | None] | None":
         del _recent[key]
         return None
     _recent.move_to_end(key)
-    return entry[0], entry[1], entry[2]
+    return entry[0], entry[1], entry[2], entry[4]
 
 
-def remember(key, items: bytes, confirmed_at: datetime, last_used: "date | None") -> None:
-    _recent[key] = (bytes(items), confirmed_at, last_used, _monotonic())
+def remember(key, items: bytes, confirmed_at: datetime, last_used: "date | None",
+             large_bytes: "int | None" = None) -> None:
+    _recent[key] = (bytes(items), confirmed_at, last_used, _monotonic(), large_bytes)
     _recent.move_to_end(key)
     while len(_recent) > RECENT_MAX:
         _recent.popitem(last=False)
@@ -348,7 +357,7 @@ def used_today(key) -> bool:
 def note_used(key, confirmed_at: "datetime | None" = None) -> None:
     entry = _recent.get(key)
     if entry is not None:
-        _recent[key] = (entry[0], confirmed_at or entry[1], _clock().date(), entry[3])
+        _recent[key] = (entry[0], confirmed_at or entry[1], _clock().date(), entry[3], entry[4])
 
 
 # What Telegram's refusal of an id says (lowercased). Anything else -- Forbidden (the person

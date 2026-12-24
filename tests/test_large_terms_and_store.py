@@ -1,0 +1,307 @@
+"""3.1.0 (2026-12-24): two free large downloads per person, a stored large file sent again for its
+price, and a file-id store that finds more posts sooner: share links followed to their post, videos
+without sound, and a quick question whether an old post is still there."""
+import asyncio
+import time
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from conftest import connect, load
+from test_quality_picker import FakeLive, context_for, picker, update_for
+from test_refresh_and_large import TIKTOK, large, _cancel_while
+from test_sent_files import VIDEO_ID, db, store
+
+assert picker and large and db and store
+
+DOWNLOADER = "downloader_bot"
+PERSON = 4242
+MB = 1024 * 1024
+
+
+@pytest.fixture()
+def free(large, db, monkeypatch):
+    """The large-download fixture with the free ones on, counted in the real database."""
+    bot, ledger, stored, gate = large
+    db.init_db()
+    with connect() as conn:
+        conn.execute(f"DELETE FROM {db.DB_SCHEMA}.settings")
+        conn.execute(f"DELETE FROM {db.DB_SCHEMA}.large_free_days")
+        conn.commit()
+    monkeypatch.setattr(bot.large_files, "FREE_COUNT", 2)
+    monkeypatch.setattr(bot, "get_large_files_enabled", db.get_large_files_enabled)
+    return SimpleNamespace(bot=bot, db=db, ledger=ledger, stored=stored, gate=gate)
+
+
+def _download(bot, status=None):
+    status = status or FakeLive("")
+    user = update_for().effective_user.id
+    done = asyncio.run(bot._large_download(update_for(), context_for(), status, "en", "tiktok", TIKTOK))
+    return done, status, user
+
+
+def test_the_first_two_are_free_without_a_switch_then_the_switch_is_offered(free):
+    bot, db = free.bot, free.db
+    done, status, user = _download(bot)
+    assert done and free.ledger == [] and "sent free" in status.text and status.text.endswith("left: 1.")
+    done, status, _ = _download(bot)
+    assert done and status.text.endswith("left: 0.")
+    done, status, _ = _download(bot)
+    assert not done and "Switch on large files" in status.text and free.ledger == []
+    assert db.free_large_left(user, 2) == 0 and db.free_large_mb_today() == 2
+    # Switched on, the third costs its price.
+    db.set_large_files_enabled(user, True)
+    done, status, _ = _download(bot)
+    assert done and free.ledger == [(-19, "spend", "large download, 1 MB")]
+
+
+def test_one_that_is_not_delivered_is_not_used_up(free, monkeypatch):
+    bot, db = free.bot, free.db
+
+    async def broken(*_a, **_k):
+        raise RuntimeError("no")
+
+    sender = bot._send_large
+    monkeypatch.setattr(bot, "_send_large", broken)
+    done, status, user = _download(bot)
+    assert not done and "still there" in status.text and db.free_large_left(user, 2) == 2
+    monkeypatch.setattr(bot, "_send_large", sender)
+    for where in ("fetch", "send"):
+        free.gate.update(fetch=None, send=None, at=None)
+        status, out = _cancel_while(bot, where, free.gate)
+        assert out["result"] is False and "Nothing was charged" in status.text
+        assert db.free_large_left(user, 2) == 2
+    free.gate.update(fetch=None, send=None, at=None)
+    _, out = _cancel_while(bot, "send", free.gate, shutdown=True)
+    assert out["result"] == "cancelled" and db.free_large_left(user, 2) == 2 and free.ledger == []
+
+
+def test_the_days_limit_leaves_the_free_ones_for_another_day(free, monkeypatch):
+    bot, db = free.bot, free.db
+    monkeypatch.setattr(bot.large_files, "FREE_DAY_MB", 100)
+    db.add_free_large_mb(60)
+    db.add_free_large_mb(40)
+    done, status, user = _download(bot)
+    assert not done and "used up" in status.text and "Switch on" in status.text
+    assert db.free_large_left(user, 2) == 2
+
+
+def test_two_at_once_cannot_both_be_the_last(free):
+    db = free.db
+    assert [db.take_free_large(PERSON, 2) for _ in range(3)] == [1, 0, None]
+    db.give_back_free_large(PERSON)
+    assert db.take_free_large(PERSON, 2) == 0
+    assert db.take_free_large(PERSON, 0) is None
+
+
+# ── a stored large file ──────────────────────────────────────────────────────
+
+@pytest.fixture()
+def again(free, store, monkeypatch):
+    bot, db = free.bot, free.db
+    store.configure("123456:test-token")
+    sent = []
+
+    async def send_media(update, context, items, lang, **kwargs):
+        sent.append((items[0][0].file_id, kwargs["lossless"]))
+
+    monkeypatch.setattr(bot, "_send_media", send_media)
+    monkeypatch.setattr(bot, "get_lossless_enabled", lambda user_id: False)
+    db.sent_files_put(store.post_key("tiktok", TIKTOK, False), store.encode_items([("video", VIDEO_ID)]), 397 * MB)
+
+    def run():
+        status = FakeLive("")
+        done = asyncio.run(bot._resend_by_file_id(update_for(), context_for(), "en", status, "tiktok", TIKTOK, None))
+        return done, status
+
+    return SimpleNamespace(run=run, sent=sent, **vars(free))
+
+
+def test_a_stored_large_file_costs_its_price_or_a_free_one(again):
+    user = update_for().effective_user.id
+    again.db.set_large_files_enabled(user, True)
+    done, status = again.run()
+    assert done is True and again.ledger == [] and "397 MB, sent free" in status.text
+    assert again.db.free_large_mb_today() == 0, "nothing was fetched, so the day's limit is untouched"
+    again.run()
+    done, status = again.run()
+    assert done is True and again.ledger == [(-19, "spend", "large download, 397 MB")]
+    assert "⚡19 for it" in status.text and len(again.sent) == 3
+
+
+def test_a_stored_large_file_is_refused_like_a_new_one(again):
+    again.db.take_free_large(update_for().effective_user.id, 2)
+    again.db.take_free_large(update_for().effective_user.id, 2)
+    done, status = again.run()
+    assert done is False and "Switch on large files" in status.text and again.sent == []
+
+
+def test_a_send_that_fails_gives_the_price_back(again, monkeypatch):
+    from telegram.error import BadRequest, Forbidden
+    user = update_for().effective_user.id
+    again.db.set_large_files_enabled(user, True)
+
+    async def blocked(*_a, **_k):
+        raise Forbidden("blocked")
+
+    monkeypatch.setattr(again.bot, "_send_media", blocked)
+    assert again.run()[0] is False and again.db.free_large_left(user, 2) == 2
+    monkeypatch.setattr(again.bot.large_files, "FREE_COUNT", 0)
+    assert again.run()[0] is False
+    assert [row[0] for row in again.ledger] == [-19, 19]
+
+    async def refused(*_a, **_k):
+        raise BadRequest("Wrong file identifier")
+
+    monkeypatch.setattr(again.bot, "_send_media", refused)
+    assert again.run()[0] is None, "the post is fetched as usual"
+    assert [row[0] for row in again.ledger] == [-19, 19, -19, 19]
+
+
+def test_somebody_who_gets_files_uncompressed_finds_the_stored_large_video(again, monkeypatch):
+    monkeypatch.setattr(again.bot, "get_lossless_enabled", lambda user_id: True)
+    assert again.run()[0] is True and again.sent == [(VIDEO_ID, False)]
+
+
+# ── what the store finds ─────────────────────────────────────────────────────
+
+def test_one_post_is_one_row_whatever_its_link(store):
+    key = lambda platform, url: store.post_key(platform, url, False)  # noqa: E731
+    assert key("tiktok", "https://www.tiktok.com/@a/video/123") == key("tiktok", "https://www.tiktok.com/@b.c/video/123")
+    assert key("tiktok", "https://www.tiktok.com/@a/video/123") != key("tiktok", "https://www.tiktok.com/@a/video/124")
+    posts = ["https://www.reddit.com/r/aww/comments/90bu6w/a_title/", "https://www.reddit.com/r/aww/comments/90bu6w",
+             "https://redd.it/90bu6w"]
+    assert len({key("reddit", post) for post in posts}) == 1
+    assert key("reddit", posts[0]) != key("reddit", posts[0] + "#q720")
+
+
+@pytest.fixture()
+def web(monkeypatch):
+    platforms = load(DOWNLOADER, "platforms")
+    asked, answers = [], {}
+
+    def answer(request):
+        asked.append(str(request.url))
+        to = answers.get(str(request.url))
+        if isinstance(to, Exception):
+            raise to
+        return httpx.Response(302, headers={"location": to}) if to else httpx.Response(200, text="a page")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer), follow_redirects=True)
+    monkeypatch.setattr(platforms, "client", lambda: client)
+    return SimpleNamespace(link=lambda platform, url: asyncio.run(platforms.full_link(platform, url)),
+                           asked=asked, answers=answers)
+
+
+def test_a_share_link_is_followed_to_its_post(web):
+    web.answers.update({
+        "https://vt.tiktok.com/ZSabc/": "https://www.tiktok.com/@name/video/77?_r=1&_t=x",
+        "https://pin.it/abc": "https://api.pinterest.com/url_shortener/abc/redirect/",
+        "https://api.pinterest.com/url_shortener/abc/redirect/": "https://www.pinterest.com/pin/55/sent/?invite_code=1",
+        "https://www.reddit.com/r/aww/s/Xy": "https://www.reddit.com/r/aww/comments/90bu6w/a_title/?share_id=1"})
+    assert web.link("tiktok", "https://vt.tiktok.com/ZSabc/") == "https://www.tiktok.com/@name/video/77"
+    assert web.asked == ["https://vt.tiktok.com/ZSabc/"], "the post's own page is not fetched"
+    assert web.link("pinterest", "https://pin.it/abc") == "https://www.pinterest.com/pin/55/"
+    assert web.link("reddit", "https://www.reddit.com/r/aww/s/Xy").startswith(
+        "https://www.reddit.com/r/aww/comments/90bu6w/")
+
+
+def test_a_share_link_that_leads_nowhere_stays_as_sent(web):
+    dead, away, slow = "https://vt.tiktok.com/dead/", "https://vt.tiktok.com/away/", "https://vt.tiktok.com/slow/"
+    web.answers.update({dead: "https://www.tiktok.com/?_r=1", away: "https://elsewhere.example/@a/video/1",
+                        slow: httpx.ConnectTimeout("no")})
+    for link in (dead, away, slow, TIKTOK):
+        assert web.link("tiktok", link) == link
+    assert not any("elsewhere" in url for url in web.asked) and TIKTOK not in web.asked
+
+
+def test_a_video_without_sound_is_stored_and_sent_as_an_animation(store):
+    bot = load(DOWNLOADER, "bot")
+    silent = SimpleNamespace(video=None, animation=SimpleNamespace(file_id=VIDEO_ID),
+                             document=SimpleNamespace(file_id="the same file, as Telegram repeats it"))
+    update, sent = update_for(), []
+
+    async def reply(source, **_k):
+        sent.append(source)
+        return silent
+
+    update.effective_message.reply_animation = reply
+    items = store.encode_items([("animation", VIDEO_ID)])
+    file, = store.stored_files(store.decode_items(items))
+    assert asyncio.run(bot._send_media(update, context_for(), [(file, None)], "en", lossless=False)) == [
+        ("animation", VIDEO_ID)]
+    assert sent == [VIDEO_ID]
+    assert bot._file_id_of(silent, "video", False) == VIDEO_ID
+
+
+# ── is the post still there? ─────────────────────────────────────────────────
+
+@pytest.fixture()
+def routes(monkeypatch):
+    resolvers = load(DOWNLOADER, "resolvers")
+    asked = []
+
+    def route(name, after=0.0, found=True, kind=None, skip=()):
+        async def ask(url):
+            asked.append(name)
+            await asyncio.sleep(after)
+            if kind:
+                raise resolvers.ProviderFailed("no", kind, skip=skip)
+            return resolvers.Resolved("x", name, [resolvers.MediaItem("video")] if found else [])
+        return name, ask
+
+    def run(*chain, platform="tiktok"):
+        asked.clear()
+        monkeypatch.setattr(resolvers, "PROVIDERS", {platform: list(chain)})
+        return asyncio.run(resolvers.lookup(platform, TIKTOK))
+
+    monkeypatch.setattr(resolvers, "LOOKUP_HEAD_START_S", 0.05)
+    return SimpleNamespace(route=route, run=run, asked=asked, resolvers=resolvers)
+
+
+def test_a_slow_route_does_not_hold_up_the_next(routes):
+    started = time.monotonic()
+    assert routes.run(routes.route("slow", after=5), routes.route("quick")) == "present"
+    assert time.monotonic() - started < 2 and routes.asked == ["slow", "quick"]
+    assert routes.run(routes.route("quick"), routes.route("never")) == "present" and routes.asked == ["quick"]
+
+
+def test_missing_needs_every_route_to_say_so(routes):
+    gone, broken = routes.route("a", kind="missing"), routes.route("b", kind="error")
+    assert routes.run(gone, routes.route("c", found=False)) == "missing"
+    assert routes.run(gone, broken) == "unknown"
+    assert routes.run(gone, routes.route("late", after=0.1, kind="missing")) == "missing"
+    assert routes.run(routes.route("ytdlp:tiktok")) == "unknown" and routes.asked == []
+    assert routes.run(routes.route("d", kind="error", skip=("e",)), routes.route("e")) == "unknown"
+    assert routes.asked == ["d"], "a route that another one rules out is not asked"
+
+
+def test_the_embed_service_answers_first_where_it_can(routes, monkeypatch):
+    code = {"now": 200}
+
+    async def page(method, url, **_k):
+        assert url.startswith("https://publish.x.com/oembed")
+        return SimpleNamespace(status_code=code["now"])
+
+    monkeypatch.setattr(routes.resolvers, "_page", page)
+    assert routes.run(routes.route("a"), platform="twitter") == "present" and routes.asked == []
+    code["now"] = 404
+    assert routes.run(routes.route("a", kind="missing"), platform="twitter") == "missing"
+    assert routes.asked == ["a"], "its no is not enough: the routes are asked"
+
+
+def test_a_post_just_read_is_not_asked_about(again, monkeypatch, store):
+    async def never(*_a):
+        raise AssertionError("asked")
+
+    monkeypatch.setattr(again.bot.resolvers, "lookup", never)
+    key = store.post_key("tiktok", TIKTOK, False)
+    with connect() as conn:
+        conn.execute(f"UPDATE {again.db.DB_SCHEMA}.sent_files SET confirmed_at = %s WHERE post_key = %s",
+                     (datetime.now(timezone.utc) - timedelta(days=4), key))
+        conn.commit()
+    store.forget_all()
+    assert asyncio.run(again.bot._resend_by_file_id(update_for(), context_for(), "en", FakeLive(""), "tiktok",
+                                                    TIKTOK, None, seen_public=True)) is True

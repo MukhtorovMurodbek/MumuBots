@@ -322,6 +322,12 @@ def init_db(dsn: str = DATABASE_URL) -> None:
         # nobody spends credit without having said yes (large_files.py).
         if _column(conn, "settings", "large_files_enabled") is None:
             conn.execute("ALTER TABLE settings ADD COLUMN IF NOT EXISTS large_files_enabled INTEGER NOT NULL DEFAULT 0")
+        # How many of the free large downloads this person has used (3.1.0, large_files.FREE_COUNT).
+        if _column(conn, "settings", "large_free_used") is None:
+            conn.execute("ALTER TABLE settings ADD COLUMN IF NOT EXISTS large_free_used INTEGER NOT NULL DEFAULT 0")
+        # Megabytes fetched for everybody's free large downloads, by UTC day: the day's limit
+        # (large_files.FREE_DAY_MB). Nothing about who.
+        conn.execute("CREATE TABLE IF NOT EXISTS large_free_days (day DATE PRIMARY KEY, mb BIGINT NOT NULL)")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS star_transactions (
@@ -450,6 +456,10 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             ) WITH (fillfactor = 90)
             """
         )
+        # A large file's size in bytes (3.1.0): what its price is counted from when it is sent again.
+        # NULL: an ordinary delivery, free.
+        if _column(conn, "sent_files", "large_bytes") is None:
+            conn.execute("ALTER TABLE sent_files ADD COLUMN IF NOT EXISTS large_bytes BIGINT")
         # When a post was last fetched again with /refresh (since 3.1.0,
         # 2026-12-18), so that it is refetched at most once a day, whoever asks.
         # The key is a keyed hash of the post (sent_files.refresh_key), as in
@@ -692,6 +702,57 @@ def set_large_files_enabled(user_id: int, enabled: bool) -> None:
             ON CONFLICT (user_id) DO UPDATE SET large_files_enabled = excluded.large_files_enabled
             """,
             (user_id, int(enabled)),
+        )
+        conn.commit()
+
+
+# ---- Free large downloads (3.1.0) ----
+# Take one of this person's `limit` free large downloads: how many are left after it, or None when
+# there is none. Taken before the fetch, so two at once cannot both be the last one, and given back
+# (give_back_free_large) when nothing was delivered.
+def take_free_large(user_id: int, limit: int) -> "int | None":
+    if limit <= 0:
+        return None
+    with pooled() as conn:
+        row = conn.execute(
+            """
+            INSERT INTO settings (user_id, large_free_used) VALUES (%s, 1)
+            ON CONFLICT (user_id) DO UPDATE SET large_free_used = settings.large_free_used + 1
+                WHERE settings.large_free_used < %s
+            RETURNING large_free_used
+            """,
+            (user_id, limit),
+        ).fetchone()
+        conn.commit()
+    return limit - row[0] if row else None
+
+
+def give_back_free_large(user_id: int) -> None:
+    with pooled() as conn:
+        conn.execute("UPDATE settings SET large_free_used = greatest(0, large_free_used - 1) WHERE user_id = %s",
+                     (user_id,))
+        conn.commit()
+
+
+def free_large_left(user_id: int, limit: int) -> int:
+    with pooled_read() as conn:
+        row = conn.execute("SELECT large_free_used FROM settings WHERE user_id = %s", (user_id,)).fetchone()
+    return max(0, limit - (row[0] if row else 0))
+
+
+# Megabytes of free large downloads fetched today (UTC), for everybody together.
+def free_large_mb_today() -> int:
+    with pooled_read() as conn:
+        row = conn.execute("SELECT mb FROM large_free_days WHERE day = (now() AT TIME ZONE 'UTC')::date").fetchone()
+    return int(row[0]) if row else 0
+
+
+def add_free_large_mb(mb: int) -> None:
+    with pooled() as conn:
+        conn.execute(
+            "INSERT INTO large_free_days (day, mb) VALUES ((now() AT TIME ZONE 'UTC')::date, %s) "
+            "ON CONFLICT (day) DO UPDATE SET mb = large_free_days.mb + EXCLUDED.mb",
+            (mb,),
         )
         conn.commit()
 
@@ -1002,16 +1063,16 @@ def _days_from_env(name: str, default: int) -> int:
 SENT_FILES_KEEP_DAYS = _days_from_env("DBOT_FILEID_KEEP_DAYS", 90)
 
 
-# (items bytes, confirmed_at, last_used) of this post's row, or None. `post_key`
+# (items bytes, confirmed_at, last_used, large_bytes) of this post's row, or None. `post_key`
 # is the UUID sent_files.post_key gives. A read: any error is the caller's to treat
 # as "no row".
 def sent_files_get(post_key):
     with pooled_read() as conn:
         row = conn.execute(
-            "SELECT items, confirmed_at, last_used FROM sent_files WHERE post_key = %s",
+            "SELECT items, confirmed_at, last_used, large_bytes FROM sent_files WHERE post_key = %s",
             (post_key,),
         ).fetchone()
-    return (bytes(row[0]), row[1], row[2]) if row else None
+    return (bytes(row[0]), row[1], row[2], row[3]) if row else None
 
 
 # "Today" for the file-id store is the UTC date on both sides: sent_files.py compares what it reads
@@ -1020,18 +1081,19 @@ def sent_files_get(post_key):
 # read as yesterday's, or the other way round.
 #
 # Store a delivery: the ids, seen public now, used today. Replaces what was there.
-def sent_files_put(post_key, items: bytes) -> None:
+def sent_files_put(post_key, items: bytes, large_bytes: "int | None" = None) -> None:
     with pooled() as conn:
         conn.execute(
             """
-            INSERT INTO sent_files (post_key, items, confirmed_at, last_used)
-            VALUES (%s, %s, now(), (now() AT TIME ZONE 'UTC')::date)
+            INSERT INTO sent_files (post_key, items, confirmed_at, last_used, large_bytes)
+            VALUES (%s, %s, now(), (now() AT TIME ZONE 'UTC')::date, %s)
             ON CONFLICT (post_key) DO UPDATE SET
                 items = EXCLUDED.items,
                 confirmed_at = now(),
-                last_used = (now() AT TIME ZONE 'UTC')::date
+                last_used = (now() AT TIME ZONE 'UTC')::date,
+                large_bytes = EXCLUDED.large_bytes
             """,
-            (post_key, items),
+            (post_key, items, large_bytes),
         )
         conn.commit()
 
@@ -1128,6 +1190,8 @@ def prune_old_data() -> int:
             "DELETE FROM refreshed_posts WHERE refreshed_at < now() - make_interval(days => %s)",
             (REFRESH_KEEP_DAYS,),
         )
+        removed += cur.rowcount
+        cur = conn.execute("DELETE FROM large_free_days WHERE day < (now() AT TIME ZONE 'UTC')::date - 31")
         removed += cur.rowcount
         conn.commit()
     return removed

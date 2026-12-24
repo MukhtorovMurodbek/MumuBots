@@ -10,7 +10,9 @@
 # single code path: yt-dlp. They no longer share a code path -- they have
 # separate provider chains with nothing in common -- so they are separate
 # platforms here too.
+import asyncio
 import base64
+import logging
 import math
 import re
 from urllib.parse import parse_qsl, urlsplit
@@ -21,9 +23,11 @@ import net
 # re-exported
 from net import FetchError, client, close_client, fetch_bytes
 
+logger = logging.getLogger(__name__)
+
 __all__ = [
     "FetchError", "client", "close_client", "fetch_bytes",
-    "detect_platform", "canonical_link", "ANY_LINK_RE",
+    "detect_platform", "canonical_link", "full_link", "ANY_LINK_RE",
     "fetch_reddit_post", "reddit_is_media", "reddit_direct_image_url",
     "fetch_tweet_syndication", "UNADVERTISED", "UNADVERTISED_SHORT_HOST",
 ]
@@ -162,6 +166,13 @@ _PIN_HOST = re.compile(
 _PIN_POST = re.compile(r"/pin/(\d+)(?:/|$)")
 
 
+# The canonical link of one TikTok or Reddit post, whose id is in it. sent_files.py names the post
+# by the id, so the account name or the title in the link does not matter.
+TIKTOK_POST = re.compile(r"https://www\.tiktok\.com/@[^/]*/(?:video|photo)/(\d+)/?")
+REDDIT_POST = re.compile(r"https://www\.reddit\.com/r/[^/]+/comments/([a-z0-9]+)(?:/.*)?", re.IGNORECASE)
+_PIN_LINK = re.compile(r"https://www\.pinterest\.com/pin/\d+/")
+
+
 def _trim(text: str) -> str:
     return text.rstrip(_TRAILING_PUNCT)
 
@@ -248,6 +259,52 @@ def canonical_link(platform: str, url: str) -> str:
     try:
         return _canonical(platform, url)
     except Exception:  # noqa: BLE001 - an unreadable link goes through as sent
+        return url
+
+
+# ---- Share links that only redirect to the post (3.1.0) ----
+# TikTok's share button gives vm.tiktok.com/<code> or vt.tiktok.com/<code>, Pinterest's pin.it/<code>,
+# Reddit's app /r/<sub>/s/<code>, and the code is another one each time a post is shared. So the
+# file-id store, which files a post under its link, had a row for each share and found none of the
+# others. Where the link leads is asked once, before the store is: a redirect or two, no page read.
+#
+# Instagram's /share/<code> is not here: it answers with a page, not with a redirect (checked
+# 2026-12-24), so it stays a post of its own. The links its app copies are /reel/<code>/ and /p/<code>/.
+FULL_LINK_TIMEOUT_S = 4.0
+_FULL_LINK_HOPS = 4
+_SHARE_LINKS = {
+    "tiktok": (re.compile(r"https://(?:(?:vm|vt)\.tiktok\.com/[^/]+|www\.tiktok\.com/t/[^/]+)/?"), TIKTOK_POST),
+    "pinterest": (re.compile(r"https://pin\.it/[^/]+/?"), _PIN_LINK),
+    "reddit": (re.compile(r"https://www\.reddit\.com/r/[^/]+/s/[^/]+/?"), REDDIT_POST),
+}
+
+
+async def _follow(platform: str, url: str, post) -> "str | None":
+    for _ in range(_FULL_LINK_HOPS):
+        async with client().stream("GET", url, follow_redirects=False) as response:
+            following = response.next_request
+        if following is None:
+            return None
+        url = str(following.url)
+        link = canonical_link(platform, url)
+        if post.fullmatch(link):
+            return link
+        # Never off the site: a link is only followed to where its own site sends it.
+        if not dict(_PLATFORM_PATTERNS)[platform].match(url):
+            return None
+    return None
+
+
+# The (canonical) link of the post a share link leads to, or the link itself when it is not a share
+# link, does not lead to a post, or does not answer in time. Never raises.
+async def full_link(platform: str, url: str) -> str:
+    share, post = _SHARE_LINKS.get(platform, (None, None))
+    if share is None or not share.fullmatch(url):
+        return url
+    try:
+        return await asyncio.wait_for(_follow(platform, url, post), FULL_LINK_TIMEOUT_S) or url
+    except Exception as exc:  # noqa: BLE001 - the link as sent still works
+        logger.info("A %s share link was not followed (%s)", platform, type(exc).__name__)
         return url
 
 

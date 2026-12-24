@@ -274,7 +274,9 @@ Reddit or X and sends back the media behind it. Everything under
 [Privacy, every bot](#privacy-every-bot) applies. Also held:
 
 - **The caption, quality and large-file settings** that go with the chosen
-  language.
+  language, and how many of the free large downloads have been used. For all
+  of the free ones together, the megabytes fetched each day, which say nothing
+  about who; kept 31 days.
 - **Whether the copyright note is off** in a chat, for a chat where it was
   turned off with `/disclaimer`: the chat, who confirmed it, and when. Removed
   when the note is turned back on, or with `/deletemydata` by the person who
@@ -309,7 +311,8 @@ Reddit or X and sends back the media behind it. Everything under
   bot send the same post again without downloading it. Before re-using one, the
   bot checks at least every 12 hours that the post is still public. References
   nobody uses are deleted after 90 days. A reference is not about anyone: it holds
-  no user id, chat, username, link, platform name or caption, and the scrambled
+  no user id, chat, username, link, platform name or caption (for a large file it
+  holds the size, for the price), and the scrambled
   name cannot be turned back into the link. When `/refresh` has the post fetched
   again, the time of that is kept under the same kind of name for 2 days, so that a
   post is fetched again at most once a day; it holds nothing about anyone either.
@@ -606,13 +609,17 @@ it, by any means, is grounds for being blocked.
 
 **Large files.** A download over 48 MB costs **⚡7 for the first 100 MB and less
 for each 100 MB after (⚡76 for 2000 MB)**.
-The bot fetches one only after large files have been switched on in
+The first two large downloads of each account are free, up to 2000 MB each, with
+nothing to switch on; one that is not delivered does not count. The free ones of all
+accounts together stop for the day once 5 GB have been fetched for them, and go on at
+00:00 UTC. After that
+the bot fetches a large file only once large files have been switched on in
 `/settings` -- they are off until then -- says before it starts that it
 costs credit, and charges only once the file has arrived. A balance that does
 not cover it is charged nothing. A large file that cannot be sent costs
 nothing: its credit goes back, and so does the credit of one stopped with
-`/cancel`. A large file the bot has already sent is sent again free, from the copy
-Telegram keeps, with nothing fetched.
+`/cancel`. A large file the bot has already sent is sent again at once, from the copy
+Telegram keeps, and costs the same.
 
 ## AnonBot terms
 

@@ -124,7 +124,8 @@ def test_store_read_and_marks(db, store):
     key = store.post_key("instagram", "https://www.instagram.com/reel/C0de_1/", False)
     items = store.encode_items([("video", VIDEO_ID)])
     db.sent_files_put(key, items)
-    blob, confirmed_at, last_used = db.sent_files_get(key)
+    blob, confirmed_at, last_used, large_bytes = db.sent_files_get(key)
+    assert large_bytes is None
     assert store.decode_items(blob) == [("video", VIDEO_ID)]
     assert store.is_fresh(confirmed_at) and last_used == _utc_today()
     assert db.sent_files_get(store.post_key("instagram", "https://www.instagram.com/p/Other/", False)) is None
@@ -169,7 +170,7 @@ def test_memory_of_recent_rows(store, monkeypatch):
     key = store.post_key("instagram", "https://www.instagram.com/p/C0de_1/", False)
     stamp = datetime.now(timezone.utc) - timedelta(hours=1)
     store.remember(key, b"\x01", stamp, _utc_today() - timedelta(days=1))
-    assert store.recall(key) == (b"\x01", stamp, _utc_today() - timedelta(days=1))
+    assert store.recall(key) == (b"\x01", stamp, _utc_today() - timedelta(days=1), None)
     assert not store.used_today(key)
     store.note_used(key)
     assert store.used_today(key)

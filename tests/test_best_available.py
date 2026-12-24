@@ -172,7 +172,7 @@ def test_a_paid_best_goes_straight_to_the_large_route(picker, monkeypatch):
     bot, seen = picker
     went = []
 
-    async def large(update, context, status, lang, platform, url):
+    async def large(update, context, status, lang, platform, url, post_url=None):
         went.append(url)
         return True
 
@@ -269,6 +269,7 @@ def test_a_paid_best_that_arrives_small_is_sent_free(picker, resolvers, monkeypa
         return True
 
     monkeypatch.setattr(bot.large_files, "available", lambda chat_id: True)
+    monkeypatch.setattr(bot.large_files, "FREE_COUNT", 0)
     monkeypatch.setattr(bot, "get_large_files_enabled", lambda user_id: True)
     monkeypatch.setattr(bot.family_link, "star_balance", lambda user_id: 10 ** 6)
     monkeypatch.setattr(bot.family_link, "spend_stars", must_not)

@@ -93,6 +93,7 @@ def large(picker, monkeypatch, tmp_path):
     gate = {"fetch": None, "send": None}
 
     async def resolve(platform, url, **_k):
+        path.write_bytes(b"x" * 1024)
         return bot.resolvers.Resolved(platform, "tikwm", [bot.resolvers.MediaItem("video", path=str(path),
                                                                                    filename="x.mp4")])
 
@@ -108,8 +109,8 @@ def large(picker, monkeypatch, tmp_path):
             await gate["send"].wait()
         return None, (False, [("video", "LARGE-ID")])
 
-    async def store(user_id, platform, url, lossless, sent):
-        stored.append((url, lossless, sent))
+    async def store(user_id, platform, url, lossless, sent, large_bytes=None):
+        stored.append((url, lossless, sent, large_bytes))
 
     def spend(user_id, amount, reason, detail):
         ledger.append((-amount, reason, detail))
@@ -122,6 +123,7 @@ def large(picker, monkeypatch, tmp_path):
     monkeypatch.setattr(bot.large_files, "available", lambda chat_id: True)
     monkeypatch.setattr(bot.large_files, "price_for", lambda size: 19)
     monkeypatch.setattr(bot.large_files, "FREE_MAX_MB", 0)
+    monkeypatch.setattr(bot.large_files, "FREE_COUNT", 0)
     monkeypatch.setattr(bot, "get_large_files_enabled", lambda user_id: True)
     monkeypatch.setattr(bot.family_link, "star_balance", lambda user_id: 10 ** 6)
     monkeypatch.setattr(bot.family_link, "spend_stars", spend)
@@ -145,7 +147,7 @@ def test_a_large_delivery_keeps_its_file_id(large):
     status = FakeLive("")
     assert asyncio.run(bot._large_download(update_for(), context_for(), status, "en", "tiktok", TIKTOK))
     assert ledger == [(-19, "spend", "large download, 1 MB")]
-    assert stored == [(TIKTOK, False, [("video", "LARGE-ID")])]
+    assert stored == [(TIKTOK, False, [("video", "LARGE-ID")], 1024)]
     assert bot._large_jobs == {}
 
 

@@ -58,7 +58,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from urllib.parse import parse_qs, urljoin, urlparse, urlsplit
+from urllib.parse import parse_qs, quote, urljoin, urlparse, urlsplit
 
 import httpx
 
@@ -1837,34 +1837,79 @@ async def _resolve(platform: str, url: str) -> Resolved:
 # a rate limit as missing). Anything else -- a timeout, a network error, a mix of
 # answers, or no route left once yt-dlp is left out (Reddit has only yt-dlp) --
 # is "unknown", and the caller then does not trust the stored file ids.
+#
+# Asked quickly (3.1.0; on 2026-12-24 a post sent before took eight seconds to come again, all of it
+# this question): first the site's own embed service, where it can tell a post from no post
+# (_EMBED); then the routes, the next one started when the one before has failed or has been
+# silent for LOOKUP_HEAD_START_S, and the first that finds the post ends it.
+LOOKUP_HEAD_START_S = 2.5
+LOOKUP_EMBED_TIMEOUT_S = 4.0
+# 200 for a public post and an error for anything else, both seen from the server on 2026-12-24.
+# TikTok's says 200 for a post that never existed, Instagram's wants a login, so neither is asked.
+_EMBED = {
+    "twitter": "https://publish.x.com/oembed?omit_script=1&url=",
+    platforms.UNADVERTISED: f"https://www.{platforms.UNADVERTISED}.com/oembed?format=json&url=",
+}
+
+
+# True when the site's embed service knows the post. False says nothing: the routes are asked.
+async def _embeddable(platform: str, url: str) -> bool:
+    service = _EMBED.get(platform)
+    if service is None:
+        return False
+    try:
+        answer = await asyncio.wait_for(
+            _page("GET", service + quote(url, safe=""), timeout=LOOKUP_EMBED_TIMEOUT_S), LOOKUP_EMBED_TIMEOUT_S)
+        return answer.status_code == 200
+    except Exception as exc:
+        logger.info("lookup: the embed service gave no answer for %s (%s)", platform, type(exc).__name__)
+        return False
+
+
+# One route's answer: "present", "missing", or "unknown", and the routes it rules out.
+async def _ask_route(name: str, fn, platform: str, url: str) -> "tuple[str, tuple]":
+    try:
+        found = await asyncio.wait_for(fn(url), timeout=_timeout_for(name))
+    except ProviderFailed as exc:
+        return ("missing" if exc.kind == "missing" else "unknown"), tuple(exc.skip)
+    # a timeout, a network error, a route's own bug: no answer
+    except Exception as exc:
+        logger.info("lookup: route %s gave no answer for %s (%s)", name, platform, type(exc).__name__)
+        return "unknown", ()
+    # a route that returns nothing says what _resolve counts it as
+    return ("present" if found.items else "missing"), ()
+
+
 async def lookup(platform: str, url: str) -> str:
-    asked = said_missing = 0
+    if await _embeddable(platform, url):
+        return "present"
+    waiting = [(name, fn) for name, fn in _ordered(platform) if not name.startswith("ytdlp:")]
+    answers: list[str] = []
     skipped: set[str] = set()
+    running: set = set()
     # the relays that fetch inside the route: the answer, no file
     only_asking = _LOOKUP.set(True)
     try:
-        for name, fn in _ordered(platform):
-            if name.startswith("ytdlp:") or name in skipped:
-                continue
-            asked += 1
-            try:
-                found = await asyncio.wait_for(fn(url), timeout=_timeout_for(name))
-            except ProviderFailed as exc:
-                skipped.update(exc.skip)
-                if exc.kind == "missing":
-                    said_missing += 1
-                continue
-            # a timeout, a network error, a route's own bug: no answer
-            except Exception as exc:
-                logger.info("lookup: route %s gave no answer for %s (%s)", name, platform, type(exc).__name__)
-                continue
-            if found.items:
-                return "present"
-            # a route that returns nothing says what _resolve counts it as
-            said_missing += 1
+        while waiting or running:
+            while waiting and waiting[0][0] in skipped:
+                waiting.pop(0)
+            if waiting:
+                running.add(asyncio.ensure_future(_ask_route(*waiting.pop(0), platform, url)))
+            if not running:
+                break
+            done, running = await asyncio.wait(running, timeout=LOOKUP_HEAD_START_S if waiting else None,
+                                               return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                verdict, skip = task.result()
+                if verdict == "present":
+                    return "present"
+                answers.append(verdict)
+                skipped.update(skip)
     finally:
         _LOOKUP.reset(only_asking)
-    return "missing" if asked and said_missing == asked else "unknown"
+        for task in running:
+            task.cancel()
+    return "missing" if answers and all(answer == "missing" for answer in answers) else "unknown"
 
 
 # ---- Asking every route, on purpose ----
