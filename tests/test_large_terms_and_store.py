@@ -125,6 +125,33 @@ def test_one_cancelled_while_it_is_sent_still_counts_against_the_week(free):
     assert out["result"] is False and db.free_large_mb_this_week() == 1
 
 
+def test_one_over_a_gigabyte_uses_next_weeks_too(free, monkeypatch):
+    bot, db = free.bot, free.db
+    monkeypatch.setattr(bot.large_files, "FREE_COUNT", 1)
+    monkeypatch.setattr(bot.large_files, "FREE_BIG_MB", 0.0001)
+    done, status, user = _download(bot)
+    assert done and "next week's free download too" in status.text and db.free_large_left(user, 1) == 0
+
+    def weeks_on(weeks):
+        with connect() as conn:
+            conn.execute(f"UPDATE {db.DB_SCHEMA}.settings SET large_free_week = large_free_week - {7 * weeks}")
+            conn.commit()
+
+    weeks_on(1)
+    assert db.free_large_left(user, 1) == 0 and db.take_free_large(user, 1) is None
+    weeks_on(1)
+    assert db.free_large_left(user, 1) == 1
+
+    # One that is not delivered gives both back.
+    async def broken(*_a, **_k):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(bot, "_send_large", broken)
+    assert not _download(bot)[0] and db.free_large_left(user, 1) == 1
+    weeks_on(-1)
+    assert db.free_large_left(user, 1) == 1
+
+
 def test_two_at_once_cannot_both_be_the_last(free):
     db = free.db
     assert [db.take_free_large(PERSON, 2) for _ in range(3)] == [1, 0, None]

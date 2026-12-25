@@ -1,6 +1,7 @@
 """3.1.0 (2026-12-25): without a donation a video comes in up to 720p and up to 3 minutes; any donation
 lifts both for good. Over them it is a large download, on a large download's terms."""
 import asyncio
+import dataclasses
 import contextlib
 from types import SimpleNamespace
 
@@ -271,7 +272,10 @@ def test_the_card_marks_what_is_over_them(free, resolvers, monkeypatch):
     monkeypatch.setattr(bot.large_files, "CONFIGURED", True)
     found = resolvers.Choices("A", 60, None, [(720, MB, True), (1080, 2 * MB, True)], MB, (1080, 30, 2 * MB, True))
     card = bot._within_free(found)
-    assert [q[2] for q in card.qualities] == [True, False] and card.best[3] is False and card.audio == MB
+    assert card.qualities == [(720, MB, True)] and card.best[3] is False and card.audio == MB
+    # The relays list no Best: their 1080p is offered as one.
+    relays = bot._within_free(dataclasses.replace(found, best=None))
+    assert relays.qualities == [(720, MB, True)] and relays.best == (1080, 0, 2 * MB, False)
     long = bot._within_free(resolvers.Choices("A", 600, None, [(360, MB, True), (720, MB, True)], MB))
     assert not any(q[2] for q in long.qualities)
     for lang in ("en", "uz", "ru"):

@@ -29,14 +29,15 @@
 # a fetched one (the operator, 2026-12-24: too few people send the same link for a lower price yet;
 # to be lowered as the store fills). /cancel stops one in progress (bot._large_download).
 #
-# FREE_COUNT large downloads a week are free for each person (the operator, 2026-12-25; the day
-# before it was two for good): no switch and no credit needed, any size a large download may have,
-# sent again or fetched. One that is not delivered is not counted. The week starts on Monday at
-# 00:00 UTC, for everybody at once. What bounds the cost is FREE_WEEK_MB, sent in a week for
-# everybody's free ones together: egress is $0.05 a GB and the plan's included usage is already
-# used up by the five services, so 10 GB a week is at most about $2.20 a month on the bill (the
-# last one let in can go up to LARGE_MAX_MB over it). Past it a large download is the paid kind
-# until Monday, and the free ones that are left cannot be used that week.
+# FREE_COUNT large downloads a week are free for each person (the operator, 2026-12-25: one, to fit the
+# $5 a month the plan includes): no switch and no credit needed, any size a large download may have,
+# sent again or fetched. One over FREE_BIG_MB uses next week's free ones as well (the operator: a size
+# "that will use both usages, say a gb video"). One that is not delivered is not counted. The week
+# starts on Monday at 00:00 UTC, for everybody at once. What bounds the cost is FREE_WEEK_MB, sent in a
+# week for everybody's free ones together: egress is $0.05 a GB and the included usage is already used up
+# by the five services, so 3 GB a week is at most about $0.65 a month on the bill (the last one let in can
+# go up to LARGE_MAX_MB over it). Past it a large download is the paid kind until Monday, and the free
+# ones that are left cannot be used that week.
 #
 # The price is shared/pricing.py's rule -- cost plus a markup equal to it while
 # it is small, growing more slowly after -- over what sending the file costs:
@@ -61,9 +62,11 @@ FREE_MAX_MB = int(os.environ.get("DBOT_MAX_DOWNLOAD_MB", "48"))
 # or less if DBOT_LARGE_MAX_MB says so -- never more.
 LARGE_MAX_MB = min(int(os.environ.get("DBOT_LARGE_MAX_MB") or big_files.MTPROTO_MAX_BYTES // MB),
                    big_files.MTPROTO_MAX_BYTES // MB)
-# Free large downloads per person a week, and megabytes a week for everybody's. DBOT_FREE_LARGE=0: none.
-FREE_COUNT = max(0, int(os.environ.get("DBOT_FREE_LARGE") or 2))
-FREE_WEEK_MB = max(0, int(os.environ.get("DBOT_FREE_LARGE_WEEK_MB") or 10240))
+# Free large downloads per person a week, the size over which one uses next week's too, and megabytes a
+# week for everybody's. DBOT_FREE_LARGE=0: none.
+FREE_COUNT = max(0, int(os.environ.get("DBOT_FREE_LARGE") or 1))
+FREE_BIG_MB = max(1, int(os.environ.get("DBOT_FREE_LARGE_BIG_MB") or 1024))
+FREE_WEEK_MB = max(0, int(os.environ.get("DBOT_FREE_LARGE_WEEK_MB") or 3072))
 # What a large download holds besides the sending: a minute of a job's
 # resources covers the fetch and the hand-over, which are mostly waiting.
 RUNNING_SECONDS = 60

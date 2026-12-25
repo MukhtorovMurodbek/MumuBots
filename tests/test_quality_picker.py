@@ -345,6 +345,11 @@ def test_a_tap_counts_once_and_fetches_that_version_and_the_buttons_stay(picker,
 def test_a_paid_quality_is_marked_and_a_tap_on_it_charges_nothing_by_itself(picker, resolvers, monkeypatch):
     bot, seen = picker
     offered(bot, monkeypatch, found_card(resolvers, paid=True))
+
+    async def not_limited(_user_id):
+        return False                    # the card without 1080p is tests/test_free_limits.py's
+
+    monkeypatch.setattr(bot, "_limited", not_limited)
     update, context = update_for(), context_for()
     asyncio.run(bot._offer_choices(update, context, SITE, LINK))
     _, _, kwargs = update.effective_message.calls[-1]

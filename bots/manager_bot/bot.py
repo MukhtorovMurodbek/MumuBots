@@ -689,6 +689,7 @@ STATS_LABELS = {
     "link_site": "Links delivered, by site",
     "link_media": "Media delivered, site:kind",
     "link_extra": "Extras",
+    "link_place": "Links sent, by where",
     "conversion": "Conversions, from>to",
     "sticker": "Stickers added",
     "sticker_pack": "Packs",

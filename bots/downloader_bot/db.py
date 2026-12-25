@@ -710,7 +710,8 @@ def set_large_files_enabled(user_id: int, enabled: bool) -> None:
 
 
 # ---- Free large downloads (3.1.0) ----
-# The Monday this week began on, in UTC: the free ones start again then.
+# The Monday this week began on, in UTC: the free ones start again then. A row can carry next week's Monday
+# (use_next_week_too): its free ones are used up until the week after.
 _THIS_WEEK = "date_trunc('week', now() AT TIME ZONE 'UTC')::date"
 
 
@@ -725,10 +726,10 @@ def take_free_large(user_id: int, limit: int) -> "int | None":
             f"""
             INSERT INTO settings (user_id, large_free_used, large_free_week) VALUES (%s, 1, {_THIS_WEEK})
             ON CONFLICT (user_id) DO UPDATE SET
-                large_free_used = CASE WHEN settings.large_free_week = EXCLUDED.large_free_week
+                large_free_used = CASE WHEN settings.large_free_week >= EXCLUDED.large_free_week
                                        THEN settings.large_free_used + 1 ELSE 1 END,
-                large_free_week = EXCLUDED.large_free_week
-                WHERE settings.large_free_week IS DISTINCT FROM EXCLUDED.large_free_week
+                large_free_week = greatest(settings.large_free_week, EXCLUDED.large_free_week)
+                WHERE settings.large_free_week IS NULL OR settings.large_free_week < EXCLUDED.large_free_week
                    OR settings.large_free_used < %s
             RETURNING large_free_used
             """,
@@ -738,17 +739,28 @@ def take_free_large(user_id: int, limit: int) -> "int | None":
     return limit - row[0] if row else None
 
 
-# One taken before Monday and given back after it changes nothing: the new week has all of them.
+# One free download so large that next week's are used with this week's: none is left until the Monday after
+# next.
+def use_next_week_too(user_id: int, limit: int) -> None:
+    with pooled() as conn:
+        conn.execute(f"UPDATE settings SET large_free_used = %s, large_free_week = {_THIS_WEEK} + 7 "
+                     f"WHERE user_id = %s AND large_free_week = {_THIS_WEEK}", (limit, user_id))
+        conn.commit()
+
+
+# One taken before Monday and given back after it changes nothing: the new week has all of them. One that
+# had used next week's as well gives those back with it.
 def give_back_free_large(user_id: int) -> None:
     with pooled() as conn:
-        conn.execute("UPDATE settings SET large_free_used = greatest(0, large_free_used - 1) "
-                     f"WHERE user_id = %s AND large_free_week = {_THIS_WEEK}", (user_id,))
+        conn.execute(f"UPDATE settings SET large_free_used = greatest(0, large_free_used - 1), "
+                     f"large_free_week = {_THIS_WEEK} "
+                     f"WHERE user_id = %s AND large_free_week >= {_THIS_WEEK}", (user_id,))
         conn.commit()
 
 
 def free_large_left(user_id: int, limit: int) -> int:
     with pooled_read() as conn:
-        row = conn.execute(f"SELECT large_free_used FROM settings WHERE user_id = %s AND large_free_week = {_THIS_WEEK}",
+        row = conn.execute(f"SELECT large_free_used FROM settings WHERE user_id = %s AND large_free_week >= {_THIS_WEEK}",
                            (user_id,)).fetchone()
     return max(0, limit - (row[0] if row else 0))
 

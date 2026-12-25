@@ -115,6 +115,7 @@ from db import (
     get_large_files_enabled,
     set_large_files_enabled,
     take_free_large,
+    use_next_week_too,
     give_back_free_large,
     free_large_left,
     free_large_mb_this_week,
@@ -494,11 +495,12 @@ def build_help_text(lang: str, full: bool = False) -> str:
 # number on a page is read from the module that owns it when the page is shown
 # -- by attribute, never copied -- so a page says what the code does now.
 # "download" is not a command: it is the page for sending a link.
-# " 2 large downloads a week are free...", or nothing when none are.
+# " Free large downloads a week: 1...", or nothing when none are.
 def _large_free_line(lang: str) -> str:
     if not large_files.FREE_COUNT:
         return ""
-    return " " + i18n.t(lang, "large_free_line", count=large_files.FREE_COUNT, max=large_files.LARGE_MAX_MB)
+    return " " + i18n.t(lang, "large_free_line", count=large_files.FREE_COUNT, max=large_files.LARGE_MAX_MB,
+                        big=large_files.FREE_BIG_MB)
 
 
 def _help_large_prices(lang: str, key: str) -> str:
@@ -2684,8 +2686,12 @@ class _LargeTerms:
         self.free, self.left = free, left
         self.mb = self.price = self.after = 0
         self.settled = False
+        # so large that next week's free one went with this week's (_use_next_week)
+        self.two_weeks = False
 
     def receipt(self, lang: str) -> str:
+        if self.free and self.two_weeks:
+            return i18n.t(lang, "large_files_sent_free_big", mb=self.mb, big=large_files.FREE_BIG_MB)
         if self.free:
             return i18n.t(lang, "large_files_sent_free", mb=self.mb, left=self.left)
         return i18n.t(lang, "large_files_charged", mb=self.mb, price=self.price, balance=self.after)
@@ -2702,6 +2708,14 @@ async def _taken(take, *args, undo):
         if took is not None:
             await asyncio.to_thread(undo, took)
         raise
+
+
+# A free one whose size is known now: over FREE_BIG_MB it uses next week's free ones too. _large_undo gives
+# both back.
+async def _use_next_week(user_id: int, terms: "_LargeTerms", size: int) -> None:
+    if size > large_files.FREE_BIG_MB * large_files.MB:
+        await asyncio.to_thread(use_next_week_too, user_id, large_files.FREE_COUNT)
+        terms.two_weeks, terms.left = True, 0
 
 
 # Whether this person can have a large file here, and on what terms; None when not, and they have
@@ -2726,6 +2740,8 @@ async def _large_terms(context, status, lang, chat_id: int, user_id: int,
             if left is not None:
                 terms = _LargeTerms(True, left)
                 terms.mb = mb
+                if size:
+                    await _use_next_week(user_id, terms, size)
                 return terms
         elif await asyncio.to_thread(free_large_left, user_id, large_files.FREE_COUNT):
             week_note = i18n.t(lang, "large_files_free_week") + "\n\n"
@@ -2939,6 +2955,7 @@ async def _large_send_free(update, context, status, lang, platform: str, post_ur
         await asyncio.to_thread(add_free_large_mb, terms.mb)
     except Exception:
         logger.warning("The week's free large downloads could not be counted", exc_info=True)
+    await _use_next_week(user_id, terms, size)
     try:
         await status.set(context.bot, i18n.t(lang, "large_files_sending", mb=terms.mb))
         details, stored = await _send_large(update, context, items, lang, status, as_file=best,
@@ -3370,6 +3387,8 @@ async def _start_link(update: Update, context: ContextTypes.DEFAULT_TYPE, platfo
         picking = platform in resolvers.PICK_PLATFORMS and _GROUP.get() is None and "#" not in url
         if not picking:
             await asyncio.to_thread(record_download, update.effective_user.id, platform)
+        # Where links come from: numbers only, to see what a group's share of the cost is.
+        note_stat("link_place", "private" if _GROUP.get() is None else "group")
 
         async def deliver():
             if platform == "reddit":
@@ -3451,15 +3470,22 @@ def _pick_kb(lang: str, token: str, found: "resolvers.Choices") -> InlineKeyboar
     return InlineKeyboardMarkup(rows)
 
 
-# The card's versions for somebody without a donation (free_limits.py): one over 720p, and every one of a
-# video over 3 minutes, is ⚡ like one over the size limit. The sound alone is no video, and stays as it is.
+# The card for somebody without a donation (free_limits.py): Best available, which over 720p is a large
+# download, then 720p and below (the operator, 2026-12-25: 720p is the default, not a 1080p that uses the
+# free one up). Every version of a video over 3 minutes is ⚡ like one over the size limit. The sound alone
+# is no video, and stays as it is. Where the sharpest version came without a Best (the relays list 1080p at
+# most), it is offered as one, so that something over 720p can still be had.
 def _within_free(found: "resolvers.Choices") -> "resolvers.Choices":
     long = free_limits.too_long(found.duration)
     best = found.best
+    sharper = [each for each in found.qualities if each[0] > free_limits.HEIGHT]
+    if best is None and sharper:
+        quality, size, _ = max(sharper)
+        best = (quality, 0, size, False)
     if best is not None:
         best = (*best[:3], best[3] and best[0] <= free_limits.HEIGHT and not long)
-    qualities = [(quality, size, free and quality <= free_limits.HEIGHT and not long)
-                 for quality, size, free in found.qualities]
+    qualities = [(quality, size, free and not long) for quality, size, free in found.qualities
+                 if quality <= free_limits.HEIGHT]
     if not large_files.CONFIGURED:
         # nothing is sold here, so nothing is offered that could not be had
         qualities = [each for each in qualities if each[2]]

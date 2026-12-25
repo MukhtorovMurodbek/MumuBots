@@ -626,10 +626,11 @@ the terms below, whatever its size. Photos and the sound alone are not limited.
 
 **Large files.** A download over 48 MB costs **⚡7 for the first 100 MB and less
 for each 100 MB after (⚡76 for 2000 MB)**.
-Two large downloads a week are free for each account, up to 2000 MB each, with
-nothing to switch on; one that is not delivered does not count. The week starts on
+One large download a week is free for each account, up to 2000 MB, with
+nothing to switch on; one over 1024 MB uses the next week's too, and one that is not
+delivered does not count. The week starts on
 Monday at 00:00 UTC. The free ones of all accounts together stop for the week once
-10 GB have been sent for them. Beyond the free ones
+3 GB have been sent for them. Beyond the free ones
 the bot fetches a large file only once large files have been switched on in
 `/settings` -- they are off until then -- says before it starts that it
 costs credit, and charges only once the file has arrived. A balance that does
