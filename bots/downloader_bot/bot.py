@@ -74,6 +74,8 @@ from telegram.ext import (
     ApplicationBuilder,
     ApplicationHandlerStop,
     ChatMemberHandler,
+    ChosenInlineResultHandler,
+    InlineQueryHandler,
     CommandHandler,
     MessageHandler,
     CallbackQueryHandler,
@@ -92,6 +94,7 @@ import free_limits
 import groups
 import i18n
 import problems
+import inline
 import lifecycle
 import net
 import platforms
@@ -483,7 +486,7 @@ def _spawn_download(context, update, work, in_flight=None) -> None:
 # buttons under the help, not a line in it.
 def build_help_text(lang: str, full: bool = False) -> str:
     if not full:
-        text = i18n.t(lang, "help_brief").rstrip("\n")
+        text = i18n.t(lang, "help_brief", username=BOT_USERNAME or "this_bot").rstrip("\n")
     else:
         text = i18n.t(lang, "help_text", username=BOT_USERNAME or "this_bot").rstrip("\n")
     blurb = sibling_bots_blurb(BOT_NAME, lang)
@@ -3616,6 +3619,163 @@ async def pick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             _clear_in_flight(key, stamp)
 
 
+# ---------- Inline mode (inline.py says what it is and why it works this way) ----------
+#
+# The post, when it was sent before and may be sent again without asking anybody: as in _resend_by_file_id,
+# a row confirmed within the last hours, and one made within the free limits for whoever they hold for.
+async def _inline_kept(user_id: int, lang: str, platform: str, url: str):
+    if not sent_files.usable(user_id):
+        return None
+    post = await _post_link(platform, url)
+    if await _limited(user_id):
+        post += _FREE_MARK
+    row = await _stored_row(sent_files.post_key(platform, post, False))
+    if row is None or row[3] or not sent_files.is_fresh(row[1]):
+        return None
+    return inline.kept_result(lang, sent_files.decode_items(row[0]), _media_caption(lang, False))
+
+
+async def inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.inline_query
+    user = query.from_user
+    lang = await asyncio.to_thread(shared_features._notice_language, user.id, user.language_code)
+    detected = platforms.detect_platform(query.query)
+    results, button = [], None
+    if detected is None:
+        button = inline.hint(lang, "inline_hint")
+    elif detected[0] in inline.NOT_HERE:
+        button = inline.hint(lang, "inline_not_here")
+    elif not (await asyncio.to_thread(download_allowance, user.id))["allowed"]:
+        button = inline.hint(lang, "inline_limit")
+    else:
+        platform, url = detected
+        kept = None
+        try:
+            kept = await asyncio.wait_for(_inline_kept(user.id, lang, platform, url), inline.LOOK_SECONDS)
+        except Exception as exc:
+            logger.info("Whether a post was sent before could not be read for an inline query (%s)", type(exc).__name__)
+        results = [kept or inline.line_result(lang, url, BOT_USERNAME)]
+    try:
+        await query.answer(results, cache_time=inline.CACHE_SECONDS, is_personal=True, button=button)
+    except BadRequest as exc:
+        # The person typed on, or the answer took too long: there is a newer query.
+        logger.debug("An inline query was not answered (%s)", exc)
+
+
+# A result was picked. The kept one is there already and is only counted; the other is a line to turn into
+# the post. The link comes back with the choice, so nothing is remembered in between.
+async def inline_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chosen = update.chosen_inline_result
+    user, message_id = chosen.from_user, chosen.inline_message_id
+    detected = platforms.detect_platform(chosen.query)
+    if detected is None or detected[0] in inline.NOT_HERE:
+        return
+    platform, url = detected
+    if chosen.result_id == inline.KEPT:
+        await asyncio.to_thread(record_download, user.id, platform)
+        note_job(True)
+        note_stat("link_site", platform)
+        note_stat("link_place", "inline")
+        return
+    if not message_id:
+        return
+    lang = await asyncio.to_thread(shared_features._notice_language, user.id, user.language_code)
+    if (lifecycle.is_paused() or lifecycle.is_draining() or _user_pending.get(user.id, 0) >= MAX_PENDING_PER_USER
+            or not (await asyncio.to_thread(download_allowance, user.id))["allowed"]):
+        await _inline_link_only(context.bot, message_id, url)
+        return
+    await asyncio.to_thread(record_download, user.id, platform)
+    note_stat("link_place", "inline")
+
+    async def work():
+        await _counted_channel_job(_inline_job(context.bot, user.id, lang, message_id, platform, url))
+
+    _spawn_download(context, update, work)
+
+
+# A message sent through inline mode carries its link, and in the bot's own chat, or a group or channel it is
+# in, it also arrives as a message there: without this the post would be fetched and sent a second time
+# (seen on TestBot, 2026-12-25).
+async def own_inline_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    raise ApplicationHandlerStop
+
+
+# What the line becomes when the post could not be had: the link, as the person would have sent it.
+async def _inline_link_only(bot, message_id: str, url: str) -> None:
+    try:
+        await bot.edit_message_text(url, inline_message_id=message_id)
+    except Exception as exc:
+        logger.info("An inline line could not be turned into its link (%s)", type(exc).__name__)
+
+
+async def _inline_job(bot, user_id: int, lang: str, message_id: str, platform: str, url: str) -> None:
+    delivered = False
+    try:
+        delivered = await _inline_fetch(bot, user_id, lang, message_id, platform, url)
+    except (resolvers.NothingWorked, net.FetchError, net.TooLarge) as exc:
+        kind = getattr(exc, "kind", None)
+        logger.info("An inline link stays a link: %s, %s (%s)", platform, type(exc).__name__, kind)
+        if kind not in ("missing", "too_big", "too_long") and not isinstance(exc, net.TooLarge):
+            note_job(False)
+    except Exception:
+        note_job(False)
+        logger.exception("An inline download failed")
+    finally:
+        # A shutdown in the middle too: "Downloading…" must not stay for good in somebody's chat.
+        if not delivered:
+            await asyncio.shield(_inline_link_only(bot, message_id, url))
+
+
+# Fetch the first file of the post, upload it to the store chat, put it into the line. Whether it is there.
+async def _inline_fetch(bot, user_id: int, lang: str, message_id: str, platform: str, url: str) -> bool:
+    store = inline.store_chat(ADMIN_IDS)
+    if store is None:
+        logger.warning("Inline mode has no chat to upload to: set DBOT_INLINE_CHAT")
+        return False
+    limited = await _limited(user_id)
+    path = None
+    async with _user_slot(user_id), _slots():
+        if not _disk_room(video.MAX_DOWNLOAD_MB):
+            return False
+        held = _hold_disk(video.MAX_DOWNLOAD_MB)
+        try:
+            resolved = await resolvers.resolve(platform, url, **({"free": True} if limited else {}))
+            item, count = resolved.items[0], len(resolved.items)
+            path = await resolvers.download(item)
+            if limited and await _too_long_here([item], [path]):
+                return False
+            caption = _media_caption(lang, False)
+            if count > 1:
+                caption += "\n\n" + html.escape(i18n.t(lang, "inline_album", count=count, username=BOT_USERNAME))
+            shape = await _video_shape(path, video.ProbeRun()) if item.kind == "video" else {}
+            common = {"disable_notification": True, "read_timeout": 120, "write_timeout": 120}
+            with open(path, "rb") as handle:
+                sent = (await bot.send_video(store, handle, supports_streaming=True, **shape, **common)
+                        if item.kind == "video" else await bot.send_photo(store, handle, **common))
+            try:
+                file_id = _file_id_of(sent, item.kind, False)
+                if file_id is None:
+                    return False
+                # A video without sound is an animation to Telegram.
+                kind = "animation" if item.kind == "video" and getattr(sent, "video", None) is None else item.kind
+                await bot.edit_message_media(inline.media(kind, file_id, caption), inline_message_id=message_id)
+            finally:
+                try:
+                    await asyncio.shield(bot.delete_message(store, sent.message_id))
+                except Exception as exc:
+                    logger.warning("An inline upload could not be deleted from the store chat (%s)", type(exc).__name__)
+            note_job(True)
+            note_stat("link_site", platform)
+            note_stat("link_media", f"{platform}:{item.kind}")
+            if count == 1:
+                post = await _post_link(platform, url) + (_FREE_MARK if limited else "")
+                await _store_sent_files(user_id, platform, post, False, [(kind, file_id)])
+            return True
+        finally:
+            resources.release_disk(held)
+            _remove_files([path] if path else [])
+
+
 GROUP_TYPES = ("group", "supergroup")
 GROUP_COMMANDS = [
     BotCommand("settings", "What gets downloaded here, and how"),
@@ -3906,7 +4066,7 @@ async def channel_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     raise ApplicationHandlerStop
 
 
-# Channel posts being fetched now: work in progress for the soft stop (lifecycle.usage_here, a work
+# Channel posts and inline messages being fetched now: work in progress for the soft stop (lifecycle.usage_here, a work
 # source registered in main()), which would not see them otherwise -- nobody is behind a channel post
 # to count as active -- and which a stop signal waits for (SIGTERM_WAIT_SECONDS).
 _channel_jobs = 0
@@ -4308,7 +4468,7 @@ def main():
         builder = builder.persistence(state)
     app = builder.build()
     lifecycle.install(app, BOT_NAME, ADMIN_IDS)
-    lifecycle.add_work_source("channel post(s)", lambda: _channel_jobs)
+    lifecycle.add_work_source("channel post(s) or inline message(s)", lambda: _channel_jobs)
     app.add_error_handler(error_handler)
     attach_problem_reports(app)
     # ---- the handlers that run before everything else ----
@@ -4318,10 +4478,12 @@ def main():
     # Update, so it matches every update there is -- which meant that for as
     # long as these shared a group, it won every time and nothing else here
     # ever ran. Separate groups, in the order they have to happen in.
+    app.add_handler(MessageHandler(filters.ViaBot(username=BOT_USERNAME), own_inline_message), group=-5)
     app.add_handler(TypeHandler(Update, track_activity), group=-4)
     # Counted first, then throttled: somebody who floods is still somebody
     # who was here, and /status is supposed to say so.
-    attach_flood_gate(app, ADMIN_IDS)
+    # Not inline queries: one comes with every letter typed after the bot's name.
+    attach_flood_gate(app, ADMIN_IDS, exempt=lambda update: update.inline_query is not None)
     # The 220 ⚡ gift: /gift and the offer's button claim it, and the first message
     # while it is open gets the offer (see attach_promo_claim). Its own group, after the flood gate's.
     attach_promo_claim(app)
@@ -4343,6 +4505,9 @@ def main():
     app.add_handler(CallbackQueryHandler(group_settings_callback, pattern="^" + groups.PREFIX))
     app.add_handler(CallbackQueryHandler(channel_settings_callback, pattern="^" + channels.PREFIX))
     app.add_handler(CallbackQueryHandler(pick_callback, pattern="^" + PICK_PREFIX))
+    if inline.ENABLED:
+        app.add_handler(InlineQueryHandler(inline_query))
+        app.add_handler(ChosenInlineResultHandler(inline_chosen))
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
@@ -4433,7 +4598,7 @@ def main():
     app.run_polling(**lifecycle.polling_kwargs(
         timeout=POLL_TIMEOUT,
         allowed_updates=[Update.MESSAGE, Update.CALLBACK_QUERY, Update.PRE_CHECKOUT_QUERY,
-                         Update.MY_CHAT_MEMBER],
+                         Update.MY_CHAT_MEMBER, Update.INLINE_QUERY, Update.CHOSEN_INLINE_RESULT],
     ))
 
 

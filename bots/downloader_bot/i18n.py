@@ -199,7 +199,7 @@ STRINGS = {
         "cancel_button_feedback": "💬 Feedback",
         "cancel_item_feedback": "the feedback asked for",
         "help_brief": (
-            "How it works:\n\n• Paste a link and what's behind it comes back — no command needed. Instagram, TikTok, X, Pinterest and Reddit.\n• /settings: the caption, the file quality, and large files (over 48 MB, for ⚡ credit).\n• Ideas or problems: /feedback\n\nMain commands: /settings · /balance · /cancel\nEvery command: the full guide, below or /fullhelp.\n\n"
+            "How it works:\n\n• Paste a link and what's behind it comes back — no command needed. Instagram, TikTok, X, Pinterest and Reddit.\n• In any other chat, or under a channel's post: type @{username}, a space and the link.\n• /settings: the caption, the file quality, and large files (over 48 MB, for ⚡ credit).\n• Ideas or problems: /feedback\n\nMain commands: /settings · /balance · /cancel\nEvery command: the full guide, below or /fullhelp.\n\n"
         ),
         "help_full_button": "📖 Full guide",
         "help_brief_button": "↩️ Short version",
@@ -225,7 +225,7 @@ STRINGS = {
         "start_greeting": (
             "Hey! Send a link (Instagram, TikTok, Pinterest, Reddit, or Twitter/X) and it gets downloaded right here.\n\n"
         ),
-        "help_text": "Paste a link any time — no command needed:\n  - Instagram: reels, photos, whole carousels\n  - TikTok: videos without the watermark, and photo slideshows\n  - Twitter/X: video and photos, or a picture of a text post\n  - Pinterest: the pin, at full size\n  - Reddit: the media, or a picture of a text post\n\nUnder an album: 📄 PDF puts its photos into one PDF, 🗜 ZIP puts everything into one archive.\n\nFor some videos, a choice of quality comes first, or just the sound.\n\nCommands:\n/settings - caption, quality and large files (over 48 MB, for ⚡)\n/disclaimer - the copyright note under files: see it, or turn it off\n/channels - channels: the video goes into each post with a link\n/caption on|off - the \"via @{username}\" caption\n/lossless on|off - downloads as uncompressed files\n/cancel - stop the current step\n/feedback - write to the operator of these bots (anonymous)\n/donate - help pay for hosting (optional)\n/balance - ⚡ credit\n/paysupport - trouble with a payment\n/en, /uz, /rus - switch language (or /language)\n/privacy - what is kept, and for how long\n/terms - what this bot may be used for\n/deletemydata - delete all stored data\n/start - start over\n/fullhelp - this guide (/help - the short one)\n\n⚠️ Payments are final — Stars are NOT refunded, and ⚡ credit can NOT be withdrawn.\n\n",
+        "help_text": "Paste a link any time — no command needed:\n  - Instagram: reels, photos, whole carousels\n  - TikTok: videos without the watermark, and photo slideshows\n  - Twitter/X: video and photos, or a picture of a text post\n  - Pinterest: the pin, at full size\n  - Reddit: the media, or a picture of a text post\n\nUnder an album: 📄 PDF puts its photos into one PDF, 🗜 ZIP puts everything into one archive.\n\nFor some videos, a choice of quality comes first, or just the sound.\n\nIn any other chat, or in the comments under a channel's post: type @{username}, a space and the link, then tap the result.\n\nCommands:\n/settings - caption, quality and large files (over 48 MB, for ⚡)\n/disclaimer - the copyright note under files: see it, or turn it off\n/channels - channels: the video goes into each post with a link\n/caption on|off - the \"via @{username}\" caption\n/lossless on|off - downloads as uncompressed files\n/cancel - stop the current step\n/feedback - write to the operator of these bots (anonymous)\n/donate - help pay for hosting (optional)\n/balance - ⚡ credit\n/paysupport - trouble with a payment\n/en, /uz, /rus - switch language (or /language)\n/privacy - what is kept, and for how long\n/terms - what this bot may be used for\n/deletemydata - delete all stored data\n/start - start over\n/fullhelp - this guide (/help - the short one)\n\n⚠️ Payments are final — Stars are NOT refunded, and ⚡ credit can NOT be withdrawn.\n\n",
         "caption_state_on": "ON",
         "caption_state_off": "OFF",
         "settings_heading": "⚙️ Settings. Tap any of them to change it.",
@@ -311,6 +311,14 @@ STRINGS = {
         "note_settings_line": "📄 The copyright note under files is {state}.",
         "note_settings_button": "📄 Copyright note",
         "group_cmd_disclaimer": "The copyright note under files (admins)",
+        "inline_hint": "Add a link to a post",
+        "inline_not_here": "This site works only in the bot's own chat",
+        "inline_limit": "The limit is reached for now — more in the bot",
+        "inline_send_title": "⬇️ Send this post here",
+        "inline_send_about": "The link turns into the video or photo in a moment",
+        "inline_kept_about": "Ready: it is sent at once",
+        "inline_fetching": "⏳ Downloading…",
+        "inline_album": "1 of {count}. The whole album: @{username}",
         "quality_choose": "Pick a quality:",
         "quality_choose_or_sound": "Pick a quality, or just the sound:",
         "quality_audio": "🎵 Sound only",
@@ -482,7 +490,7 @@ STRINGS = {
         "cancel_button_feedback": "💬 Fikr-mulohaza",
         "cancel_item_feedback": "so'ralgan fikr-mulohaza",
         "help_brief": (
-            "Bot qanday ishlaydi:\n\n• Havola yuboring — ichidagisi qaytib keladi, buyruq kerak emas. Instagram, TikTok, X, Pinterest va Reddit.\n• /settings: izoh, fayl sifati va katta fayllar (48 MB dan katta, ⚡ evaziga).\n• Taklif yoki muammo: /feedback\n\nAsosiy buyruqlar: /settings · /balance · /cancel\nBarcha buyruqlar: to'liq qo'llanma, pastda yoki /fullhelp.\n\n"
+            "Bot qanday ishlaydi:\n\n• Havola yuboring — ichidagisi qaytib keladi, buyruq kerak emas. Instagram, TikTok, X, Pinterest va Reddit.\n• Boshqa istalgan chatda yoki kanal posti ostida: @{username}, bo'sh joy va havolani yozing.\n• /settings: izoh, fayl sifati va katta fayllar (48 MB dan katta, ⚡ evaziga).\n• Taklif yoki muammo: /feedback\n\nAsosiy buyruqlar: /settings · /balance · /cancel\nBarcha buyruqlar: to'liq qo'llanma, pastda yoki /fullhelp.\n\n"
         ),
         "help_full_button": "📖 To'liq qo'llanma",
         "help_brief_button": "↩️ Qisqa variant",
@@ -507,7 +515,7 @@ STRINGS = {
         "start_greeting": (
             "Salom! Havola yuboring (Instagram, TikTok, Pinterest, Reddit yoki Twitter/X) — u shu yerning o'zida yuklab beriladi.\n\n"
         ),
-        "help_text": "Istalgan vaqt havola yuboring — buyruq kerak emas:\n  - Instagram: reels, rasmlar, butun karusel\n  - TikTok: suv belgisiz video va rasm-slaydlar\n  - Twitter/X: video va rasmlar yoki matnli post rasmi\n  - Pinterest: pin, asl o'lchamda\n  - Reddit: media yoki matnli post rasmi\n\nAlbom ostida: 📄 PDF rasmlarni bitta PDF ga jamlaydi, 🗜 ZIP hammasini bitta arxivga soladi.\n\nBa'zi videolar uchun avval sifat tanlanadi yoki faqat ovozi olinadi.\n\nBuyruqlar:\n/settings - izoh, sifat va katta fayllar (48 MB dan katta, ⚡ evaziga)\n/disclaimer - fayllar ostidagi mualliflik huquqi izohi: ko'rish yoki o'chirish\n/channels - kanallar: havolali har bir postga video qo'yiladi\n/caption on|off - \"via @{username}\" yozuvi\n/lossless on|off - fayllarni siqilmagan holda olish\n/cancel - joriy amalni to'xtatish\n/feedback - botlar operatoriga yozish (anonim)\n/donate - server xarajatlariga yordam (ixtiyoriy)\n/balance - ⚡ kredit\n/paysupport - to'lov bilan muammo\n/en, /uz, /rus - tilni almashtirish (yoki /language)\n/privacy - nimalar saqlanadi\n/terms - botdan nima uchun foydalanish mumkin\n/deletemydata - saqlangan barcha ma'lumotlarni o'chirish\n/start - boshidan boshlash\n/fullhelp - shu qo'llanma (/help - qisqasi)\n\n⚠️ To'lovlar qaytarilmaydi — Stars qaytarilMAYDI, ⚡ kreditni yechib olib BO'LMAYDI.\n\n",
+        "help_text": "Istalgan vaqt havola yuboring — buyruq kerak emas:\n  - Instagram: reels, rasmlar, butun karusel\n  - TikTok: suv belgisiz video va rasm-slaydlar\n  - Twitter/X: video va rasmlar yoki matnli post rasmi\n  - Pinterest: pin, asl o'lchamda\n  - Reddit: media yoki matnli post rasmi\n\nAlbom ostida: 📄 PDF rasmlarni bitta PDF ga jamlaydi, 🗜 ZIP hammasini bitta arxivga soladi.\n\nBa'zi videolar uchun avval sifat tanlanadi yoki faqat ovozi olinadi.\n\nBoshqa istalgan chatda yoki kanal posti ostidagi izohlarda: @{username}, bo'sh joy va havolani yozing, keyin chiqqan natijani bosing.\n\nBuyruqlar:\n/settings - izoh, sifat va katta fayllar (48 MB dan katta, ⚡ evaziga)\n/disclaimer - fayllar ostidagi mualliflik huquqi izohi: ko'rish yoki o'chirish\n/channels - kanallar: havolali har bir postga video qo'yiladi\n/caption on|off - \"via @{username}\" yozuvi\n/lossless on|off - fayllarni siqilmagan holda olish\n/cancel - joriy amalni to'xtatish\n/feedback - botlar operatoriga yozish (anonim)\n/donate - server xarajatlariga yordam (ixtiyoriy)\n/balance - ⚡ kredit\n/paysupport - to'lov bilan muammo\n/en, /uz, /rus - tilni almashtirish (yoki /language)\n/privacy - nimalar saqlanadi\n/terms - botdan nima uchun foydalanish mumkin\n/deletemydata - saqlangan barcha ma'lumotlarni o'chirish\n/start - boshidan boshlash\n/fullhelp - shu qo'llanma (/help - qisqasi)\n\n⚠️ To'lovlar qaytarilmaydi — Stars qaytarilMAYDI, ⚡ kreditni yechib olib BO'LMAYDI.\n\n",
         "caption_state_on": "YONIQ",
         "caption_state_off": "O'CHIQ",
         "settings_heading": "⚙️ Sozlamalar. O'zgartirish uchun bosing.",
@@ -589,6 +597,14 @@ STRINGS = {
         "note_settings_line": "📄 Fayllar ostidagi mualliflik huquqi izohi: {state}.",
         "note_settings_button": "📄 Mualliflik huquqi izohi",
         "group_cmd_disclaimer": "Fayllar ostidagi mualliflik huquqi izohi (adminlar)",
+        "inline_hint": "Post havolasini qo'shing",
+        "inline_not_here": "Bu sayt faqat botning o'z chatida ishlaydi",
+        "inline_limit": "Hozircha chegaraga yetildi — batafsil botda",
+        "inline_send_title": "⬇️ Shu postni bu yerga yuborish",
+        "inline_send_about": "Havola birozdan keyin video yoki rasmga aylanadi",
+        "inline_kept_about": "Tayyor: darhol yuboriladi",
+        "inline_fetching": "⏳ Yuklanmoqda…",
+        "inline_album": "{count} tadan 1-si. Butun albom: @{username}",
         "quality_choose": "Sifatni tanlang:",
         "quality_choose_or_sound": "Sifatni tanlang yoki faqat ovozini oling:",
         "quality_audio": "🎵 Faqat ovoz",
@@ -796,7 +812,7 @@ STRINGS = {
         "cancel_button_feedback": "💬 Отзыв",
         "cancel_item_feedback": "запрошенный отзыв",
         "help_brief": (
-            "Как это устроено:\n\n• Пришлите ссылку — придёт то, что по ней, команда не нужна. Instagram, TikTok, X, Pinterest и Reddit.\n• /settings: подпись, качество файлов и большие файлы (больше 48 МБ, за ⚡).\n• Идеи или проблемы: /feedback\n\nОсновные команды: /settings · /balance · /cancel\nВсе команды: полное руководство, ниже или /fullhelp.\n\n"
+            "Как это устроено:\n\n• Пришлите ссылку — придёт то, что по ней, команда не нужна. Instagram, TikTok, X, Pinterest и Reddit.\n• В любом другом чате или под постом канала: напишите @{username}, пробел и ссылку.\n• /settings: подпись, качество файлов и большие файлы (больше 48 МБ, за ⚡).\n• Идеи или проблемы: /feedback\n\nОсновные команды: /settings · /balance · /cancel\nВсе команды: полное руководство, ниже или /fullhelp.\n\n"
         ),
         "help_full_button": "📖 Полное руководство",
         "help_brief_button": "↩️ Кратко",
@@ -821,7 +837,7 @@ STRINGS = {
         "start_greeting": (
             "Здравствуйте! Пришлите ссылку (Instagram, TikTok, Pinterest, Reddit или Twitter/X) — и всё скачается прямо здесь.\n\n"
         ),
-        "help_text": "Присылайте ссылку в любое время — команда не нужна:\n  - Instagram: reels, фото, карусели целиком\n  - TikTok: видео без водяного знака и фото-слайдшоу\n  - Twitter/X: видео и фото или картинка текстового поста\n  - Pinterest: пин в полном размере\n  - Reddit: медиа или картинка текстового поста\n\nПод альбомом: 📄 PDF собирает фото в один PDF, 🗜 ZIP — всё в один архив.\n\nДля некоторых видео сначала предлагается выбрать качество или взять только звук.\n\nКоманды:\n/settings - подпись, качество и большие файлы (больше 48 МБ, за ⚡)\n/disclaimer - пометка об авторском праве под файлами: посмотреть или отключить\n/channels - каналы: видео вставляется в каждый пост со ссылкой\n/caption on|off - подпись \"via @{username}\"\n/lossless on|off - загрузки несжатыми файлами\n/cancel - остановить текущее действие\n/feedback - написать оператору ботов (анонимно)\n/donate - помочь с хостингом (необязательно)\n/balance - ⚡ кредит\n/paysupport - проблема с оплатой\n/en, /uz, /rus - сменить язык (или /language)\n/privacy - что хранится\n/terms - для чего можно использовать бота\n/deletemydata - удалить все сохранённые данные\n/start - начать сначала\n/fullhelp - это руководство (/help - краткое)\n\n⚠️ Платежи окончательны — Stars НЕ возвращаются, ⚡ кредит НЕЛЬЗЯ вывести.\n\n",
+        "help_text": "Присылайте ссылку в любое время — команда не нужна:\n  - Instagram: reels, фото, карусели целиком\n  - TikTok: видео без водяного знака и фото-слайдшоу\n  - Twitter/X: видео и фото или картинка текстового поста\n  - Pinterest: пин в полном размере\n  - Reddit: медиа или картинка текстового поста\n\nПод альбомом: 📄 PDF собирает фото в один PDF, 🗜 ZIP — всё в один архив.\n\nДля некоторых видео сначала предлагается выбрать качество или взять только звук.\n\nВ любом другом чате или в комментариях под постом канала: напишите @{username}, пробел и ссылку, затем нажмите на результат.\n\nКоманды:\n/settings - подпись, качество и большие файлы (больше 48 МБ, за ⚡)\n/disclaimer - пометка об авторском праве под файлами: посмотреть или отключить\n/channels - каналы: видео вставляется в каждый пост со ссылкой\n/caption on|off - подпись \"via @{username}\"\n/lossless on|off - загрузки несжатыми файлами\n/cancel - остановить текущее действие\n/feedback - написать оператору ботов (анонимно)\n/donate - помочь с хостингом (необязательно)\n/balance - ⚡ кредит\n/paysupport - проблема с оплатой\n/en, /uz, /rus - сменить язык (или /language)\n/privacy - что хранится\n/terms - для чего можно использовать бота\n/deletemydata - удалить все сохранённые данные\n/start - начать сначала\n/fullhelp - это руководство (/help - краткое)\n\n⚠️ Платежи окончательны — Stars НЕ возвращаются, ⚡ кредит НЕЛЬЗЯ вывести.\n\n",
         "caption_state_on": "ВКЛ",
         "caption_state_off": "ВЫКЛ",
         "settings_heading": "⚙️ Настройки. Нажмите, чтобы изменить.",
@@ -907,6 +923,14 @@ STRINGS = {
         "note_settings_line": "📄 Пометка об авторском праве под файлами: {state}.",
         "note_settings_button": "📄 Пометка об авторском праве",
         "group_cmd_disclaimer": "Пометка об авторском праве под файлами (админы)",
+        "inline_hint": "Добавьте ссылку на пост",
+        "inline_not_here": "Этот сайт работает только в чате с ботом",
+        "inline_limit": "Лимит пока исчерпан — подробнее в боте",
+        "inline_send_title": "⬇️ Отправить этот пост сюда",
+        "inline_send_about": "Ссылка скоро превратится в видео или фото",
+        "inline_kept_about": "Готово: отправится сразу",
+        "inline_fetching": "⏳ Скачивание…",
+        "inline_album": "1 из {count}. Весь альбом: @{username}",
         "quality_choose": "Выберите качество:",
         "quality_choose_or_sound": "Выберите качество или только звук:",
         "quality_audio": "🎵 Только звук",

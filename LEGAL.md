@@ -641,6 +641,14 @@ credit already taken stays taken; stopped before the file has arrived, it costs 
 a large file does (⚡7). The bot says so while the download runs. A large file the bot has already sent is sent again at once, from the copy
 Telegram keeps, and costs the same.
 
+**In other chats.** What is typed after the bot's name in any chat is sent to the bot by
+Telegram, letter by letter, so that it can answer; the bot reads it for a link and keeps none
+of it. Telegram does not say which chat it is. When the result is picked, the post is sent
+there in the name of whoever picked it, marked "via" the bot, within the same limits as any
+download. On the way the file passes through a private chat of the operator's, without a
+name, and is deleted there at once. A person answers for what they post this way as for
+anything else they send.
+
 ## AnonBot terms
 
 Everything under [Terms, every bot](#terms-every-bot) applies.

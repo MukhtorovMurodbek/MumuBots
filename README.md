@@ -71,6 +71,7 @@ The rest is the bot's own:
 - `cards.py`: a text post as a picture
 - `groups.py`: what a group's settings are, and how a tap changes them
 - `channels.py`: the same for a channel
+- `inline.py`: inline mode: a post put into any chat by typing the bot's name and its link there
 - `probe.py`: a command-line check of every route against sample links
 
 **AnonBot** (`bots/anon_bot/`, settings prefix `ABOT_`): Anonymous inboxes: a permanent link anyone can write to, and a threaded conversation after that.
