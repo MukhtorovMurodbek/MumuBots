@@ -9,9 +9,8 @@
 #      so with a dozen different people messaging the inbox holder in the same chat,
 #      there is never any doubt about where an answer is going. Exactly one
 #      message is exempt: a guest's opening one, which has nothing above it to
-#      answer. Every incoming message carries a "Reply" button, which explains
-#      the gesture; it is not a second way of sending, and there is no way to
-#      send a message that names nothing.
+#      answer. Every incoming message ends with the line that says how (swipe
+#      to reply), and there is no way to send a message that names nothing.
 #   2. When the inbox holder replies, the answer is delivered as a genuine Telegram reply on
 #      the follower's end too (quoting their own earlier message) -- so it
 #      visibly looks like a real back-and-forth, not a wall of disconnected
@@ -49,6 +48,7 @@
 #           bot's schema in it), SIBLING_BOTS (see shared_features.py)
 import asyncio
 import html
+import json
 import logging
 import os
 import time
@@ -74,7 +74,7 @@ from telegram import (
 # carrying an inbox link opts out.
 NO_PREVIEW = {"link_preview_options": LinkPreviewOptions(is_disabled=True)}
 from telegram.constants import ParseMode
-from telegram.error import BadRequest, Forbidden, TelegramError
+from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 from telegram.ext import (
     ApplicationBuilder,
     ApplicationHandlerStop,
@@ -92,6 +92,7 @@ import family_link
 import i18n
 import lifecycle
 import live_message
+import report_cards
 import shared_features
 from live_message import LiveMessage, edit_in_place
 from anon_logic import (
@@ -102,8 +103,10 @@ from anon_logic import (
     message_allowed,
     new_conversation_allowed,
     pick_reaction,
+    quote,
     reaction_note_allowed,
     relay_content,
+    words_of,
 )
 from db import (
     CONVERSATIONS_PER_PAGE,
@@ -115,6 +118,7 @@ from db import (
     get_report,
     list_bans,
     list_reports,
+    report_patterns,
     save_report,
     set_banned,
     claim_promo_seen,
@@ -401,29 +405,21 @@ def _report_button(conversation_id: int, lang: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(i18n.t(lang, "msgreport_button"), callback_data=f"aq_rep:{conversation_id}")
 
 
-# Under a message arriving in the inbox holder's chat: Reply and Block, and Report
-# on a row of its own (three labels do not fit one row in Uzbek or Russian).
+# Under a message arriving in the inbox holder's chat: Block and Report. A "How to reply" button was
+# here until 3.1.0; the message now ends with the swipe line instead (i18n "swipe_to_reply").
 def _incoming_keyboard(conversation_id: int, lang: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton(i18n.t(lang, "reply_button"), callback_data=f"aq_reply:{conversation_id}"),
-                InlineKeyboardButton(i18n.t(lang, "block_button"), callback_data=f"aq_block:{conversation_id}"),
-            ],
-            [_report_button(conversation_id, lang)],
-        ]
+        [[InlineKeyboardButton(i18n.t(lang, "block_button"), callback_data=f"aq_block:{conversation_id}"),
+          _report_button(conversation_id, lang)]]
     )
 
 
-# Under a message arriving in the GUEST's chat. Reply and Report -- blocking
+# Under a message arriving in the GUEST's chat. Report alone -- blocking
 # is the inbox holder's tool, and a guest who wants out just stops
 # answering. Reporting is both sides' (the operator's answer of 2026-12-11):
 # an inbox holder can harass a guest as easily as the other way round.
 def _follower_keyboard(conversation_id: int, lang: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [[InlineKeyboardButton(i18n.t(lang, "reply_button"), callback_data=f"aq_reply:{conversation_id}"),
-          _report_button(conversation_id, lang)]]
-    )
+    return InlineKeyboardMarkup([[_report_button(conversation_id, lang)]])
 
 
 # Under the line a link tap opens with, for a guest who changes their
@@ -1270,6 +1266,9 @@ def _conversation_arg(query) -> int | None:
     return args[0] if args else None
 
 
+# The "How to reply" button: new messages no longer carry it (since 3.1.0), but it stays under every
+# message delivered before, so the tap is still answered.
+#
 # Works for whichever side tapped it. Both chats now carry relay rows,
 # so a conversation has two legitimate participants and the only question
 # is whether this user is one of them.
@@ -1291,12 +1290,9 @@ async def reply_button_callback(update: Update, context: ContextTypes.DEFAULT_TY
     # now, and it is the one Telegram already gives everybody: reply to the
     # message.
     #
-    # The button stays, and says how. It cannot aim the reply box itself --
-    # nothing except ForceReply can, and ForceReply can only aim at a message
-    # the bot is sending right now, never at an earlier one -- so what is left
-    # for it to do is teach the gesture once to whoever has not met it. That
-    # is worth a button: the alternative is a rule with no visible way to obey
-    # it, which is the shape of every bot people give up on.
+    # The button cannot aim the reply box itself -- nothing except ForceReply
+    # can, and ForceReply can only aim at a message the bot is sending right
+    # now, never at an earlier one -- so it says how.
     await query.answer(i18n.t(lang, "reply_button_hint"), show_alert=True)
 
 
@@ -1367,8 +1363,8 @@ async def unblock_from_list_callback(update: Update, context: ContextTypes.DEFAU
 
 # ---------- reports and bars (2026-12-11) ----------
 # Until then an inbox holder could only block, and a guest could do nothing. A
-# report goes to the operator with the message and both accounts; the reporter is told what is stored before anything is; the
-# operator can bar an account. What is stored, and for how long, is in db.py and
+# report goes to the operator with the message, through ManagerBot, without showing either account; the reporter is
+# told what is stored before anything is; the operator can bar either side. What is stored, and for how long, is in db.py and
 # LEGAL.md. The bar list is read at most this often: every update is checked
 # against it, and a bar that takes half a minute to bite is fine.
 BAR_CACHE_SECONDS = 30.0
@@ -1376,7 +1372,6 @@ _bars: dict = {"at": float("-inf"), "ids": frozenset()}
 # What a barred account can still do: read what is held and the rules, and erase.
 # Payments go through too (bar_gate), so money is never taken without its credit.
 OPEN_TO_BARRED = ("/privacy", "/terms", "/deletemydata")
-REPORT_FORWARD_BATCH = 100
 
 
 async def _barred_ids(fresh: bool = False) -> "frozenset[int]":
@@ -1439,20 +1434,17 @@ def _report_target(user_id: int, chat_id: int, message_id: int) -> "tuple[dict, 
     return "msgreport_own" if other == user_id else (conversation, other)
 
 
-REPORT_MEDIA = ("photo", "video", "animation", "voice", "video_note", "audio", "document", "sticker")
-
-
-# What is stored of the reported message: its kind, its text or caption, and for
-# media Telegram's file id, which lets /reports show it again without anything
+# What is stored of the reported message: its kind, the words in it, and for
+# media Telegram's file id, which lets the report be shown again without anything
 # else stored. Read from the message the bot itself delivered into the reporter's
-# chat, so it is what the reporter saw (with the header the bot put on it).
+# chat, so it is what the reporter saw, without the header and the swipe line.
 def _report_content(message) -> dict:
-    content = {"kind": "text", "text": message.text or message.caption or ""}
-    for kind in REPORT_MEDIA:
+    content = {"kind": "text", "text": words_of(message) or message.text or message.caption or ""}
+    for kind in report_cards.KINDS:
         media = getattr(message, kind, None)
         if media:
-            content["kind"] = kind
-            content["file_id"] = (media[-1] if kind == "photo" else media).file_id
+            media = media[-1] if kind == "photo" else media
+            content.update(kind=kind, file_id=media.file_id)
             break
     return content
 
@@ -1570,7 +1562,10 @@ async def report_choice_callback(update: Update, context: ContextTypes.DEFAULT_T
         await _settle_notice(query, i18n.t(lang, "msgreport_already"))
         return
     await _settle_notice(query, i18n.t(lang, "msgreport_sent"))
-    await _tell_operators(context, saved, conversation, user_id, reported, target, whole, content)
+    ids = await asyncio.to_thread(conversation_message_ids, target.chat.id, conversation["id"]) if whole else []
+    report = await asyncio.to_thread(get_report, saved["id"])
+    if report is not None:
+        await _tell_operators(context, report, ids)
 
 
 async def report_cancel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1580,46 +1575,40 @@ async def report_cancel_callback(update: Update, context: ContextTypes.DEFAULT_T
     await _settle_notice(query, i18n.t(lang, "msgreport_cancelled"))
 
 
-def _account(user_id: int) -> str:
-    return f'<a href="tg://user?id={user_id}">{user_id}</a>'
-
-
 def _when(stamp: str) -> str:
     return (stamp or "")[:16].replace("T", " ")
 
 
-# The operator's card. Telegram ids as tg://user links, since AnonBot keeps no names.
-# The patterns (how often each side reported and was reported) are there so that
-# somebody reporting everyone they talk to stands out without anything more stored.
-# English, like the rest of the operator's output.
-def _report_card(saved: dict, conversation: dict, reporter: int, reported: int, content: dict,
-                 whole: bool, forwarded: int) -> str:
-    side = "the inbox holder" if reported == conversation["owner_user_id"] else "a guest"
-    text = (content.get("text") or "").strip()
-    kind = content.get("kind") or "text"
+def _times(count: int) -> str:
+    return "once" if count == 1 else f"{count} times"
+
+
+# The operator's card, in English like the rest of the operator's output. No account, name or link: the
+# operator bars a side without seeing whose it is (asked for on 2026-12-25; until then the card had
+# both Telegram ids). The patterns (how often each side reported and was reported) are there so that
+# somebody reporting everyone they talk to stands out.
+def _report_card(report: dict, patterns: dict, holder_reported: bool, whole: int) -> str:
+    reported, reporter = ("the inbox holder", "the guest") if holder_reported else ("the guest", "the inbox holder")
+    content = report["content"]
+    kind, text = content.get("kind") or "text", (content.get("text") or "").strip()
     lines = [
-        f"⚠️ <b>AnonBot report #{saved['id']}</b> · {_when(saved['reported_at'])} UTC",
-        f"Reported: {_account(reported)}, {side} in conversation #{conversation['conv_number']}. "
-        f"Reported {saved['times_reported']} time(s) in all; by {saved['reporters']} account(s) "
-        f"in {REPORT_RETENTION_DAYS} days.",
-        f"Reporter: {_account(reporter)}. {saved['filed']} report(s) filed in {REPORT_RETENTION_DAYS} days, "
-        f"against {saved['filed_against']} account(s); reported {saved['reporter_times_reported']} time(s).",
-        f"Message ({kind}): {html.escape(text[:1500])}" if text else f"Message: a {kind} with no text.",
-        (f"The whole conversation follows: {forwarded} message(s), forwarded from the reporter's chat."
-         if whole else "Only this message was reported."),
+        f"⚠️ <b>AnonBot report #{report['id']}</b> · {_when(report['reported_at'])} UTC",
+        f"Reported: {reported}. Reported {_times(patterns['times_reported'])} in all, by "
+        f"{patterns['reporters']} account(s) in {REPORT_RETENTION_DAYS} days.",
+        f"Reporter: {reporter}. {patterns['filed']} report(s) sent in {REPORT_RETENTION_DAYS} days, against "
+        f"{patterns['filed_against']} account(s); reported {_times(patterns['reporter_times_reported'])}.",
     ]
+    if whole:
+        lines.append("The whole conversation follows." if whole <= REPORT_READ_MAX
+                     else f"The newest {REPORT_READ_MAX} messages of the conversation follow.")
+    lines.append("The message:" if kind == "text" else f"The message, a {_kind_name(kind)}:")
+    if text:
+        lines.append(quote(text[:3000]))
     return "\n".join(lines)
 
 
-def _bar_keyboard(report_id: int, barred: "set[str]") -> InlineKeyboardMarkup:
-    rows = []
-    for who, label in (("d", "the reported account"), ("r", "the reporter")):
-        if who in barred:
-            rows.append([InlineKeyboardButton(f"↩️ Lift the bar on {label}",
-                                              callback_data=f"aq_unban:{report_id}:{who}")])
-        else:
-            rows.append([InlineKeyboardButton(f"🚫 Bar {label}", callback_data=f"aq_ban:{report_id}:{who}")])
-    return InlineKeyboardMarkup(rows)
+def _kind_name(kind: str) -> str:
+    return {"video_note": "video message", "voice": "voice message", "audio": "sound file"}.get(kind, kind)
 
 
 async def _bar_state(reporter: int, reported: int, fresh: bool = False) -> "set[str]":
@@ -1627,71 +1616,210 @@ async def _bar_state(reporter: int, reported: int, fresh: bool = False) -> "set[
     return {who for who, person in (("d", reported), ("r", reporter)) if person in barred}
 
 
-# The card with its bar buttons, a copy of the message as the reporter saw it (a
-# photo or voice message shows as itself), and with the whole conversation chosen,
-# its messages forwarded from the reporter's chat in batches of REPORT_FORWARD_BATCH
-# (Telegram's limit for one call). Forwarded, not copied: a forward shows whose side
-# each message came from. The family event goes first, so ManagerBot alerts the
-# operator even when Telegram refuses or times out on the card -- without ids or
-# words, which the events table has no use for. A refusal for one operator is logged
-# and the next is still served; the report is stored either way, and /reports has it.
-async def _tell_operators(context, saved: dict, conversation: dict, reporter: int, reported: int,
-                          target, whole: bool, content: dict) -> None:
+# The card as a part to show (shared/report_cards.py), and the file it carries, if any.
+async def _card_part(report: dict, whole: int = 0) -> "tuple[dict, str | None]":
+    reporter, reported = report["reporter"], report["reported"]
+    patterns = await asyncio.to_thread(report_patterns, reporter, reported)
+    conversation = await asyncio.to_thread(get_conversation, report["conversation_id"]) or {}
+    part = {"report": report["id"], "kind": report["content"].get("kind"),
+            "text": _report_card(report, patterns, reported == conversation.get("owner_user_id"), whole),
+            "barred": sorted(await _bar_state(reporter, reported, True))}
+    return part, report["content"].get("file_id")
+
+
+# ---- the whole conversation ----
+# AnonBot keeps no words, only which messages belong together, and Telegram lets a bot read an earlier
+# message in one way: forwarding it, which hands the forward back whole. So each message is forwarded
+# inside the reporter's own chat, silently, read, and deleted at once. Not into the operator's chat,
+# where it was forwarded until 2026-12-25: a forward names the person who wrote it, and the operator is
+# not to see either side. The newest REPORT_READ_MAX messages; of files, the first REPORT_FILES_MAX.
+REPORT_READ_MAX = 100
+REPORT_FILES_MAX = 10
+REPORT_PAGE_CHARS = 3500
+
+
+async def _read_message(bot, chat_id: int, message_id: int):
+    for _ in range(5):
+        try:
+            seen = await bot.forward_message(chat_id=chat_id, from_chat_id=chat_id, message_id=message_id,
+                                             disable_notification=True)
+            break
+        except RetryAfter as exc:
+            await asyncio.sleep(_seconds(exc.retry_after) + 1)
+        except (BadRequest, Forbidden):
+            # Deleted since, or nothing Telegram forwards.
+            return None
+        except TelegramError:
+            await asyncio.sleep(1)
+    else:
+        return None
+    try:
+        await bot.delete_message(chat_id=chat_id, message_id=seen.message_id)
+    except TelegramError:
+        logger.warning("A message read for a report could not be taken back out of the chat", exc_info=True)
+    return seen
+
+
+def _seconds(value) -> float:
+    return value.total_seconds() if isinstance(value, timedelta) else float(value)
+
+
+# (whether the reporter wrote it, its words, its kind, its file id) or None for a line that is the
+# bot's own (a header above a file, "This chat is anonymous", a bookmark). A message the bot delivered
+# is the other side's; a forward's origin says which of the two it is.
+def _said(message, bot_id: int) -> "tuple[bool, str, str, str | None] | None":
+    sender = getattr(getattr(message, "forward_origin", None), "sender_user", None)
+    own = sender is None or sender.id != bot_id
+    content = _report_content(message)
+    words = (message.text or message.caption or "") if own else words_of(message)
+    if content["kind"] == "text" and not words:
+        return None
+    return own, words, content["kind"], content.get("file_id")
+
+
+# The conversation as parts: a quote per message under the side that wrote it, and each file as itself.
+def _conversation_parts(report_id: int, said: list, holder_reports: bool) -> "list[tuple[dict, str | None]]":
+    parts, lines, room, files, last = [], [], REPORT_PAGE_CHARS, 0, None
+
+    def part(text, kind=None):
+        return {"report": report_id, "text": text, "kind": kind, "barred": None}
+
+    def turn_page():
+        nonlocal lines, room, last
+        if lines:
+            parts.append((part("\n".join(lines)), None))
+        lines, room, last = [], REPORT_PAGE_CHARS, None
+
+    for own, words, kind, file_id in said:
+        name = "Inbox holder" if own == holder_reports else "Guest"
+        if file_id is not None and files < REPORT_FILES_MAX:
+            files += 1
+            turn_page()
+            text = f"<b>{name}</b>, a {_kind_name(kind)}:"
+            parts.append((part(text + ("\n" + quote(words[:REPORT_PAGE_CHARS]) if words else ""), kind), file_id))
+            continue
+        if file_id is not None:
+            words = f"[a {_kind_name(kind)}] {words}".strip()
+        for start in range(0, len(words), REPORT_PAGE_CHARS):
+            piece = words[start:start + REPORT_PAGE_CHARS]
+            if len(piece) + len(name) + 2 > room:
+                turn_page()
+            if name != last:
+                lines.append(f"<b>{name}</b>:")
+                last = name
+            lines.append(quote(piece))
+            room -= len(piece) + len(name) + 2
+    turn_page()
+    return parts
+
+
+# A file larger than this is named and not passed on to ManagerBot: it would go through the database.
+REPORT_FILE_BYTES = 10 * 1024 * 1024
+
+
+# One part to ManagerBot (family_link.hand_to_manager), or to every operator from this bot. A file id
+# works only in the bot that has it, so ManagerBot gets the file itself.
+async def _show_part(context, part: dict, file_id: "str | None", number: int, through_manager: bool) -> None:
+    if not through_manager:
+        for admin in ADMIN_IDS:
+            try:
+                await report_cards.show(context.bot, admin, part, file_id)
+            except TelegramError as exc:
+                logger.warning("Report #%s could not be shown in full to an operator: %s", part["report"], exc)
+        return
+    data = name = None
+    if file_id:
+        try:
+            file = await context.bot.get_file(file_id)
+            if (file.file_size or 0) <= REPORT_FILE_BYTES:
+                data = bytes(await file.download_as_bytearray())
+                name = (file.file_path or "").rsplit("/", 1)[-1] or None
+        except TelegramError as exc:
+            logger.warning("A file of report #%s could not be fetched: %s", part["report"], exc)
+        if data is None:
+            part = {**part, "text": part["text"] + "\n(The file is too large to pass on, or could not be fetched.)"}
+    await asyncio.to_thread(family_link.hand_to_manager, report_cards.SHOW, f"{part['report']}.{number}",
+                            json.dumps(part, ensure_ascii=False), name, data)
+
+
+# The report to the operator, through ManagerBot when it is running and takes reports, else from here (a
+# bot run alone, or ManagerBot down): never lost, and /reports has it either way. The card goes first,
+# whatever becomes of the conversation. The event is for the family log, without ids or words, and is an
+# alert only when ManagerBot was not handed the report.
+async def _tell_operators(context, report: dict, message_ids: "list[int]") -> None:
+    card, file_id = await _card_part(report, len(message_ids))
+    try:
+        through = await asyncio.to_thread(family_link.manager_takes, report_cards.SHOW)
+        if through:
+            await _show_part(context, card, file_id, 0, True)
+    except Exception:
+        logger.warning("Report #%s could not be handed to ManagerBot", report["id"], exc_info=True)
+        through = False
+    where = "in ManagerBot's chat" if through else "in AnonBot's chat"
     family_link.report_event_soon(
-        "warning", "anon_report",
-        f"A message was reported in AnonBot (report #{saved['id']}; that account has now been reported "
-        f"{saved['times_reported']} time(s)). The report is in AnonBot's chat, and /reports there lists "
-        f"the latest.",
+        "info" if through else "warning", "anon_report",
+        f"A message was reported in AnonBot: report #{report['id']}, {where}. /reports in AnonBot lists the latest.",
         keep=True,
     )
-    chat_id = target.chat.id
-    ids = (await asyncio.to_thread(conversation_message_ids, chat_id, conversation["id"])
-           if whole else [])
-    card = _report_card(saved, conversation, reporter, reported, content, whole, len(ids))
-    keyboard = _bar_keyboard(saved["id"], await _bar_state(reporter, reported))
-    for admin in ADMIN_IDS:
-        try:
-            await context.bot.send_message(admin, card, parse_mode=ParseMode.HTML, reply_markup=keyboard,
-                                           **NO_PREVIEW)
-            await context.bot.copy_message(admin, from_chat_id=chat_id, message_id=target.message_id)
-            for start in range(0, len(ids), REPORT_FORWARD_BATCH):
-                await context.bot.forward_messages(admin, from_chat_id=chat_id,
-                                                   message_ids=ids[start:start + REPORT_FORWARD_BATCH])
-        except TelegramError as exc:
-            logger.warning("Report #%s could not be shown in full to an operator: %s", saved["id"], exc)
+    if not through:
+        await _show_part(context, card, file_id, 0, False)
+    if not message_ids:
+        return
+    said = []
+    for message_id in message_ids[-REPORT_READ_MAX:]:
+        seen = await _read_message(context.bot, report["reporter"], message_id)
+        found = _said(seen, context.bot.id) if seen is not None else None
+        if found:
+            said.append(found)
+    conversation = await asyncio.to_thread(get_conversation, report["conversation_id"]) or {}
+    parts = _conversation_parts(report["id"], said, report["reporter"] == conversation.get("owner_user_id"))
+    for number, (part, file_id) in enumerate(parts, 1):
+        await _show_part(context, part, file_id, number, through)
 
 
-# The bar buttons on a card. The account comes from the report, not from the
-# button, so a button cannot be made to bar anybody else; once the report is gone
-# (90 days, or erased), /ban and /unban remain. ADMIN_IDS and not _is_admin: the
-# cards reach an operator's account in user view too, and their buttons work there.
+# Bars a side of a report, or lifts the bar: what was done, and the sides barred now (None when the report
+# is gone, 90 days on or erased). The account comes from the report, not from the button, so a button
+# cannot be made to bar anybody else.
+async def _bar_side(barring: bool, report_id: int, side: str) -> "tuple[str, set[str] | None]":
+    report = await asyncio.to_thread(get_report, report_id)
+    if report is None:
+        return (f"Report #{report_id} is gone: reports are kept {REPORT_RETENTION_DAYS} days, and erased with "
+                "/deletemydata. A bar is lifted with /bans in AnonBot.", None)
+    person = report["reported"] if side == "d" else report["reporter"]
+    await asyncio.to_thread(set_banned, person, barring, report_id if barring else None)
+    return (f"{'Barred from AnonBot' if barring else 'Bar lifted'}: {report_cards.SIDES[side]} of report #{report_id}.",
+            await _bar_state(report["reporter"], report["reported"], True))
+
+
+# The bar buttons on a card shown here. ADMIN_IDS and not _is_admin: the cards reach an operator's
+# account in user view too, and their buttons work there.
 async def bar_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    if update.effective_user.id not in ADMIN_IDS:
+    asked = report_cards.pressed(*(query.data or "").removeprefix("aq_").split(":"))
+    if update.effective_user.id not in ADMIN_IDS or asked is None:
         await query.answer()
         return
-    parts = (query.data or "").split(":")
-    if len(parts) != 3 or not parts[1].isdigit() or parts[2] not in ("d", "r"):
-        await query.answer()
+    done, barred = await _bar_side(*asked)
+    await query.answer(done, show_alert=barred is None)
+    if barred is None:
         return
-    barring = parts[0] == "aq_ban"
-    report = await asyncio.to_thread(get_report, int(parts[1]))
-    if report is None:
-        await query.answer(f"Report #{parts[1]} is gone: reports are kept {REPORT_RETENTION_DAYS} days, and "
-                           "erased with /deletemydata. /ban and /unban still work.", show_alert=True)
-        return
-    person = report["reported"] if parts[2] == "d" else report["reporter"]
-    await asyncio.to_thread(set_banned, person, barring, report["id"] if barring else None)
-    await query.answer(f"{'Barred' if barring else 'Bar lifted'}: {person}")
     try:
-        await query.edit_message_reply_markup(
-            reply_markup=_bar_keyboard(report["id"], await _bar_state(report["reporter"], report["reported"], True)))
+        await query.edit_message_reply_markup(reply_markup=report_cards.keyboard(asked[1], barred))
     except BadRequest:
         pass
 
 
-# The ten latest, newest first, with a short preview each. The cards in the chat
-# are the full version.
+# The same buttons pressed in ManagerBot. The sides barred now go back in the file name's place, which
+# ManagerBot reads for the buttons; empty for none, None when nothing was done.
+async def _bus_bar(context, args):
+    asked = report_cards.pressed(*args) if len(args) == 3 else None
+    if asked is None:
+        return "Usage: bar <ban|unban> <report number> <d|r>", None, None
+    done, barred = await _bar_side(*asked)
+    return done, None if barred is None else "".join(sorted(barred)), None
+
+
+# The ten latest, newest first, with a short preview each and a button that shows the card again.
 async def reports_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_admin(update.effective_user.id):
         return await _deny(update, context)
@@ -1699,31 +1827,72 @@ async def reports_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not reports:
         await update.message.reply_text(f"No reports in the last {REPORT_RETENTION_DAYS} days.")
         return
-    lines = [f"The latest {len(reports)} report(s), newest first:"]
+    lines, buttons = [f"The latest {len(reports)} report(s), newest first. A button shows one in full."], []
     for report in reports:
         content = report["content"]
         text = " ".join((content.get("text") or "").split())
-        preview = html.escape(text[:80] + ("…" if len(text) > 80 else "")) if text else f"a {content.get('kind', 'message')}"
+        kind = content.get("kind") or "text"
+        preview = html.escape(text[:80] + ("…" if len(text) > 80 else "")) if text else f"a {_kind_name(kind)}"
         whole = " · whole conversation" if report["whole_conversation"] else ""
-        lines.append(f"#{report['id']} · {_when(report['reported_at'])} · {_account(report['reported'])} "
-                     f"reported by {_account(report['reporter'])}{whole}: {preview}")
-    await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML, **NO_PREVIEW)
+        lines.append(f"#{report['id']} · {_when(report['reported_at'])}{whole}: {preview}")
+        buttons.append(InlineKeyboardButton(f"#{report['id']}", callback_data=f"aq_card:{report['id']}"))
+    rows = [buttons[start:start + 5] for start in range(0, len(buttons), 5)]
+    await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML,
+                                    reply_markup=InlineKeyboardMarkup(rows), **NO_PREVIEW)
 
 
-# Every bar, newest first.
+async def report_card_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    report_id = _conversation_arg(query)
+    report = (await asyncio.to_thread(get_report, report_id)
+              if update.effective_user.id in ADMIN_IDS and report_id is not None else None)
+    if report is None:
+        await query.answer()
+        return
+    await query.answer()
+    part, file_id = await _card_part(report)
+    await report_cards.show(context.bot, query.message.chat.id, part, file_id)
+
+
+# Every bar, newest first, numbered, each with a button that lifts it. The account is only in the
+# button: a bar put on by its Telegram id (/ban) is the one kind whose id is shown, since nothing else
+# says which it is.
+BANS_SHOWN = 50
+
+
+async def _bans_view() -> "tuple[str, InlineKeyboardMarkup | None]":
+    bans = (await asyncio.to_thread(list_bans))[:BANS_SHOWN]
+    if not bans:
+        return "No account is barred from AnonBot.", None
+    lines, rows = ["Barred from AnonBot:"], []
+    for number, ban in enumerate(bans, 1):
+        source = f"report #{ban['report_id']}" if ban["report_id"] else f"by id {ban['user_id']}"
+        lines.append(f"{number}. since {ban['banned_at'][:10]} · {source}")
+        rows.append(InlineKeyboardButton(f"↩️ Lift {number}", callback_data=f"aq_lift:{ban['user_id']}"))
+    return "\n".join(lines), InlineKeyboardMarkup([rows[start:start + 3] for start in range(0, len(rows), 3)])
+
+
 async def bans_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _is_admin(update.effective_user.id):
         return await _deny(update, context)
-    bans = await asyncio.to_thread(list_bans)
-    if not bans:
-        await update.message.reply_text("No account is barred from AnonBot.")
+    text, keyboard = await _bans_view()
+    await update.message.reply_text(text, reply_markup=keyboard)
+
+
+async def lift_bar_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    person = _conversation_arg(query)
+    if update.effective_user.id not in ADMIN_IDS or person is None:
+        await query.answer()
         return
-    lines = ["Barred from AnonBot:"]
-    for ban in bans:
-        source = f" · report #{ban['report_id']}" if ban["report_id"] else ""
-        lines.append(f"{_account(ban['user_id'])} · since {ban['banned_at'][:10]}{source}")
-    lines.append("/unban &lt;user_id&gt; lifts a bar.")
-    await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML, **NO_PREVIEW)
+    changed = await asyncio.to_thread(set_banned, person, False)
+    await _barred_ids(fresh=True)
+    await query.answer("Bar lifted." if changed else "That bar was lifted already.")
+    text, keyboard = await _bans_view()
+    try:
+        await query.edit_message_text(text, reply_markup=keyboard)
+    except BadRequest:
+        pass
 
 
 # /ban and /unban by Telegram id, for an account the operator knows without a
@@ -1954,7 +2123,7 @@ async def _deliver_follower_message(update: Update, context: ContextTypes.DEFAUL
         sent = await relay_content(
             context.bot, message, owner_id,
             reply_to_message_id=_anchor_for(peer_anchor, active, "last_owner_msg_id"),
-            reply_markup=kb, header=header,
+            reply_markup=kb, header=header, footer=None if quiet else i18n.t(owner_lang, "swipe_to_reply"),
         )
     except Forbidden:
         await message.reply_text(i18n.t(follower_lang, "delivery_forbidden"))
@@ -2029,6 +2198,7 @@ async def _deliver_owner_reply(update: Update, context: ContextTypes.DEFAULT_TYP
             # weaker reason that it meant nothing to them; this one was
             # missed, and it is the one that leaked.
             header=None if quiet else i18n.t(follower_lang, "incoming_header_follower"),
+            footer=None if quiet else i18n.t(follower_lang, "swipe_to_reply"),
             reply_markup=None if quiet else _follower_keyboard(conversation_id, follower_lang),
         )
     except Forbidden:
@@ -2128,13 +2298,14 @@ async def cancel_choice_callback(update: Update, context: ContextTypes.DEFAULT_T
     await finish_cancel_choice(update, context, lang, stopped)
 
 
-# The header and buttons a relayed message carries on the recipient's side, so an edit or a deletion
+# The header, buttons and swipe line a relayed message carries on the recipient's side, so an edit or a deletion
 # note looks like what was sent. The Block button matters most: an owner must always be able to block.
 def _twin_dressing(route: dict, to_owner: bool, lang: str):
     if to_owner:
         return (i18n.t(lang, "incoming_header", conv_number=route["conv_number"]),
-                _incoming_keyboard(route["conversation_id"], lang))
-    return i18n.t(lang, "incoming_header_follower"), _follower_keyboard(route["conversation_id"], lang)
+                _incoming_keyboard(route["conversation_id"], lang), i18n.t(lang, "swipe_to_reply"))
+    return (i18n.t(lang, "incoming_header_follower"), _follower_keyboard(route["conversation_id"], lang),
+            i18n.t(lang, "swipe_to_reply"))
 
 
 
@@ -2154,10 +2325,10 @@ async def _relay_edit(context, edited, user_id: int) -> "str | None":
         return "edit_not_relayed_parts" if route["twins"] else None
     recipient = route["owner_user_id"] if to_owner else route["follower_user_id"]
     their_lang = await asyncio.to_thread(get_user_language, recipient) or "en"
-    header, keyboard = _twin_dressing(route, to_owner, their_lang)
+    header, keyboard, footer = _twin_dressing(route, to_owner, their_lang)
     try:
         await edit_relayed(context.bot, edited, recipient, route["twins"][0], header=header,
-                           reply_markup=keyboard)
+                           reply_markup=keyboard, footer=footer)
     except EditTooLong:
         return "edit_not_relayed_parts"
     except Forbidden:
@@ -2287,10 +2458,10 @@ async def delete_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     note_stat("anon_relay", "delete")
     if to_owner:
         their_lang = await asyncio.to_thread(get_user_language, recipient) or "en"
-        header, keyboard = _twin_dressing(route, True, their_lang)
+        header, keyboard, footer = _twin_dressing(route, True, their_lang)
         try:
             marker = await context.bot.send_message(
-                chat_id=recipient, text=header + "\n\n" + i18n.t(their_lang, "delete_marker"),
+                chat_id=recipient, text="\n".join((header, i18n.t(their_lang, "delete_marker"), footer)),
                 reply_markup=keyboard, disable_notification=True)
             await asyncio.to_thread(record_anon_relays, recipient, [marker.message_id],
                                     route["conversation_id"])
@@ -2854,7 +3025,11 @@ def main():
     app.add_handler(CallbackQueryHandler(report_button_callback, pattern=r"^aq_rep:"))
     app.add_handler(CallbackQueryHandler(report_choice_callback, pattern=r"^aq_repok:[01]$"))
     app.add_handler(CallbackQueryHandler(report_cancel_callback, pattern=r"^aq_repno$"))
-    app.add_handler(CallbackQueryHandler(bar_callback, pattern=r"^aq_(ban|unban):"))
+    app.add_handler(CallbackQueryHandler(bar_callback, pattern=report_cards.BUTTONS))
+    app.add_handler(CallbackQueryHandler(report_card_callback, pattern=r"^aq_card:\d+$"))
+    app.add_handler(CallbackQueryHandler(lift_bar_callback, pattern=r"^aq_lift:\d+$"))
+    family_link.COMMANDS[report_cards.BAR] = _bus_bar
+    family_link.COMMAND_HELP[report_cards.BAR] = "bar <ban|unban> <report> <d|r> -- bar a report's reported side or its reporter"
 
     # ---- language: /en, /uz, /rus -- pick at first /start, change anytime ----
     app.add_handler(CommandHandler("language", language_command))

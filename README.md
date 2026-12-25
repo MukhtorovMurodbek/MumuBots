@@ -88,6 +88,7 @@ The rest is the bot's own:
 - `lifecycle.py`: surviving a redeploy: saving and handing over work in progress
 - `problems.py`: every problem a person can run into, by code, with its text and what the operator is told
 - `live_message.py`: one progress message that keeps updating while it is the last thing in the chat
+- `report_cards.py`: AnonBot's reports as the operator sees them, in ManagerBot or in AnonBot, without either account
 - `big_files.py`: files past the Bot API's limits, moved over MTProto
 - `pricing.py`: what a job costs the machine, and what it is sold for in ⚡
 - `resources.py`: what the machine allows, and what each bot may count on

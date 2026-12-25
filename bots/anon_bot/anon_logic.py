@@ -10,9 +10,10 @@
 # lets either side's chat thread several simultaneous conversations via
 # Telegram's native reply-quote instead of one flat, confusing feed.
 #
-# Everything a *person* wrote is relayed in italics; everything the bot says
-# for itself (headers, confirmations, prompts) stays upright. In a chat where
-# both arrive in the same bubble stream, that one difference is what shows at a glance which words are somebody else's.
+# Everything a *person* wrote is relayed as a quote (Telegram's blockquote; italics until 3.1.0, and the
+# operator asked for something that stands out more); everything the bot says for itself (headers, the
+# swipe line, confirmations, prompts) stays plain. In a chat where both arrive in the same bubble stream,
+# that one difference is what shows at a glance which words are somebody else's.
 import html
 import os
 import time
@@ -20,23 +21,37 @@ from collections import OrderedDict, deque
 
 from telegram import (InputMediaAnimation, InputMediaAudio, InputMediaDocument, InputMediaPhoto,
                       InputMediaVideo)
-from telegram.constants import ParseMode
+from telegram.constants import MessageEntityType, ParseMode
 from telegram.error import BadRequest
 
 # Telegram's own ceilings, and a little room. The limits are on the *parsed*
 # text, so measuring the escaped-and-tagged string over-counts -- which is the
 # direction to be wrong in: an occasional early split costs a second bubble,
-# and getting it wrong the other way costs the message entirely.
+# and getting it wrong the other way costs the message entirely. SAFETY covers quote()'s own tags (25).
 TEXT_LIMIT = 4096
 CAPTION_LIMIT = 1024
-SAFETY = 24
+SAFETY = 40
 
 
 # Someone else's words, marked as theirs. Escaped first: a guest who
 # types <b>hi</b> should see <b>hi</b> arrive, not bold text, and should
 # certainly not be able to close the tag this wraps them in.
-def italicize(text: str) -> str:
-    return f"<i>{html.escape(text)}</i>"
+def quote(text: str) -> str:
+    return f"<blockquote>{html.escape(text)}</blockquote>"
+
+
+# The other way round: the person's own words in a message this bot delivered, without its header and
+# swipe line. They are what is quoted, or in italics in a message from before 3.1.0 (nothing else the bot
+# relays carries either: a sender's formatting is not kept). "" for a message that holds nobody's words.
+def words_of(message) -> str:
+    kinds = [MessageEntityType.BLOCKQUOTE, MessageEntityType.EXPANDABLE_BLOCKQUOTE, MessageEntityType.ITALIC]
+    if getattr(message, "text", None):
+        found = message.parse_entities(kinds)
+    elif getattr(message, "caption", None):
+        found = message.parse_caption_entities(kinds)
+    else:
+        return ""
+    return "\n".join(text for _, text in sorted(found.items(), key=lambda pair: pair[0].offset)).strip()
 
 
 # `body` cut into pieces that will each survive escaping, preferring to
@@ -216,15 +231,17 @@ def reaction_note_allowed(user_id: int) -> bool:
     return True
 
 
-# The bot's own header upright, the person's own words in italics: shared by relay_content and
-# edit_relayed so an edited copy looks exactly like the first one.
-def compose(header: "str | None", body: "str | None", italic: bool = True) -> str:
+# The bot's own header, the person's own words as a quote, and the bot's own last line (how to answer):
+# shared by relay_content and edit_relayed so an edited copy looks exactly like the first one.
+def compose(header: "str | None", body: "str | None", footer: "str | None" = None) -> str:
     parts = []
     if header:
         parts.append(html.escape(header))
     if body:
-        parts.append(italicize(body) if italic else html.escape(body))
-    return "\n\n".join(parts)
+        parts.append(quote(body))
+    if footer:
+        parts.append(html.escape(footer))
+    return "\n".join(parts)
 
 
 # The edited message no longer fits in one message, so its single copy cannot take it.
@@ -251,15 +268,15 @@ def _edited_media(message, caption: "str | None"):
 # animation, audio or document is replaced through edit_message_media with the edited message's own file
 # and caption, which also carries a swapped file; anything else (a voice message) has only its caption
 # edited. The buttons are passed again: an edit without them would take them away.
-async def edit_relayed(bot, message, to_chat_id, twin_id, header=None, reply_markup=None, italic=True) -> None:
+async def edit_relayed(bot, message, to_chat_id, twin_id, header=None, reply_markup=None, footer=None) -> None:
     if message.text is not None:
-        text = compose(header, message.text, italic)
+        text = compose(header, message.text, footer)
         if len(text) > TEXT_LIMIT:
             raise EditTooLong()
         await bot.edit_message_text(chat_id=to_chat_id, message_id=twin_id, text=text,
                                     parse_mode=ParseMode.HTML, reply_markup=reply_markup)
         return
-    caption = compose(header, message.caption, italic) or None
+    caption = compose(header, message.caption, footer) or None
     if caption is not None and len(caption) > CAPTION_LIMIT:
         raise EditTooLong()
     media = _edited_media(message, caption)
@@ -281,7 +298,7 @@ async def edit_relayed(bot, message, to_chat_id, twin_id, header=None, reply_mar
 # `header` can be prepended into the SAME bubble -- copy_message has no way
 # to alter a text message's body. A captioned media message keeps one
 # bubble too: copy_message *can* replace a caption, so the header and the
-# italicised caption go together underneath it. Only media with no caption
+# quoted caption go together underneath it. Only media with no caption
 # of its own needs the header as a separate line above.
 #
 # `reply_to_message_id` is what makes the delivered message show up as a
@@ -293,11 +310,8 @@ async def edit_relayed(bot, message, to_chat_id, twin_id, header=None, reply_mar
 # order (normally one; two for uncaptioned media with a header).
 async def relay_content(
     bot, message, to_chat_id,
-    reply_to_message_id=None, reply_markup=None, header=None, italic=True,
+    reply_to_message_id=None, reply_markup=None, header=None, footer=None,
 ):
-    # Bot's own header upright, the person's own words in italics.
-    def _compose(body: str | None) -> str:
-        return compose(header, body, italic)
 
     async def _send_text(text, reply_to, markup):
         try:
@@ -334,28 +348,32 @@ async def relay_content(
                 )
             raise
 
-    header_cost = len(html.escape(header)) + 2 if header else 0
+    header_cost = len(html.escape(header)) + 1 if header else 0
+    # Kept free in every piece, since which one turns out to be the last is not known while cutting.
+    footer_cost = len(html.escape(footer)) + 1 if footer else 0
 
     def _pieces(body: str, limit: int) -> list[str]:
-        return split_to_fit(body, limit - header_cost - SAFETY, limit - SAFETY)
+        return split_to_fit(body, limit - header_cost - footer_cost - SAFETY, limit - footer_cost - SAFETY)
+
+    # One piece of several: the header on the first, the footer on the last.
+    def _piece(part: str, n: int, count: int) -> str:
+        return compose(header if n == 0 else None, part, footer if n == count - 1 else None)
 
     if message.text is not None:
         parts = _pieces(message.text, TEXT_LIMIT)
         sent = []
         for n, part in enumerate(parts):
-            # The header goes on the first bubble only, and the buttons on the
-            # last, so a message split in three still reads as one thing with
-            # one Reply button under the end of it.
-            text = _compose(part) if n == 0 else italicize(part)
+            # The header goes on the first bubble only, and the swipe line and the
+            # buttons on the last, so a message split in three still reads as one.
             sent.append(await _send_text(
-                text,
+                _piece(part, n, len(parts)),
                 reply_to_message_id if n == 0 else None,
                 reply_markup if n == len(parts) - 1 else None,
             ))
         return sent
 
     if message.caption is not None:
-        composed = _compose(message.caption)
+        composed = compose(header, message.caption, footer)
         if len(composed) <= CAPTION_LIMIT:
             return [await _copy(reply_to_message_id, reply_markup, caption=composed)]
         # Too long to ride along under the picture. The words go above it as
@@ -366,7 +384,7 @@ async def relay_content(
         sent = []
         for n, part in enumerate(parts):
             sent.append(await _send_text(
-                _compose(part) if n == 0 else italicize(part),
+                _piece(part, n, len(parts)),
                 reply_to_message_id if n == 0 else None,
                 None,
             ))
@@ -375,7 +393,7 @@ async def relay_content(
 
     sent = []
     if header:
-        sent.append(await _send_text(_compose(None), reply_to_message_id, None))
+        sent.append(await _send_text(compose(header, None, footer), reply_to_message_id, None))
         # already visually anchored by the header line right above
         reply_to_message_id = None
 

@@ -285,7 +285,7 @@ STRINGS = {
         "blocked_guest_line_unknown": "  \U0001f6ab Guest (no conversation on record)",
         "blocked_unblock_button": "↩️ Unblock (conv. {conversations})",
         "blocked_unblock_button_unknown": "↩️ Unblock",
-        "reply_button": "↩️ How to reply",
+        "swipe_to_reply": "↩️ Swipe to reply",
         "block_button": "\U0001f6ab Block",
         "not_your_conversation": "This conversation belongs to another account.",
         "blocked_answer": "Blocked.",
@@ -332,7 +332,7 @@ STRINGS = {
             "Not sent. Reply to the message above (swipe it) to send it there."
         ),
         "reply_button_hint": (
-            "Swipe this message to the right, or press and hold it and choose Reply."
+            "Swipe this message to the left, or press and hold it and choose Reply."
         ),
         "must_reply_opening": (
             "Not sent yet. Reply to the message above (swipe it) to make this the first message."
@@ -478,7 +478,7 @@ STRINGS = {
         "cancel_button_anon_session": "💬 Ochiq anonim suhbat",
         "start_greeting": "Salom! Bu bot anonim savol-javob qutilarini boshqaradi.\n\n",
         "help_brief": (
-            "Bot qanday ishlaydi:\n\n• /link doimiy havola beradi. Uni bosgan har kim shu yerga anonim yoza oladi.\n• Javob berish uchun xabarga javob qiling (o'ngga suring).\n• Birovning havolasi keldimi? Uni bosing va yozing.\n• Reaksiyalar ikkinchi tomonga yetib boradi (faqat oddiy emoji).\n• Taklif yoki muammo: /feedback\n\nAsosiy buyruqlar: /link · /conversations · /cancel\nQolgani: to'liq qo'llanma, pastda yoki /fullhelp.\n\n"
+            "Bot qanday ishlaydi:\n\n• /link doimiy havola beradi. Uni bosgan har kim shu yerga anonim yoza oladi.\n• Javob berish uchun xabarga javob qiling (chapga suring).\n• Birovning havolasi keldimi? Uni bosing va yozing.\n• Reaksiyalar ikkinchi tomonga yetib boradi (faqat oddiy emoji).\n• Taklif yoki muammo: /feedback\n\nAsosiy buyruqlar: /link · /conversations · /cancel\nQolgani: to'liq qo'llanma, pastda yoki /fullhelp.\n\n"
         ),
         "help_full_button": "📖 To'liq qo'llanma",
         "help_brief_button": "↩️ Qisqa variant",
@@ -495,12 +495,12 @@ STRINGS = {
         "gift_teaser": "🎉 2.2.0 versiyasi ishga tushdi, tez orada esa bepul ⚡ kredit tarqatiladi! Batafsil: https://t.me/MEaTiRT",
         "reaction_not_passed": "⚠️ Suhbatdosh bu reaksiyani ko'rmaydi — faqat oddiy emojilar yetkaziladi.",
         "reaction_one_only": "⚠️ Suhbatdosh faqat oxirgi reaksiyani ko'radi — har bir xabarga bittasi yetkaziladi.",
-        "help_text": "Botdan ikki xil foydalanish mumkin:\n\nShaxsiy quti — /link doimiy havola beradi. Uni istalgan joyga joylang (bio, kanal, story). Uni bosgan har kim shu yerga anonim yoza oladi.\nJavob berish uchun xabarga javob qiling: o'ngga suring yoki bosib turib «Javob berish»ni tanlang. Har bir javob shunday yozilishi shart, shunda u to'g'ri suhbatga boradi.\n\nBirovning havolasi — uni bosing va yozing. Birinchi xabar darhol yetib boradi; keyin javob berilayotgan xabarga javob qiling. Havola yana bosilsa, yangi suhbat boshlanadi.\n\nReaksiyalar: xabarga reaksiya qoldirilsa, ikkinchi tomon ham xuddi shu reaksiyani bot nomidan ko'radi. Har bir xabarga bittadan, faqat quyidagilar:\n{reactions}\n⚠️ Telegram Premium (maxsus emoji) reaksiyalari o'tkazilMAYDI.\n\nBuyruqlar:\n/link - quti havolasi\n/conversations - suhbatlar, ochiq va arxivdagi\n/which - xabarga javob qilib yuboring: u qaysi suhbatdan?\n/archive - xabarga javob qilib yuboring: o'sha suhbat arxivlanadi\n/report - xabarga javob qilib yuboring: u ustidan operatorga shikoyat qilinadi\n/newlink, /pause, /resume - /link ostidagi tugmalar ham bor\n/blocked - bloklanganlar\n/stats - hisoblar\n/cancel - joriy amalni to'xtatish\n/feedback - botlar operatoriga yozish (anonim)\n/donate - server xarajatlariga yordam (ixtiyoriy)\n/balance - ⚡ kredit\n/paysupport - to'lov bilan muammo\n/en, /uz, /rus - tilni almashtirish (yoki /language)\n/privacy - nimalar saqlanadi\n/terms - botdan nima uchun foydalanish mumkin\n/deletemydata - saqlangan barcha ma'lumotlarni o'chirish\n/start - boshidan boshlash\n/fullhelp - shu qo'llanma (/help - qisqasi)\n\n⚠️ To'lovlar qaytarilmaydi — Stars qaytarilMAYDI, ⚡ kreditni yechib olib BO'LMAYDI.\n\n",
+        "help_text": "Botdan ikki xil foydalanish mumkin:\n\nShaxsiy quti — /link doimiy havola beradi. Uni istalgan joyga joylang (bio, kanal, story). Uni bosgan har kim shu yerga anonim yoza oladi.\nJavob berish uchun xabarga javob qiling: chapga suring yoki bosib turib «Javob berish»ni tanlang. Har bir javob shunday yozilishi shart, shunda u to'g'ri suhbatga boradi.\n\nBirovning havolasi — uni bosing va yozing. Birinchi xabar darhol yetib boradi; keyin javob berilayotgan xabarga javob qiling. Havola yana bosilsa, yangi suhbat boshlanadi.\n\nReaksiyalar: xabarga reaksiya qoldirilsa, ikkinchi tomon ham xuddi shu reaksiyani bot nomidan ko'radi. Har bir xabarga bittadan, faqat quyidagilar:\n{reactions}\n⚠️ Telegram Premium (maxsus emoji) reaksiyalari o'tkazilMAYDI.\n\nBuyruqlar:\n/link - quti havolasi\n/conversations - suhbatlar, ochiq va arxivdagi\n/which - xabarga javob qilib yuboring: u qaysi suhbatdan?\n/archive - xabarga javob qilib yuboring: o'sha suhbat arxivlanadi\n/report - xabarga javob qilib yuboring: u ustidan operatorga shikoyat qilinadi\n/newlink, /pause, /resume - /link ostidagi tugmalar ham bor\n/blocked - bloklanganlar\n/stats - hisoblar\n/cancel - joriy amalni to'xtatish\n/feedback - botlar operatoriga yozish (anonim)\n/donate - server xarajatlariga yordam (ixtiyoriy)\n/balance - ⚡ kredit\n/paysupport - to'lov bilan muammo\n/en, /uz, /rus - tilni almashtirish (yoki /language)\n/privacy - nimalar saqlanadi\n/terms - botdan nima uchun foydalanish mumkin\n/deletemydata - saqlangan barcha ma'lumotlarni o'chirish\n/start - boshidan boshlash\n/fullhelp - shu qo'llanma (/help - qisqasi)\n\n⚠️ To'lovlar qaytarilmaydi — Stars qaytarilMAYDI, ⚡ kreditni yechib olib BO'LMAYDI.\n\n",
         "follow_link_invalid": "Bu havola yaroqsiz — uni ulashgan kishi qayta tiklagan bo'lishi mumkin. Ulardan yangisini so'rang.",
         "follow_link_own": "Bu shu hisobning o'z havolasi — uni boshqalarga ulashing: /link",
         "follow_link_blocked": "Bu odamga xabar yuborib bo'lmaydi.",
         "follow_link_paused": "Bu odam hozircha yangi anonim xabarlar qabul qilmayapti — keyinroq urinib ko'ring.",
-        "follow_link_started": "Bu suhbat anonim — ikkinchi tomon kim yozayotganini ko'rmaydi.\n\nBirinchi xabarni pastga yozing. Keyin javob berilayotgan xabarga javob qiling (o'ngga suring).",
+        "follow_link_started": "Bu suhbat anonim — ikkinchi tomon kim yozayotganini ko'rmaydi.\n\nBirinchi xabarni pastga yozing. Keyin javob berilayotgan xabarga javob qiling (chapga suring).",
         "follow_cancel_button": "✖️ Bekor qilish",
         "follow_link_cancelled": "Bekor qilindi.",
         "link_status_paused": "to'xtatilgan — yangi suhbatlar qabul qilinmaydi",
@@ -566,7 +566,7 @@ STRINGS = {
         "blocked_guest_line_unknown": "  \U0001f6ab Mehmon (suhbat qayd etilmagan)",
         "blocked_unblock_button": "↩️ Blokdan chiqarish ({conversations}-suhbat)",
         "blocked_unblock_button_unknown": "↩️ Blokdan chiqarish",
-        "reply_button": "↩️ Qanday javob beriladi?",
+        "swipe_to_reply": "↩️ Javob berish uchun suring",
         "block_button": "\U0001f6ab Bloklash",
         "not_your_conversation": "Bu suhbat boshqa hisobga tegishli.",
         "blocked_answer": "Bloklandi.",
@@ -605,10 +605,10 @@ STRINGS = {
         "delivery_failed": "Bu xabarni yetkazib bo'lmadi: {error}",
         "sent_confirmation": "Yuborildi ✅",
         "reply_no_match": "Xabar yuborilmadi — bu javobni biror suhbatga moslab bo'lmadi.",
-        "must_reply": "Yuborilmadi. Yuqoridagi xabarga javob qiling (o'ngga suring), shunda u o'sha yerga boradi.",
-        "reply_button_hint": "Bu xabarni o'ngga suring yoki bosib turib «Javob berish»ni tanlang.",
-        "must_reply_opening": "Hali yuborilmadi. Yuqoridagi xabarga javob qiling (o'ngga suring) — bu birinchi xabar bo'ladi.",
-        "must_reply_ambiguous": "Yuborilmadi — bu yerda bir nechta suhbat ochiq. Javob berilayotgan xabarga javob qiling (o'ngga suring).",
+        "must_reply": "Yuborilmadi. Yuqoridagi xabarga javob qiling (chapga suring), shunda u o'sha yerga boradi.",
+        "reply_button_hint": "Bu xabarni chapga suring yoki bosib turib «Javob berish»ni tanlang.",
+        "must_reply_opening": "Hali yuborilmadi. Yuqoridagi xabarga javob qiling (chapga suring) — bu birinchi xabar bo'ladi.",
+        "must_reply_ambiguous": "Yuborilmadi — bu yerda bir nechta suhbat ochiq. Javob berilayotgan xabarga javob qiling (chapga suring).",
         "restarting_send_again": "🔄 Bot yangilanmoqda — bir necha soniyadan keyin qayta yuboring.",
         "gift_granted": "🎁 Mumu botlari 100 foydalanuvchidan oshdi — rahmat! {amount} ⚡ bepul kredit qo'shildi, {date} gacha amal qiladi: {convert} da taxminan {conversions} ta pullik konvertatsiya yoki {download} da katta fayllar. /balance",
         "credit_updated": "🎁 Balans {before} ⚡ dan {after} ⚡ ga yangilandi!",
@@ -863,7 +863,7 @@ STRINGS = {
         "blocked_guest_line_unknown": "  \U0001f6ab Гость (бесед не найдено)",
         "blocked_unblock_button": "↩️ Разблокировать (беседа {conversations})",
         "blocked_unblock_button_unknown": "↩️ Разблокировать",
-        "reply_button": "↩️ Как ответить",
+        "swipe_to_reply": "↩️ Смахните, чтобы ответить",
         "block_button": "\U0001f6ab Заблокировать",
         "not_your_conversation": "Эта беседа принадлежит другому аккаунту.",
         "blocked_answer": "Заблокировано.",
@@ -910,7 +910,7 @@ STRINGS = {
             "Не отправлено. Ответьте на сообщение выше (смахните его), чтобы отправить туда."
         ),
         "reply_button_hint": (
-            "Смахните это сообщение вправо или нажмите и удерживайте его, затем «Ответить»."
+            "Смахните это сообщение влево или нажмите и удерживайте его, затем «Ответить»."
         ),
         "must_reply_opening": (
             "Ещё не отправлено. Ответьте на сообщение выше (смахните его) — это станет первым сообщением."

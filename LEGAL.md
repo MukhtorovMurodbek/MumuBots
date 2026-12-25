@@ -382,10 +382,16 @@ applies. Also held:
   (its text, or the file Telegram holds for a picture, video or voice message),
   which conversation it was in, the account that sent it, the account that
   reported it, and when. The reporter is told this before anything is stored;
-  the reported account is told nothing. If the reporter adds the whole
-  conversation, its messages are forwarded from the reporter's own chat to the
-  operator's chat with the bot, where they stay until the operator deletes them;
-  they are not written into the database. Kept 90 days; `/deletemydata` by
+  the reported account is told nothing. The report reaches the operator in the
+  chat with ManagerBot (or with AnonBot while ManagerBot is not running), where it
+  stays until the operator deletes it. It shows the message and which side sent
+  it, the guest or the inbox holder, but neither account. If the reporter adds
+  the whole conversation, up to its newest 100 messages are shown the same way.
+  To read them, the bot forwards each one inside the reporter's own chat and
+  deletes the forward at once. On the way to ManagerBot a report passes through
+  the database, and is removed from that queue as soon as it is shown, normally
+  within seconds; the conversation is written down nowhere else. The report
+  itself is kept 90 days; `/deletemydata` by
   either account removes them sooner. A person may send at most 10 reports a
   day, and one per message.
 - **A count of reports** against each account, and when the last one came.
@@ -415,8 +421,9 @@ the service: the pairing above is stored as the two Telegram ids behind each
 conversation (see "How it is protected"). The operator, and anyone who obtained
 a copy of the database, could see which two ids are in a conversation — though
 not anything that was said, because none of it is stored, unless a message is
-reported. A report shows the operator both accounts: the one that sent the
-message and the one that reported it. Anyone who needs anonymity from the
+reported. A report is shown to the operator without either account, as "the
+guest" and "the inbox holder"; the two ids stay in the database, so that a side
+can be barred. Anyone who needs anonymity from the
 service as well should not use a service like this one.
 
 For an inbox holder, erasing invalidates the link — permanently, including every

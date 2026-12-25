@@ -2845,6 +2845,44 @@ def _claim_next_command() -> tuple[int, str, str] | None:
         return row
 
 
+# ---- a bot handing something to ManagerBot ----
+# The queue the other way round: ManagerBot rides the same bus, so a bot can queue a command for it. The
+# payload waits in the columns an answer uses, and finishing the command writes the answer over it, so
+# nothing handed over stays in the table once ManagerBot has shown it (AnonBot's reports carry what a
+# person wrote). `args` names the payload; it must hold nothing private, since it is logged.
+MANAGER_ID = "managerbot"
+
+
+# Whether ManagerBot is running and knows this command (an older one, during a deploy, does not).
+def manager_takes(command: str) -> bool:
+    if not _enabled:
+        return False
+    with _connect() as conn:
+        row = conn.execute(
+            f"SELECT commands FROM {FAMILY_SCHEMA}.heartbeats "
+            f"WHERE bot_id = %s AND last_seen > now() - make_interval(secs => %s)",
+            (MANAGER_ID, HEARTBEAT_SECONDS * 2 + 10)).fetchone()
+    return bool(row) and command in (row[0] or "").split(",")
+
+
+def hand_to_manager(command: str, args: str, payload: str, file_name: "str | None" = None,
+                    data: "bytes | None" = None) -> None:
+    with _connect() as conn:
+        conn.execute(
+            f"INSERT INTO {FAMILY_SCHEMA}.commands (target_bot, command, args, output, file_name, file_bytes) "
+            f"VALUES (%s, %s, %s, %s, %s, %s)", (MANAGER_ID, command, args, payload, file_name, data))
+        conn.commit()
+
+
+# ManagerBot's side: the payload of the command it is running, or None.
+def handed_over(command: str, args: str) -> "tuple[str, str | None, bytes | None] | None":
+    with _connect() as conn:
+        return conn.execute(
+            f"SELECT output, file_name, file_bytes FROM {FAMILY_SCHEMA}.commands "
+            f"WHERE target_bot = %s AND command = %s AND args = %s AND status = 'running' "
+            f"ORDER BY id DESC LIMIT 1", (MANAGER_ID, command, args)).fetchone()
+
+
 def _finish_command(command_id: int, ok: bool, output: str, file_name, file_bytes) -> None:
     with _connect() as conn:
         conn.execute(

@@ -74,6 +74,7 @@ import lifecycle
 import offline_key
 import problems
 import redact
+import report_cards
 import reserve
 import reserve_copies
 from live_message import LiveMessage, edit_in_place
@@ -3531,6 +3532,10 @@ async def result_pump(context: ContextTypes.DEFAULT_TYPE) -> None:
             await _deliver_credit_note(context, credit, result)
             continue
 
+        tap = _BAR_TAPS.pop(result["id"], None)
+        if tap is not None and await _deliver_bar(context, tap, result):
+            continue
+
         chat_id = result["reply_chat_id"]
         if not chat_id:
             continue
@@ -3569,6 +3574,64 @@ async def result_pump(context: ContextTypes.DEFAULT_TYPE) -> None:
             )
         else:
             await send_long(context, chat_id, f"{mark} {head}\n\n{body}", f"{result['target_bot']}.txt")
+
+
+# ---- AnonBot's reports ----
+# AnonBot hands each part of a report over the family bus (family_link.hand_to_manager), and it is
+# shown here to every operator, muted alerts or not: somebody asked for help. Neither account is in it
+# (shared/report_cards.py).
+async def _cmd_showreport(context, args):
+    key = args[0] if args else ""
+    handed = await asyncio.to_thread(family_link.handed_over, report_cards.SHOW, key)
+    if not handed or not handed[0]:
+        return "Nothing was handed over.", None, None
+    payload, file_name, data = handed
+    part, shown = json.loads(payload), False
+    for admin_id in sorted(ADMIN_IDS):
+        try:
+            await report_cards.show(context.bot, admin_id, part, data, file_name)
+            shown = True
+        except Exception as exc:
+            logger.warning("Part %s of a report could not be shown to an operator (%s)", key, type(exc).__name__)
+    if not shown:
+        await notify_owner(context, f"⚠️ A part of AnonBot's report #{int(part['report'])} could not be shown "
+                                    "here. /reports in AnonBot has the report.")
+    return "Shown." if shown else "Could not be shown.", None, None
+
+
+# A bar button pressed on a card here: AnonBot does it (its _bus_bar), and the buttons change when its
+# answer is back. In memory: after a restart in between, the answer arrives as an ordinary one.
+_BAR_TAPS: "OrderedDict[int, tuple[int, int, int]]" = OrderedDict()
+
+
+async def report_bar_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await guard(update, context):
+        return
+    query = update.callback_query
+    action, report_id, side = query.data.removeprefix("aq_").split(":")
+    command_id = await asyncio.to_thread(
+        db.queue_command, "anonbot", report_cards.BAR, f"{action} {report_id} {side}",
+        update.effective_user.id, update.effective_chat.id)
+    _BAR_TAPS[command_id] = (query.message.chat.id, query.message.message_id, int(report_id))
+    while len(_BAR_TAPS) > MAX_PING_TRACES:
+        _BAR_TAPS.popitem(last=False)
+    await query.answer("Passed on to AnonBot. The button changes once it is done.")
+
+
+# True when the answer was dealt with here; a failure, a timeout or a report that is gone is said in the
+# chat like any other answer.
+async def _deliver_bar(context, tap: "tuple[int, int, int]", result: dict) -> bool:
+    if not result["ok"] or result["file_name"] is None:
+        return False
+    chat_id, message_id, report_id = tap
+    try:
+        await context.bot.edit_message_reply_markup(
+            chat_id=chat_id, message_id=message_id,
+            reply_markup=report_cards.keyboard(report_id, set(result["file_name"])))
+    except Exception as exc:
+        if "not modified" not in str(exc).lower():
+            return False
+    return True
 
 
 async def daily_digest(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -4690,6 +4753,7 @@ def main():
     app.add_handler(CallbackQueryHandler(log_pick_button, pattern=r"^logpick:"))
     app.add_handler(CallbackQueryHandler(feedback_mode_button, pattern=r"^fbmode:"))
     app.add_handler(CallbackQueryHandler(contact.sender_button, pattern=r"^ct:\d+$"))
+    app.add_handler(CallbackQueryHandler(report_bar_button, pattern=report_cards.BUTTONS))
     app.add_handler(MessageHandler(filters.COMMAND, unknown_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, plain_text))
 
@@ -4735,6 +4799,8 @@ def main():
         )
         logger.info("Nightly problem report scheduled for %s UTC (22:00 in Seoul at the default).",
                     NIGHTLY_REPORT_AT_UTC)
+
+    family_link.COMMANDS[report_cards.SHOW] = _cmd_showreport
 
     # ManagerBot rides the same bus it runs: it heartbeats like everyone else,
     # so a second ManagerBot (or a plain SQL query) can see whether it is alive.

@@ -233,10 +233,11 @@ def _message(text=None, caption=None, **media):
 
 def test_an_edited_text_rebuilds_its_twin_with_header_and_buttons():
     bot = _AnonBot()
-    run(logic.edit_relayed(bot, _message(text="fixed <b>"), OWNER, 99, header="📩 #3", reply_markup="KB"))
+    run(logic.edit_relayed(bot, _message(text="fixed <b>"), OWNER, 99, header="📩 #3", reply_markup="KB",
+                          footer="swipe"))
     name, args = bot.calls[0]
     assert name == "edit_message_text" and args["message_id"] == 99 and args["reply_markup"] == "KB"
-    assert args["text"] == "📩 #3\n\n<i>fixed &lt;b&gt;</i>"
+    assert args["text"] == "📩 #3\n<blockquote>fixed &lt;b&gt;</blockquote>\nswipe"
 
 
 def test_an_edit_too_long_for_one_message_is_refused():
@@ -254,7 +255,7 @@ def test_an_edited_photo_swaps_the_file_and_the_caption():
                            OWNER, 99, header="h"))
     name, args = bot.calls[0]
     assert name == "edit_message_media" and args["media"].media == "big"
-    assert args["media"].caption == "h\n\n<i>new</i>"
+    assert args["media"].caption == "h\n<blockquote>new</blockquote>"
 
 
 def test_a_voice_caption_is_edited_in_place():
@@ -305,7 +306,8 @@ def test_the_guest_s_edit_reaches_the_owner_s_copy(anon_env):
     assert answer == "edit_relayed"
     name, args = bot.calls[0]
     assert args["chat_id"] == OWNER and args["message_id"] == 77
-    assert args["text"].startswith("📩") and args["reply_markup"].inline_keyboard[0][1].callback_data == "aq_block:3"
+    assert args["text"].startswith("📩") and args["reply_markup"].inline_keyboard[0][0].callback_data == "aq_block:3"
+    assert args["text"].endswith("<blockquote>new</blockquote>\n↩️ Swipe to reply")
 
 
 def test_the_owner_s_edit_reaches_the_guest_with_the_guest_s_buttons(anon_env):
@@ -313,7 +315,7 @@ def test_the_owner_s_edit_reaches_the_guest_with_the_guest_s_buttons(anon_env):
     run(anon._relay_edit(SimpleNamespace(bot=bot), _message(text="new", chat_id=OWNER), OWNER))
     args = bot.calls[0][1]
     buttons = [b.callback_data.split(":")[0] for row in args["reply_markup"].inline_keyboard for b in row]
-    assert args["chat_id"] == GUEST and buttons == ["aq_reply", "aq_rep"]     # no Block on the guest's side
+    assert args["chat_id"] == GUEST and buttons == ["aq_rep"]     # no Block on the guest's side
 
 
 def test_a_message_sent_in_parts_and_a_blocked_guest_are_not_edited(anon_env):
@@ -395,7 +397,7 @@ def test_delete_removes_both_copies_and_leaves_the_owner_a_line_to_block_from(an
     assert anon_env["forgotten"] == [(OWNER, [77]), (GUEST, [10])]
     marker = [a for n, a in bot.calls if n == "send_message"][0]
     assert marker["chat_id"] == OWNER and "deleted by its sender" in marker["text"]
-    assert marker["disable_notification"] and marker["reply_markup"].inline_keyboard[0][1].text == "\U0001f6ab Block"
+    assert marker["disable_notification"] and marker["reply_markup"].inline_keyboard[0][0].text == "\U0001f6ab Block"
     assert anon_env["recorded"] == [(OWNER, [555], 3)] and anon_env["shown"] == ["🗑 Deleted on both sides."]
 
 
