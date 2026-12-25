@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 
+import net
 import platforms
 import sandbox
 import uuid
@@ -384,6 +385,11 @@ class TooLarge(Exception):
     pass
 
 
+# The clip is longer than this download may be (`max_seconds`: the free limit, free_limits.py).
+class TooLong(Exception):
+    pass
+
+
 # yt-dlp's match_filter hook: runs on the *metadata*, before a single
 # byte of media is fetched.
 def _reject_long(info, *, incomplete):
@@ -419,7 +425,7 @@ def _has(fmt: dict, kind: str) -> bool:
 def _video_rank(fmt: dict) -> tuple:
     codec = str(fmt.get("vcodec") or "")
     plays = 2 if codec.startswith(("avc1", "h264")) else 1 if codec.startswith(("vp9", "vp09")) else 0
-    return plays, min(fmt.get("height") or 0, MAX_HEIGHT), fmt.get("tbr") or 0
+    return plays, min(quality_of(fmt), MAX_HEIGHT), fmt.get("tbr") or 0
 
 
 def _audio_rank(fmt: dict) -> tuple:
@@ -429,14 +435,18 @@ def _audio_rank(fmt: dict) -> tuple:
 
 # (rank, format id, bytes) of the best video (with audio) that fits the budget, or None.
 # `height` caps the picture height (`exact`: that height and no other).
+# `quality` caps the quality as people name it (`quality_of`), beside the height.
 def _best(info: dict, budget_bytes: "float", height: "int | None" = None,
-          exact: bool = False) -> "tuple | None":
+          exact: bool = False, quality: "int | None" = None) -> "tuple | None":
     duration = info.get("duration") or 0
-    formats = [fmt for fmt in info.get("formats") or () if _wanted(fmt)]
+    formats = _within([fmt for fmt in info.get("formats") or () if _wanted(fmt)], quality)
     room = budget_bytes * SIZE_MARGIN
     cap = MAX_HEIGHT if height is None else min(height, MAX_HEIGHT)
     if exact and height is not None:
         tall = lambda fmt: (fmt.get("height") or 0) == height
+    elif height is None:
+        # By the quality as people name it (3.1.0): by the height, an upright 1080x1920 clip came as 608x1080.
+        tall = lambda fmt: quality_of(fmt) <= MAX_HEIGHT
     else:
         tall = lambda fmt: (fmt.get("height") or 0) <= cap
     audios = sorted((fmt for fmt in formats if _has(fmt, "acodec") and not _has(fmt, "vcodec")),
@@ -464,8 +474,8 @@ def _best(info: dict, budget_bytes: "float", height: "int | None" = None,
 
 
 def pick_format(info: dict, budget_bytes: int, height: "int | None" = None,
-                exact: bool = False) -> "str | None":
-    best = _best(info, budget_bytes, height, exact)
+                exact: bool = False, quality: "int | None" = None) -> "str | None":
+    best = _best(info, budget_bytes, height, exact, quality)
     return None if best is None else best[1]
 
 
@@ -487,13 +497,31 @@ PICK_MAX_QUALITIES = 5
 AUDIO = "audio"
 
 
+# The number in the site's own label ("720p60" is 720), or 0 when it gives none.
+def _label_of(fmt: dict) -> int:
+    label = re.match(r"(\d{3,4})p", str(fmt.get("format_note") or ""))
+    return int(label.group(1)) if label else 0
+
+
 # A version's quality as people name it: the site's label, else the shorter side.
 def quality_of(fmt: dict) -> int:
-    label = re.match(r"(\d{3,4})p", str(fmt.get("format_note") or ""))
+    label = _label_of(fmt)
     if label:
-        return int(label.group(1))
+        return label
     width, height = fmt.get("width") or 0, fmt.get("height") or 0
     return min(width, height) if width and height else height
+
+
+# The versions of at most this quality, and the sound. A video that has none so small keeps its smallest:
+# a cap says what to prefer, and the site's only version is not refused for it.
+def _within(formats: list, quality: "int | None") -> list:
+    if quality is None:
+        return formats
+    seen = [quality_of(fmt) for fmt in formats if _has(fmt, "vcodec")]
+    if not seen:
+        return formats
+    cap = max([each for each in seen if each <= quality], default=min(seen))
+    return [fmt for fmt in formats if not _has(fmt, "vcodec") or quality_of(fmt) <= cap]
 
 
 # The video's own sound first (not a dubbed track, nor the dynamic-range-compressed copy), then as
@@ -543,7 +571,11 @@ def choices_of(info: dict, free_bytes: int, paid_bytes: int = 0) -> dict:
     duration = info.get("duration") or 0
     formats = [fmt for fmt in info.get("formats") or () if _wanted(fmt)]
     free, paid = [], []
-    for quality in sorted({quality_of(fmt) for fmt in formats if _has(fmt, "vcodec")}):
+    pictures = [fmt for fmt in formats if _has(fmt, "vcodec")]
+    # A wide film's streamed copies carry no label, and by their size "1080p" was offered again as "804p"
+    # and "1072p" (TestBot, 2026-12-25): with labels there, only labelled versions are offered.
+    labelled = [fmt for fmt in pictures if _label_of(fmt)]
+    for quality in sorted({quality_of(fmt) for fmt in labelled or pictures}):
         if not PICK_MIN_QUALITY <= quality <= MAX_HEIGHT:
             continue
         chosen = _choice_format(formats, quality, duration)
@@ -599,9 +631,9 @@ def _best_sound_rank(fmt: dict) -> tuple:
 # At the same height and frame rate a version with a stated size wins over one whose size is only
 # worked out from its declared bitrate (an HLS copy): on TestBot (2026-12-14) such a copy was estimated
 # at 8.9 MB and came to 5.2 MB, and the estimate decides whether the button says ⚡.
-def best_of(info: dict, budget_bytes: float) -> "tuple[str, int, dict] | None":
+def best_of(info: dict, budget_bytes: float, quality: "int | None" = None) -> "tuple[str, int, dict] | None":
     duration = info.get("duration") or 0
-    formats = [fmt for fmt in info.get("formats") or () if _wanted(fmt)]
+    formats = _within([fmt for fmt in info.get("formats") or () if _wanted(fmt)], quality)
     room = budget_bytes * SIZE_MARGIN
     sounds = sorted((fmt for fmt in formats if _has(fmt, "acodec") and not _has(fmt, "vcodec")),
                     key=_best_sound_rank, reverse=True)
@@ -826,13 +858,16 @@ def read_info(url: str) -> dict:
 # the person picked from the quality picker, and a version at another height is never sent
 # in its place.
 #
+# `quality` and `max_seconds` are the free limits (free_limits.py): the best version of at most that
+# quality, and TooLong, with nothing fetched, for a video longer than that.
+#
 # Whatever ends the download -- it finishing, failing or being stopped --
 # leaves only the file it returns.
 #
 # Blocking -- call it through asyncio.to_thread.
 def download_video(url: str, out_dir: str, max_mb: int | None = None, cancel=None,
                    height: "int | None" = None, exact: bool = False, sound: bool = False,
-                   best: bool = False) -> str:
+                   best: bool = False, quality: "int | None" = None, max_seconds: "int | None" = None) -> str:
     mb = MAX_DOWNLOAD_MB if max_mb is None else max_mb
     with _slot():
         # deferred: see the module docstring
@@ -842,7 +877,12 @@ def download_video(url: str, out_dir: str, max_mb: int | None = None, cancel=Non
         unique_id = uuid.uuid4().hex
         outtmpl = os.path.join(out_dir, f"{unique_id}.%(ext)s")
 
-        def stop_if_asked(*_ignored):
+        moving = net.MOVING.get()
+
+        def stop_if_asked(*said):
+            if moving is not None and said and isinstance(said[0], dict) and said[0].get("filename"):
+                moving.note(said[0]["filename"], said[0].get("downloaded_bytes"),
+                            said[0].get("total_bytes") or said[0].get("total_bytes_estimate"))
             if cancel is not None and cancel.is_set():
                 raise yt_dlp.utils.DownloadCancelled("nobody is waiting for this download any more")
 
@@ -854,7 +894,8 @@ def download_video(url: str, out_dir: str, max_mb: int | None = None, cancel=Non
 
         path = None
         try:
-            path = _download(yt_dlp, url, mb, outtmpl, stop_if_asked, match_filter, height, exact, sound, best)
+            path = _download(yt_dlp, url, mb, outtmpl, stop_if_asked, match_filter, height, exact, sound, best,
+                             quality, max_seconds)
             # finished, but too late for anyone to use it
             stop_if_asked()
             return path
@@ -878,7 +919,7 @@ def _blocked(exc: Exception, site: str) -> Exception:
 
 def _download(yt_dlp, url: str, mb: int, outtmpl: str, progress_hook, match_filter,
               height: "int | None" = None, exact: bool = False, sound: bool = False,
-              best: bool = False) -> str:
+              best: bool = False, quality: "int | None" = None, max_seconds: "int | None" = None) -> str:
     ydl_opts = {
         "outtmpl": outtmpl,
         "format": _format_selector(mb),
@@ -917,20 +958,28 @@ def _download(yt_dlp, url: str, mb: int, outtmpl: str, progress_hook, match_filt
     too_long = _reject_long(info, incomplete=False)
     if too_long:
         raise TooLarge(f"Not fetched: {too_long} minutes.")
+    if max_seconds and (info.get("duration") or 0) >= max_seconds + 1:
+        raise TooLong(f"{int(info['duration'])} seconds long")
     if sound:
         chosen = pick_choice(info, AUDIO, mb * 1024 * 1024)
     elif best:
-        found = best_of(info, mb * 1024 * 1024)
+        found = best_of(info, mb * 1024 * 1024, quality)
         chosen = None if found is None else found[0]
     elif exact and height is not None:
         chosen = pick_choice(info, height, mb * 1024 * 1024)
     else:
-        chosen = pick_format(info, mb * 1024 * 1024, height, exact)
+        chosen = pick_format(info, mb * 1024 * 1024, height, exact, quality)
     if chosen is None and sizes_known(info):
         raise TooLarge(f"Even its smallest version is over this bot's {mb} MB limit.")
     if chosen is not None:
         ydl_opts["format"] = chosen
         logger.info("yt-dlp: %s, %ss, format %s for a %d MB budget", site, info.get("duration"), chosen, mb)
+        moving = net.MOVING.get()
+        if moving is not None:
+            wanted = chosen.split("+")
+            sizes = [_size_of(fmt, info.get("duration")) for fmt in info.get("formats") or ()
+                     if fmt.get("format_id") in wanted]
+            moving.expect(sum(sizes) if len(sizes) == len(wanted) and all(sizes) else 0)
     with _ydl(yt_dlp, ydl_opts) as ydl:
         try:
             if site == platforms.UNADVERTISED:

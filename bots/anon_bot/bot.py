@@ -2905,7 +2905,10 @@ def main():
         relay_reaction, message_reaction_types=MessageReactionHandler.MESSAGE_REACTION_UPDATED))
 
     # Everything else non-command in a private chat is either an inbox holder's reply or a follower's question -- handle_message() tells them apart.
-    app.add_handler(MessageHandler(filters.ChatType.PRIVATE & ~filters.COMMAND, handle_message))
+    # Not Telegram's own notices (a message pinned, a topic created): nobody wrote them and they cannot be copied. In a
+    # chat shown as threads the notice "topic created" comes just before the first message, and was taken for the question
+    # itself, so that the real one was refused (found on TestBot, 2026-12-25).
+    app.add_handler(MessageHandler(filters.ChatType.PRIVATE & ~filters.COMMAND & ~filters.StatusUpdate.ALL, handle_message))
     # Registered last so every real command above gets first shot -- only
     # reached by a slash-command this bot doesn't actually have.
     app.add_handler(MessageHandler(filters.COMMAND, unknown_command))

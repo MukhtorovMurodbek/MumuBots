@@ -142,12 +142,12 @@ def test_real_listing_uses_the_sites_labels_plain_files_and_the_own_sound(video)
     assert {q: size for q, size, _ in found["qualities"]}[1080] == 25972760 + 1703982
 
 
-def test_the_default_download_and_a_groups_cap_are_unchanged(video):
+def test_the_default_download_goes_by_the_quality_and_a_groups_cap_by_the_height(video):
     assert video.pick_format(LANDSCAPE, 48 * MB, 480) == "134+140"
     assert video.pick_format(LANDSCAPE, 1000 * MB) == "137+140"
     chosen = video.pick_format(SHORT, 48 * MB)
     picture = next(f for f in SHORT["formats"] if f["format_id"] == chosen.split("+")[0])
-    assert picture["height"] <= video.MAX_HEIGHT
+    assert (picture["width"], picture["height"]) == (1080, 1920)
 
 
 def test_invidious_lists_by_the_shorter_side_and_picks_exactly(resolvers):

@@ -17,7 +17,7 @@
 # private chat with the bot says which.
 #
 # A channel's settings are one row of db.group_settings, the table groups use (one row per chat,
-# nothing about people), marked kind "channel" so that /channels can list the channels:
+# about people only `added_by`), marked kind "channel" so that /channels can list the channels:
 #
 # on         put media into link posts at all
 # platforms  which sites' links (groups.PLATFORMS)
@@ -26,6 +26,8 @@
 # credit     the "via @bot" line at the end of the caption
 # repost     when the post cannot hold the media: post it anew, delete the link post
 # lang       the language of the credit line: that of the admin who added the bot
+# added_by   the Telegram id of that admin, whose donation decides the limits (free_limits.py); None for a
+#            channel from before 3.1.0
 #
 # Only the channel's admins change them, in a private chat with the bot, each tap checked with
 # Telegram. The row goes when the bot leaves the channel or is removed from it.
@@ -73,6 +75,8 @@ def normalize(raw) -> dict:
         settings["quality"] = raw["quality"]
     if raw.get("lang") in LANGS:
         settings["lang"] = raw["lang"]
+    known = isinstance(raw.get("added_by"), int) and not isinstance(raw["added_by"], bool)
+    settings["added_by"] = raw["added_by"] if known else None
     return settings
 
 

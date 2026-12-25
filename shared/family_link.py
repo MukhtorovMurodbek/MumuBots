@@ -829,6 +829,16 @@ def quote_topup(user_id: int, stars: int) -> dict:
     return quote_credit(int(row[0]) if row else 0, stars)
 
 
+# Whether this person has ever paid Stars through /donate, in any of the bots.
+def has_paid(user_id: int) -> bool:
+    with _connect() as conn:
+        row = conn.execute(
+            f"SELECT lifetime_stars_paid FROM {FAMILY_SCHEMA}.star_balances WHERE user_id = %s",
+            (user_id,),
+        ).fetchone()
+    return bool(row and row[0] and row[0] > 0)
+
+
 # Add `delta` credits to a balance and record why. Returns the new
 # balance. Negative deltas are allowed and may take a balance below zero,
 # which simply means no paid work until it is positive again. What arrives

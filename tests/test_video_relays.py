@@ -106,9 +106,9 @@ def test_a_page_in_place_of_a_video_is_not_a_video(monkeypatch, work_dir):
 
 
 def test_a_file_over_the_ceiling_is_asked_for_smaller(monkeypatch, work_dir):
-    calls = _cobalt(monkeypatch, lambda url: net.TooLarge("too big") if "q=720" in url else MP4)
+    calls = _cobalt(monkeypatch, lambda url: net.TooLarge("too big") if "q=1080" in url else MP4)
     found = asyncio.run(resolvers._cobalt_provider(SITE)(WATCH))
-    assert calls["asked"] == [("https://one.example", "720"), ("https://one.example", "480")]
+    assert calls["asked"] == [("https://one.example", "1080"), ("https://one.example", "720")]
     assert found.items[0].path
 
 
@@ -117,7 +117,7 @@ def test_over_the_ceiling_at_every_height_is_too_big_and_ends_the_route(monkeypa
     with pytest.raises(resolvers.ProviderFailed) as failed:
         asyncio.run(resolvers._cobalt_provider(SITE)(WATCH))
     assert failed.value.kind == "too_big"
-    assert [quality for _, quality in calls["asked"]] == ["720", "480", "360"]     # one instance only
+    assert [quality for _, quality in calls["asked"]] == ["1080", "720", "480", "360"]     # one instance only
     assert os.listdir(work_dir) == []
 
 
@@ -127,14 +127,14 @@ def test_a_size_no_lower_height_could_fit_ends_the_route_at_once(monkeypatch, wo
     with pytest.raises(resolvers.ProviderFailed) as failed:
         asyncio.run(resolvers._cobalt_provider(SITE)(WATCH))
     assert failed.value.kind == "too_big"
-    assert [quality for _, quality in calls["asked"]] == ["720"]
+    assert [quality for _, quality in calls["asked"]] == ["1080"]
 
 
 def test_only_the_heights_that_could_fit_are_asked_for(monkeypatch, work_dir):
     limit = resolvers._limit_bytes()
-    calls = _cobalt(monkeypatch, lambda url: net.TooLarge("too big", size=limit * 3) if "q=720" in url else MP4)
+    calls = _cobalt(monkeypatch, lambda url: net.TooLarge("too big", size=limit * 3) if "q=1080" in url else MP4)
     found = asyncio.run(resolvers._cobalt_provider(SITE)(WATCH))
-    assert [quality for _, quality in calls["asked"]] == ["720", "360"]      # 480 would be 1.33x the ceiling
+    assert [quality for _, quality in calls["asked"]] == ["1080", "480"]      # 720 would be 1.33x the ceiling
     assert found.items[0].path
 
 
@@ -189,7 +189,12 @@ def test_one_exact_height_is_not_walked_down(monkeypatch):
         assert resolvers._cobalt_qualities() == ["1080"]
     finally:
         resolvers._HEIGHT.reset(token)
-    assert resolvers._cobalt_qualities() == ["720", "480", "360"]
+    assert resolvers._cobalt_qualities() == ["1080", "720", "480", "360"]
+    free = resolvers._FREE.set(True)
+    try:
+        assert resolvers._cobalt_qualities() == ["720", "480", "360"]
+    finally:
+        resolvers._FREE.reset(free)
 
 
 def test_asking_whether_a_post_is_there_fetches_no_file(monkeypatch, work_dir):

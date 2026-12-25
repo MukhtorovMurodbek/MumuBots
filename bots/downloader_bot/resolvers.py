@@ -62,6 +62,7 @@ from urllib.parse import parse_qs, quote, urljoin, urlparse, urlsplit
 
 import httpx
 
+import free_limits
 import net
 import platforms
 import sandbox
@@ -134,7 +135,8 @@ class Resolved:
 #
 # `kind` is a hint for the sentence the user eventually sees if *every*
 # provider fails: "blocked" (the source turned the server away), "missing"
-# (the post looks gone or private), "too_big", or "error".
+# (the post looks gone or private), "too_big", "too_long" (the free limit, _FREE: the
+# chain ends there, since every route would say the same), or "error".
 class ProviderFailed(Exception):
     def __init__(self, message: str, kind: str = "error", skip=()):
         super().__init__(message)
@@ -165,7 +167,7 @@ class NothingWorked(Exception):
     @property
     def kind(self) -> str:
         kinds = {e.kind for e in self.failures.values()}
-        for preferred in ("missing", "too_big", "blocked"):
+        for preferred in ("too_long", "missing", "too_big", "blocked"):
             if preferred in kinds:
                 return preferred
         return "error"
@@ -520,10 +522,13 @@ async def _tt_tikwm(url: str) -> Resolved:
         items = [MediaItem("photo", url=u, filename=f"tiktok_{vid}_{n}.jpg")
                  for n, u in enumerate(images[:20], start=1)]
     else:
-        play = data.get("hdplay") or data.get("play") or data.get("wmplay")
+        _within_free_length(data.get("duration"))
+        # "hdplay" is the 1080p copy where there is one, "play" the ordinary one.
+        hd = data.get("hdplay") if not (_FREE.get() and data.get("play")) else None
+        play = hd or data.get("play") or data.get("wmplay")
         if not play:
             raise ProviderFailed("tikwm returned no playable media", "missing")
-        which = "hdplay" if data.get("hdplay") else "play"
+        which = "hdplay" if hd else "play"
         alts = [f"https://tikwm.com/video/media/{which}/{vid}.mp4"] if vid else []
         items = [MediaItem("video", url=play, alt_urls=alts,
                            filename=f"tiktok_{vid or 'video'}.mp4")]
@@ -594,6 +599,8 @@ async def _tw_api(url: str, host: str, provider: str) -> Resolved:
         if not murl:
             continue
         if mtype in ("video", "gif", "animated_gif"):
+            _within_free_length(m.get("duration") or (m.get("duration_millis") or 0) / 1000)
+            murl = _tw_free_version(m, provider) if _FREE.get() else murl
             items.append(MediaItem("video", url=murl, filename=f"tweet_{tid}_{n}.mp4"))
         else:
             items.append(MediaItem("photo", url=murl, filename=f"tweet_{tid}_{n}.jpg"))
@@ -608,6 +615,28 @@ async def _tw_api(url: str, host: str, provider: str) -> Resolved:
     handle = author.get("screen_name") or tweet.get("user_screen_name")
     return Resolved("twitter", provider, items, title=tweet.get("text"),
                     author=f"@{handle}" if handle else None)
+
+
+# "1920x1080" in one of X's own video addresses, as its quality (the shorter side); 0 when not there.
+def _tw_quality(url: str) -> int:
+    found = re.search(r"/(\d{2,5})x(\d{2,5})/", url)
+    return min(int(found.group(1)), int(found.group(2))) if found else 0
+
+
+# The version of a video to send within the free limits: the best one of at most that quality, else the
+# smallest. vxtwitter names only the best version, so there fxtwitter, which lists them all, is asked.
+def _tw_free_version(media: dict, provider: str) -> str:
+    cap = free_limits.HEIGHT
+    if _tw_quality(media["url"]) <= cap:
+        return media["url"]
+    listed = [v.get("url") for v in (media.get("variants") or media.get("formats") or ()) if isinstance(v, dict)]
+    sized = [(_tw_quality(u), u) for u in listed if u and ".m3u8" not in u and _tw_quality(u)]
+    if not sized:
+        if provider == "vxtwitter" and not _LOOKUP.get():
+            raise ProviderFailed("only the largest version is named", "error")
+        return media["url"]
+    fitting = [pair for pair in sized if pair[0] <= cap]
+    return max(fitting)[1] if fitting else min(sized)[1]
 
 
 async def _tw_fxtwitter(url: str) -> Resolved:
@@ -640,15 +669,22 @@ _PIN_ID_RE = re.compile(r"/pin/(?:[^/]*?--)?(\d+)")
 # and an .m3u8 is a manifest rather than a file -- handing one to Telegram
 # would upload a few hundred bytes of text named .mp4.
 def _pin_best_video(video_list: dict | None) -> str | None:
-    best, best_pixels = None, -1
-    for entry in (video_list or {}).values():
-        candidate = (entry or {}).get("url") or ""
-        if not candidate.endswith(".mp4"):
-            continue
-        pixels = (entry.get("width") or 0) * (entry.get("height") or 0)
-        if pixels > best_pixels:
-            best, best_pixels = candidate, pixels
-    return best
+    listed = [entry for entry in (video_list or {}).values() if ((entry or {}).get("url") or "").endswith(".mp4")]
+    if not listed:
+        return None
+    if _FREE.get():
+        # Pinterest gives the length in milliseconds.
+        _within_free_length((listed[0].get("duration") or 0) / 1000)
+        small = [entry for entry in listed
+                 if min(entry.get("width") or 0, entry.get("height") or 0) <= free_limits.HEIGHT]
+        if not small:
+            return min(listed, key=_pin_pixels)["url"]
+        listed = small
+    return max(listed, key=_pin_pixels)["url"]
+
+
+def _pin_pixels(entry: dict) -> int:
+    return (entry.get("width") or 0) * (entry.get("height") or 0)
 
 
 # Ask Pinterest what the pin actually is.
@@ -785,9 +821,10 @@ COBALT_API_KEY = os.environ.get("DBOT_COBALT_API_KEY") or None
 # DBOT_COBALT_INSTANCES and its key in DBOT_COBALT_API_KEY, which is sent to
 # that first instance only: a key is a secret, and the rest are strangers.
 #
-# 720p rather than "max": the bot sends through the cloud Bot API's 50 MB, and
-# a 1080p minute of video is most of that on its own.
-COBALT_QUALITY = os.environ.get("DBOT_COBALT_QUALITY", "720")
+# 1080p rather than "max": the bot sends through the cloud Bot API's 50 MB, and
+# a 1080p minute of video is most of that on its own. It was 720p until 3.1.0, when 720p became what is
+# free without a donation (free_limits.py, _cobalt_quality) and 1080p what a donation opens.
+COBALT_QUALITY = os.environ.get("DBOT_COBALT_QUALITY", "1080")
 # Per instance, for its answer (the address of the file, not the file). Production,
 # 2026-11-07: the one instance that still fetched was given up on at 10 s.
 COBALT_INSTANCE_TIMEOUT_S = float(os.environ.get("DBOT_COBALT_INSTANCE_TIMEOUT", "15"))
@@ -797,7 +834,7 @@ COBALT_INSTANCE_TIMEOUT_S = float(os.environ.get("DBOT_COBALT_INSTANCE_TIMEOUT",
 COBALT_TIMEOUT_S = float(os.environ.get("DBOT_COBALT_TIMEOUT", "240"))
 # The heights asked for next when the file at COBALT_QUALITY is over the size ceiling: cobalt
 # has no "the best that fits", so the bot walks down itself.
-COBALT_STEP_DOWN = (480, 360)
+COBALT_STEP_DOWN = (720, 480, 360)
 # How long a tunnel's "429 Too Many Requests" is waited out before the same tunnel is asked once
 # more. On 2026-12-11 the only working relay for the unadvertised site answered a long video's
 # third request in 40 seconds (720, 480, 360) with 429, no other route worked, and the person was
@@ -909,6 +946,8 @@ COBALT_AUDIO = "audio"
 def _cobalt_quality() -> str:
     asked = _HEIGHT.get()
     if not asked or not asked[0]:
+        if _FREE.get() and not (COBALT_QUALITY.isdigit() and int(COBALT_QUALITY) <= free_limits.HEIGHT):
+            return str(free_limits.HEIGHT)
         return COBALT_QUALITY
     under = [h for h in COBALT_HEIGHTS if h <= asked[0]]
     return str(under[-1] if under else COBALT_HEIGHTS[0])
@@ -1256,6 +1295,7 @@ def _invidious_pick(formats, budget_bytes: int, height: "int | None" = None, exa
                 if str(fmt.get("type") or "").startswith("video/mp4") and "avc1" in str(fmt.get("type"))
                 and _number(fmt.get("clen")) and _invidious_height(fmt)
                 and (_invidious_quality(fmt) == height if exact and height is not None
+                     else _invidious_quality(fmt) <= max_height if height is None
                      else _invidious_height(fmt) <= cap)]
     if not pictures:
         raise ProviderFailed("no H.264 picture of that height is listed", "error")
@@ -1387,9 +1427,15 @@ async def _invidious_one(host: str, video_id: str, platform: str) -> Resolved:
                              f"at {video.MAX_DURATION_S // 60}", "too_big")
     if _SOUND.get():
         return await _invidious_sound(host, data, platform)
+    _within_free_length(seconds)
     height, exact = _HEIGHT.get() or (None, False)
-    picture, sound = _invidious_pick(data.get("adaptiveFormats"), _limit_bytes(), height, exact,
-                                     video.MAX_HEIGHT)
+    formats = data.get("adaptiveFormats")
+    if _FREE.get() and not exact:
+        small = [fmt for fmt in formats or () if isinstance(fmt, dict)
+                 and (not str(fmt.get("type") or "").startswith("video/")
+                      or _invidious_quality(fmt) <= free_limits.HEIGHT)]
+        formats = small if any(str(f.get("type") or "").startswith("video/") for f in small) else formats
+    picture, sound = _invidious_pick(formats, _limit_bytes(), height, exact, video.MAX_HEIGHT)
     picture_url, sound_url = _invidious_local(host, picture["url"]), _invidious_local(host, sound["url"])
     if _LOOKUP.get():
         return Resolved(platform, "invidious", [MediaItem("video", url=picture_url, filename=f"{platform}.mp4")])
@@ -1436,8 +1482,8 @@ def _invidious_provider(platform: str):
                 resolved = await asyncio.wait_for(_invidious_one(host, found.group(1), platform), timeout=budget)
             except ProviderFailed as exc:
                 failures.append(exc)
-                # the clip's own size: as for cobalt
-                if exc.kind == "too_big":
+                # the clip's own size or length: as for cobalt
+                if exc.kind in ("too_big", "too_long"):
                     raise
                 continue
             except asyncio.TimeoutError:
@@ -1465,13 +1511,16 @@ def _ytdlp_provider(platform: str):
         stop = threading.Event()
         try:
             height, exact = _HEIGHT.get() or (None, False)
+            free = {"quality": free_limits.HEIGHT, "max_seconds": free_limits.SECONDS} if _FREE.get() else {}
             path = await asyncio.to_thread(video.download_video, url, _WORK_DIR, _LIMIT_MB.get(), stop,
-                                           height, exact, _SOUND.get(), _BEST.get())
+                                           height, exact, _SOUND.get(), _BEST.get(), **free)
         except asyncio.CancelledError:
             stop.set()
             raise
         except video.BlockedBySource as exc:
             raise ProviderFailed(str(exc), "blocked") from exc
+        except video.TooLong as exc:
+            raise ProviderFailed(str(exc), "too_long") from exc
         except video.TooLarge as exc:
             raise ProviderFailed(str(exc), "too_big") from exc
         except Exception as exc:
@@ -1562,6 +1611,16 @@ _LIMIT_MB: contextvars.ContextVar = contextvars.ContextVar("download_limit_mb", 
 _HEIGHT: contextvars.ContextVar = contextvars.ContextVar("download_height", default=None)
 _SOUND: contextvars.ContextVar = contextvars.ContextVar("download_sound", default=False)
 _BEST: contextvars.ContextVar = contextvars.ContextVar("download_best", default=False)
+# Whether the free limits hold for this download (free_limits.py): the best version of at most
+# free_limits.HEIGHT where the site offers a choice, and a "too_long" for a longer video, before it is
+# fetched where the route says how long it is. A route that does not say is checked by the caller.
+_FREE: contextvars.ContextVar = contextvars.ContextVar("download_free", default=False)
+
+
+# ProviderFailed("too_long") for a video over the free length, when the free limits hold.
+def _within_free_length(seconds) -> None:
+    if _FREE.get() and free_limits.too_long(seconds):
+        raise ProviderFailed(f"{int(seconds)} seconds long", "too_long")
 # True while lookup() asks: the routes that fetch the file inside the route (the relays for the unadvertised site) then stop at the instance's answer and fetch nothing.
 _LOOKUP: contextvars.ContextVar = contextvars.ContextVar("lookup_only", default=False)
 
@@ -1590,14 +1649,16 @@ def _timeout_for(name: str) -> float:
 # other routes take it as no height.
 async def resolve(platform: str, url: str, max_mb: int | None = None,
                   height: "int | None" = None, exact: bool = False, sound: bool = False,
-                  best: bool = False) -> Resolved:
+                  best: bool = False, free: bool = False) -> Resolved:
     token = _LIMIT_MB.set(max_mb)
+    limited = _FREE.set(free)
     wanted = _HEIGHT.set((height, exact) if height else None)
     heard = _SOUND.set(sound)
     finest = _BEST.set(best)
     try:
         return await _resolve(platform, url)
     finally:
+        _FREE.reset(limited)
         _BEST.reset(finest)
         _SOUND.reset(heard)
         _HEIGHT.reset(wanted)
@@ -1791,12 +1852,17 @@ async def _resolve(platform: str, url: str) -> Resolved:
             continue
         started = time.perf_counter()
         timeout = _timeout_for(name)
+        if net.MOVING.get() is not None:
+            net.MOVING.get().start()
         try:
             resolved = await asyncio.wait_for(fn(url), timeout=timeout)
             if not resolved.items:
                 raise ProviderFailed("returned nothing", "missing")
         except ProviderFailed as exc:
             failures[name] = exc
+            if exc.kind == "too_long":
+                # The route worked, and the video's length is the same everywhere.
+                raise NothingWorked(platform, failures) from exc
             skipped.update(exc.skip)
             _record_fail(name, str(exc))
             logger.info("provider %s failed for %s: %s", name, platform, exc)
@@ -2157,4 +2223,6 @@ async def download(item: MediaItem, work_dir: str | None = None, max_mb: int | N
             continue
         item.path = path
         return path
-    raise FetchError(str(last) if last else "Nothing to download.")
+    # No words of its own: what httpx says is empty for a timeout, or names the address. The caller says
+    # that it did not work (on TestBot, 2026-12-25, a timeout ended a download without a word).
+    raise FetchError("") from last

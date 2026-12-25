@@ -290,19 +290,21 @@ Reddit or X and sends back the media behind it. Everything under
   to can get it back, and a download over 100 MB is never kept.
 - **For a group chat the bot was added to:** the group's id and its `/settings`
   (which sites' links to download, the quality, video or file, the credit line,
-  who may change them), and whether its admins turned the copyright note off.
-  Nothing about the group's members. Deleted when the bot leaves the group or is
-  removed from it. To see the links, the bot reads every
+  who may change them and which of them an admin set), the Telegram ID of whoever
+  added the bot, who may change those settings, and whether its admins turned the
+  copyright note off. Nothing about the group's other members. Deleted when the bot
+  leaves the group or is removed from it; the ID also with `/deletemydata`. To see the links, the bot reads every
   message in the group (it can only as an admin, or with Telegram's privacy mode
   off for it) and keeps nothing from those without one. A link it downloads is
   handled like one sent in a private chat, on the allowance of the person who
   posted it, who then counts as having used the bot; nobody else in the group does.
 - **For a channel the bot was added to (it can only be added as an admin):** the
   channel's id and its settings (which sites' links, the quality, video or file, the
-  credit line and its language, whether to post anew), until the bot leaves the channel
-  or is removed from it. Nothing about the channel's subscribers or admins: the admin
-  who adds the bot gets the settings once in a private chat, and nothing about them is
-  kept. The bot reads the channel's new posts and keeps nothing from them. It puts the
+  credit line and its language, whether to post anew), and the Telegram ID of the admin
+  who added the bot, whose donation decides the limits there, until the bot leaves the
+  channel or is removed from it; the ID also goes with `/deletemydata`. Nothing about
+  the channel's subscribers or other admins. The admin who adds the bot gets the
+  settings once in a private chat. The bot reads the channel's new posts and keeps nothing from them. It puts the
   media a link holds into the post itself (or posts it anew and deletes the link post),
   and deletes the files from its server right after. A channel's links use nobody's
   daily allowance and count nobody as having used the bot.
@@ -607,6 +609,14 @@ per post. The DownloaderBot privacy section above has the details.
 cannot make the bot unusable or unaffordable for everyone else. Working around
 it, by any means, is grounds for being blocked.
 
+**Without a donation.** A video comes in up to 720p and up to 3 minutes long, from any
+site; where a site offers one quality only, that one is sent. Any donation through
+`/donate`, once and of any size, opens 1080p and videos of up to 3 hours for good; it is
+still a voluntary contribution, and it is not refunded. In a group it is the person who
+posted the link whose donation counts, in a channel whoever added the bot. Without a
+donation, a video over these limits can be had in a private chat as a large download, on
+the terms below, whatever its size. Photos and the sound alone are not limited.
+
 **Large files.** A download over 48 MB costs **⚡7 for the first 100 MB and less
 for each 100 MB after (⚡76 for 2000 MB)**.
 Two large downloads a week are free for each account, up to 2000 MB each, with
@@ -616,9 +626,11 @@ Monday at 00:00 UTC. The free ones of all accounts together stop for the week on
 the bot fetches a large file only once large files have been switched on in
 `/settings` -- they are off until then -- says before it starts that it
 costs credit, and charges only once the file has arrived. A balance that does
-not cover it is charged nothing. A large file that cannot be sent costs
-nothing: its credit goes back, and so does the credit of one stopped with
-`/cancel`. A large file the bot has already sent is sent again at once, from the copy
+not cover it is charged nothing. A large file that fails for the bot's reasons costs
+nothing: its credit, or the free one it used, goes back.
+**Stopping one with `/cancel` does NOT give anything back:** the free one is used up, and
+credit already taken stays taken; stopped before the file has arrived, it costs the least
+a large file does (⚡7). The bot says so while the download runs. A large file the bot has already sent is sent again at once, from the copy
 Telegram keeps, and costs the same.
 
 ## AnonBot terms

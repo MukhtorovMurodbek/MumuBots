@@ -32,6 +32,7 @@ import lifecycle
 import live_message
 import problems
 from live_message import LiveMessage
+from progress import clock, progress_bar, time_left
 from shared_features import emit_event, note_job, note_stat, report_markup
 
 logger = logging.getLogger(__name__)
@@ -59,37 +60,8 @@ def _pair(job: jobs.Job) -> str:
     return f"{job.src_ext}->{target}"
 
 
-BAR_CELLS = 10
-
-
 # ---- The status card: one message, redrawn while the person waits ----
 #
-# Ten cells and the percentage. Never 100% before the work is done: a
-# full bar with the file still to come reads as a hang.
-def progress_bar(fraction: float) -> str:
-    fraction = max(0.0, min(fraction, 0.99))
-    filled = int(fraction * BAR_CELLS + 0.5)
-    return "🟩" * filled + "⬜" * (BAR_CELLS - filled) + f" {int(fraction * 100)}%"
-
-
-# 0:07, 1:42, 12:05 -- a waiting time somebody can read at a glance.
-def clock(seconds: float) -> str:
-    seconds = max(0, int(seconds))
-    return f"{seconds // 60}:{seconds % 60:02d}"
-
-
-# Seconds still to go, from the rate so far -- or None until there is a
-# rate worth believing: a guess from the first second is noise, and a
-# number that swings wildly is worse than no number.
-def time_left(done: float, total: float, elapsed: float) -> float | None:
-    if not total or done <= 0 or elapsed < 3:
-        return None
-    fraction = done / total
-    if fraction < 0.03 or fraction >= 1:
-        return None
-    return elapsed * (1 - fraction) / fraction
-
-
 def status_card(lang: str, job: jobs.Job, now: float | None = None) -> str:
     now = time.monotonic() if now is None else now
     stage = job.extra.get("stage") or "converting"

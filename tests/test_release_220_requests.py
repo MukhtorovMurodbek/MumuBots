@@ -58,11 +58,15 @@ def test_the_last_download_is_kept_for_ten_minutes_by_default():
 
 # ── DownloaderBot: group chats ───────────────────────────────────────────────
 
-def test_group_settings_default_to_every_link_as_video():
+def test_group_settings_default_to_the_named_sites_as_video():
     groups = load(DOWNLOADER, "groups")
     settings = groups.normalize(None)
     assert settings["on"] and not settings["as_file"]
-    assert set(settings["platforms"]) == set(groups.PLATFORMS)
+    platforms = load(DOWNLOADER, "platforms")
+    assert set(settings["platforms"]) == set(groups.PLATFORMS) - {platforms.UNADVERTISED}
+    # A group that had saved the full list keeps it; a channel still starts with every site.
+    assert set(groups.normalize({"platforms": list(groups.PLATFORMS)})["platforms"]) == set(groups.PLATFORMS)
+    assert set(load(DOWNLOADER, "channels").normalize(None)["platforms"]) == set(groups.PLATFORMS)
     # Something stored by a later version, or broken, still reads.
     odd = groups.normalize({"quality": 999, "platforms": ["tiktok", "myspace"], "as_file": "yes", "new": 1})
     assert odd["quality"] == 0 and odd["platforms"] == ["tiktok"] and odd["as_file"] is False
@@ -75,16 +79,12 @@ def test_group_settings_taps():
     off = groups.apply(settings, "p", "tiktok")
     assert "tiktok" not in off["platforms"] and "tiktok" in settings["platforms"]
     back = groups.apply(off, "p", "tiktok")
-    assert back["platforms"] == list(groups.PLATFORMS)
+    assert back["platforms"] == settings["platforms"]
     assert groups.apply(settings, "q", "480")["quality"] == 480
     assert groups.apply(settings, "q", "123") is None
     assert groups.apply(settings, "as_file")["as_file"] is True
     assert groups.apply(settings, "nonsense") is None
     assert groups.parse("gs:p:tiktok") == ("p", "tiktok") and groups.parse("redo:x") is None
-    # Anybody may change a setting, unless an admin locked them; the lock is admins' alone.
-    assert not groups.needs_admin("p", settings)
-    assert groups.needs_admin("admins", settings)
-    assert groups.needs_admin("p", groups.apply(settings, "admins"))
 
 
 def test_group_settings_are_kept_and_forgotten():

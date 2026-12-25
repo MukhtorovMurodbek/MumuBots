@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import ipaddress
 import os
 import socket
@@ -536,12 +537,18 @@ class TooLarge(FetchError):
 # working download into a "that file is unavailable" for no reason at all.
 # Content-Length on the GET says the same thing a beat later and is always
 # there when it matters.
+# The progress.Moving of the download in this task, or None: what is fetched here is noted there, and
+# yt-dlp's own fetching too (video.py; asyncio.to_thread takes the context along).
+MOVING: contextvars.ContextVar = contextvars.ContextVar("download_moving", default=None)
+
+
 async def stream_to_file(url: str, path: str, limit: int = MAX_RESPONSE_BYTES,
                          headers: dict | None = None) -> int:
     def too_big(size: "int | None" = None):
         return TooLarge("That file is too big to send through Telegram.", size)
 
     total = 0
+    moving = MOVING.get()
     with open(path, "wb") as out:
         async with client().stream("GET", url, headers=headers or {}) as response:
             response.raise_for_status()
@@ -558,4 +565,6 @@ async def stream_to_file(url: str, path: str, limit: int = MAX_RESPONSE_BYTES,
             async for chunk in body_chunks(response, limit, too_big):
                 total += len(chunk)
                 out.write(chunk)
+                if moving is not None:
+                    moving.note(path, total, declared or (guessed if guessed and guessed.isdigit() else 0))
     return total

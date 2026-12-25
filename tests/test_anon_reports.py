@@ -302,6 +302,15 @@ def test_the_bar_check_has_a_group_of_its_own_and_runs_first_in_it(anon, monkeyp
     assert groups[gate_group][0].callback is bot.bar_gate
     early = sorted(group for group in groups if group < gate_group)
     assert [groups[group][0].callback.__name__ for group in early] == ["track_activity", "_gate"]
+    # Telegram's own notices (a topic made, a message pinned) are nobody's message: found on TestBot, where
+    # "topic created" was taken for the first question and the real one refused.
+    from telegram import Chat, ForumTopicCreated, Message, Update
+    relayed = next(handler for _, handler in added if getattr(handler, "callback", None) is bot.handle_message)
+    now, chat = datetime.now(timezone.utc), Chat(1, "private")
+    notice = Message(1, now, chat, forum_topic_created=ForumTopicCreated("New Chat", 1))
+    for message, wanted in ((notice, False), (Message(2, now, chat, pinned_message=notice), False),
+                            (Message(3, now, chat, text="hello"), True)):
+        assert bool(relayed.check_update(Update(1, message=message))) is wanted
 
 
 def test_a_button_under_a_message_telegram_calls_inaccessible_still_asks(anon):

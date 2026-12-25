@@ -103,7 +103,7 @@ def large(picker, monkeypatch, tmp_path):
             await gate["fetch"].wait()
         return item.path
 
-    async def send_large(update, context, items, lang, status=None, as_file=False):
+    async def send_large(update, context, items, lang, status=None, as_file=False, **_k):
         if gate["send"] is not None:
             gate["at"] = "send"
             await gate["send"].wait()
@@ -178,20 +178,34 @@ def _cancel_while(bot, where: str, gate, shutdown: bool = False):
     return status, out
 
 
-def test_cancel_before_the_charge_takes_nothing(large):
+def test_cancel_before_the_file_is_here_costs_the_least_a_large_download_does(large):
     bot, ledger, stored, gate = large
     status, out = _cancel_while(bot, "fetch", gate)
     assert out["listed"] == [bot.LARGE_CANCEL_KEY] and out["stopped"] == "the large download"
-    assert out["result"] is False and ledger == [] and stored == []
-    assert status.text == bot.i18n.t("en", "large_files_cancelled") and bot._large_jobs == {}
+    assert out["result"] is False and stored == [] and bot._large_jobs == {}
+    assert ledger == [(-19, "spend", "large download cancelled")]
+    assert "⚡19 is not given back" in status.text and "⚡400" in status.text
 
 
-def test_cancel_after_the_charge_gives_it_back(large):
+def test_cancel_after_the_charge_gives_nothing_back(large):
     bot, ledger, stored, gate = large
     status, out = _cancel_while(bot, "send", gate)
     assert out["result"] is False and stored == []
-    assert ledger == [(-19, "spend", "large download, 1 MB"), (19, "refund", "large download cancelled")]
-    assert "⚡19 is back" in status.text and "⚡419" in status.text
+    assert ledger == [(-19, "spend", "large download, 1 MB")]
+    assert "⚡19 is not given back" in status.text and "⚡400" in status.text
+
+
+def test_what_cancelling_costs_is_said_while_it_runs(large):
+    bot, _, _, gate = large
+    said = []
+
+    class Recording(FakeLive):
+        async def set(self, _bot, text, **kwargs):
+            said.append(text)
+            await super().set(_bot, text, **kwargs)
+
+    asyncio.run(bot._large_download(update_for(), context_for(), Recording(""), "en", "tiktok", TIKTOK))
+    assert "/cancel stops it, but the ⚡ are not given back (at least ⚡19)." in said[0]
 
 
 def test_a_shutdown_still_refunds_and_ends_the_task(large):
@@ -392,5 +406,5 @@ def test_the_new_texts_exist_in_every_language():
         for key in ("cancel_item_large", "cancel_button_large", "large_files_cancelled", "refresh_how"):
             assert i18n.t(lang, key) and "{" not in i18n.t(lang, key)
         assert "4" in i18n.t(lang, "refresh_too_soon", hours=4)
-        assert "⚡19" in i18n.t(lang, "large_files_cancelled_refunded", price=19, balance=419)
+        assert "⚡19" in i18n.t(lang, "large_files_cancelled_charged", price=19, balance=419)
         assert "refresh" in i18n.COMMAND_MENU.get(lang, {"refresh": ""}) or lang == "en"

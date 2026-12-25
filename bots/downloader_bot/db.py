@@ -476,8 +476,8 @@ def init_db(dsn: str = DATABASE_URL) -> None:
             """
         )
         # A group chat's settings (groups.py), as JSON so a setting added later
-        # needs no new column. Keyed by the group's chat id; nothing about who
-        # is in it or who changed what.
+        # needs no new column. Keyed by the group's chat id; about people it
+        # holds only the id of whoever added the bot (`added_by`).
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS group_settings (
@@ -994,6 +994,14 @@ def download_allowance(user_id: int) -> dict:
     return state
 
 
+# Whether this person has ever donated here (free_limits.py; family_link.has_paid asks about the others).
+def has_donated(user_id: int) -> bool:
+    with pooled_read() as conn:
+        return bool(conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM star_transactions WHERE user_id = %s AND status = 'paid')",
+            (user_id,)).fetchone()[0])
+
+
 # Counted when a download is STARTED, not when it succeeds. A fetch that
 # fails still cost the fetch, and counting only successes would make a
 # string of failures free -- which is the cheapest way to keep the bot
@@ -1239,6 +1247,10 @@ def erase_user(user_id: int) -> int:
             removed += cur.rowcount or 0
         cur = conn.execute("DELETE FROM copyright_note_off WHERE chat_id = %s OR turned_off_by = %s",
                            (user_id, user_id))
+        removed += cur.rowcount or 0
+        # Whoever added the bot to a group or channel is forgotten there; its settings stay.
+        cur = conn.execute("UPDATE group_settings SET settings = settings - 'added_by' "
+                           "WHERE settings->'added_by' = to_jsonb(%s::bigint)", (user_id,))
         removed += cur.rowcount or 0
         conn.execute(
             "UPDATE star_transactions SET username = NULL "

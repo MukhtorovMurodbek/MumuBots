@@ -70,12 +70,18 @@ def test_one_that_is_not_delivered_is_not_used_up(free, monkeypatch):
     monkeypatch.setattr(bot, "_send_large", sender)
     for where in ("fetch", "send"):
         free.gate.update(fetch=None, send=None, at=None)
+        _, out = _cancel_while(bot, where, free.gate, shutdown=True)
+        assert out["result"] == "cancelled" and db.free_large_left(user, 2) == 2 and free.ledger == []
+
+
+def test_a_persons_own_cancel_uses_the_free_one_up(free):
+    bot, db = free.bot, free.db
+    user = update_for().effective_user.id
+    for where, left in (("fetch", 1), ("send", 0)):
+        free.gate.update(fetch=None, send=None, at=None)
         status, out = _cancel_while(bot, where, free.gate)
-        assert out["result"] is False and "Nothing was charged" in status.text
-        assert db.free_large_left(user, 2) == 2
-    free.gate.update(fetch=None, send=None, at=None)
-    _, out = _cancel_while(bot, "send", free.gate, shutdown=True)
-    assert out["result"] == "cancelled" and db.free_large_left(user, 2) == 2 and free.ledger == []
+        assert out["result"] is False and f"The free one is used up; left this week: {left}." in status.text
+        assert db.free_large_left(user, 2) == left and free.ledger == []
 
 
 def test_the_limit_for_everybody_stops_the_free_ones_until_monday(free, monkeypatch):
@@ -116,8 +122,7 @@ def test_one_cancelled_while_it_is_sent_still_counts_against_the_week(free):
     bot, db = free.bot, free.db
     free.gate.update(fetch=None, send=None, at=None)
     _, out = _cancel_while(bot, "send", free.gate)
-    user = update_for().effective_user.id
-    assert out["result"] is False and db.free_large_left(user, 2) == 2 and db.free_large_mb_this_week() == 1
+    assert out["result"] is False and db.free_large_mb_this_week() == 1
 
 
 def test_two_at_once_cannot_both_be_the_last(free):
@@ -337,3 +342,29 @@ def test_a_post_just_read_is_not_asked_about(again, monkeypatch, store):
     store.forget_all()
     assert asyncio.run(again.bot._resend_by_file_id(update_for(), context_for(), "en", FakeLive(""), "tiktok",
                                                     TIKTOK, None, seen_public=True)) is True
+
+
+# ── a file whose address does not answer ─────────────────────────────────────
+
+def test_a_file_that_never_answers_has_no_words_of_its_own(monkeypatch):
+    resolvers = load(DOWNLOADER, "resolvers")
+
+    async def silent(*_a, **_k):
+        raise httpx.ConnectTimeout("")
+
+    monkeypatch.setattr(resolvers.net, "stream_to_file", silent)
+    item = resolvers.MediaItem("video", url="https://media.example/a.mp4", alt_urls=["https://media.example/b.mp4"])
+    with pytest.raises(resolvers.FetchError) as caught:
+        asyncio.run(resolvers.download(item))
+    assert str(caught.value) == "" and isinstance(caught.value.__cause__, httpx.ConnectTimeout)
+
+
+def test_and_the_person_is_told_that_it_did_not_work(free, monkeypatch):
+    bot, db = free.bot, free.db
+
+    async def nothing(*_a, **_k):
+        raise bot.net.FetchError("")
+
+    monkeypatch.setattr(bot.resolvers, "download", nothing)
+    done, status, user = _download(bot)
+    assert not done and "That didn't work" in status.text and db.free_large_left(user, 2) == 2
