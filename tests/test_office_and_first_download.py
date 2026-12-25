@@ -382,5 +382,5 @@ def test_owner_accounts_are_left_out_of_taps_stats_and_usage(monkeypatch):
     counted_updates = run(some_updates())
     assert counted_updates == 2
     assert sf.take_taps() == {"convfmt:pdf": 2}
-    assert sf.take_stats() == {("conversion", "pptx>pdf"): 2}
+    assert sf.take_stats() == {("conversion", "pptx>pdf"): 2, ("updates_from", "private"): 2}
     assert not ({111, 222, 333} & sf._usage_users) and {444, 555} <= sf._usage_users

@@ -138,6 +138,7 @@ from import_utils import (
     MAX_IMPORT_PER_RUN,
 )
 from shared_features import (
+    note_account,
     note_stat,
     publish_profile,
     publish_commands,
@@ -313,7 +314,7 @@ BOT_COMMANDS = [
     BotCommand("cancel", "Stop the current step"),
     BotCommand("help", "Everything this bot does"),
     BotCommand("feedback", "Suggest something, or report a problem"),
-    BotCommand("balance", "⚡ credit balance"),
+    BotCommand("balance", "⚡MumuCredits balance"),
     BotCommand("donate", "Chip in for hosting costs"),
     BotCommand("paysupport", "Trouble with a payment"),
     BotCommand("privacy", "What is kept, and for how long"),
@@ -1918,6 +1919,7 @@ async def _add_and_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE, l
     context.user_data["last_sticker_id"] = file_id
     context.user_data["sticker_count"] = context.user_data.get("sticker_count", 0) + 1
     note_stat("sticker", "video" if getattr(input_sticker, "format", None) == "video" else "picture")
+    note_account(update.effective_user.id, "stickers")
     for choice in ("speed", "res", "fps"):
         if (fit or {}).get(choice):
             note_stat("video_fit", choice)

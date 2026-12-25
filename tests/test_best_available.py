@@ -101,7 +101,7 @@ def test_the_card_puts_best_first_with_its_note(picker, resolvers, monkeypatch):
     _, _, kwargs = update.effective_message.calls[-1]
     rows = kwargs["reply_markup"].inline_keyboard
     assert rows[0][0].text == "🏆 Best available · 2160p60 · 300 MB ⚡"
-    assert "always arrives as a file" in kwargs["caption"] and "⚡" in kwargs["caption"]
+    assert "Can only be sent as a file." in kwargs["caption"] and "⚡" in kwargs["caption"]
     token = next(iter(context.user_data["picks"]))
     asyncio.run(bot.pick_callback(update_for(data=f"pick:{token}:b"), context))
     asyncio.run(seen["work"][-1]())

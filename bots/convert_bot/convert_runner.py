@@ -33,7 +33,7 @@ import live_message
 import problems
 from live_message import LiveMessage
 from progress import clock, progress_bar, time_left
-from shared_features import emit_event, note_job, note_stat, report_markup
+from shared_features import bucket, emit_event, note_account, note_job, note_stat, report_markup
 
 logger = logging.getLogger(__name__)
 
@@ -256,6 +256,13 @@ class ConvertRunner(jobs.Runner):
         # After the person's line, and never in its way: a statistic must not cost them their result.
         try:
             note_stat("conversion", f"{formats.normalise(job.src_ext)}>{formats.normalise(job.target_ext)}")
+            note_account(job.user_id, "conversions")
+            kb = (getattr(outcome, "bytes", 0) or 0) // 1024
+            note_stat("kb_out", "private", kb)
+            note_account(job.user_id, "kb_out", kb)
+            note_stat("file_mb", bucket(kb / 1024, (1, 5, 20, 48, 200, 1000)))
+            if job.started_at:
+                note_stat("took_s", bucket(time.monotonic() - job.started_at, (5, 15, 30, 60, 180)))
         except Exception:
             logger.debug("Conversion not counted", exc_info=True)
 

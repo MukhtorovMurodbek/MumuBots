@@ -1,4 +1,4 @@
-"""3.2.0: the bot's name and a link typed in any chat put the post there: at once when it was sent before,
+"""3.1.0: the bot's name and a link typed in any chat put the post there: at once when it was sent before,
 else a line that turns into the post, or into the bare link when the post cannot be had."""
 import asyncio
 from types import SimpleNamespace
@@ -106,7 +106,7 @@ def _pick(state, result_id="fetch", text=TIKTOK, message_id="inline-1", bot=None
 
 def test_nothing_but_a_hint_without_a_link_or_for_the_site_left_out(inlined):
     for text, words in (("", "Add a link"), ("look", "Add a link"),
-                        (f"https://www.{unadvertised()[0]}.com/watch?v=abcdefghijk", "only in the bot's own chat")):
+                        (f"https://www.{unadvertised()[0]}.com/watch?v=abcdefghijk", "Not available in inline mode")):
         results, kwargs = _ask(inlined, text)
         assert results == [] and words in kwargs["button"].text and kwargs["button"].start_parameter
         assert kwargs["is_personal"] is True

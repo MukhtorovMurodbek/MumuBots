@@ -700,7 +700,7 @@ STATS_LABELS = {
 
 
 def _stats_report(days: int) -> str:
-    rows = family_link.stats_history(days)
+    rows = [row for row in family_link.stats_history(days) if not _is_survey(row["metric"])]
     if not rows:
         return "No statistics recorded yet."
     per_bot: dict[str, dict[str, list]] = {}
@@ -740,6 +740,90 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"\u26a0\ufe0f Couldn't read the statistics: {exc}")
         return
     await send_long(context, update.effective_chat.id, report, "stats.txt")
+
+
+# /survey: the numbers to tune the limits and the machine by (3.1.0; "The technical survey" in
+# shared_features.py) -- traffic by where it went, what one account uses at most in a day, how big and how slow.
+# Totals and maxima only, nothing about who. The buckets' edges are the bots' own.
+SURVEY_DAYS = 7
+SURVEY_USAGE = f"Usage: /survey [days] -- from 1 to {STATS_MAX_DAYS} days, {SURVEY_DAYS} if not said."
+_SURVEY_LINES = (
+    ("sent_by", "Deliveries"), ("updates_from", "Messages and taps read"), ("file_mb", "Size of a file, MB"),
+    ("took_s", "Seconds from asking to having it"), ("video_min", "Length of a video, minutes"),
+    ("video_p", "Height of a video"), ("failed", "Failed, site:why"),
+    ("accounts_by_downloads", "Accounts a day, by downloads"), ("accounts_by_conversions", "Accounts a day, by conversions"),
+    ("accounts_by_stickers", "Accounts a day, by stickers"), ("accounts_by_updates", "Accounts a day, by messages and taps"))
+_SURVEY_OTHER = ("kb_in", "kb_out", "memory_mb", family_link.MAXIMA)
+
+
+def _is_survey(metric: str) -> bool:
+    return metric in _SURVEY_OTHER or any(metric == known for known, _ in _SURVEY_LINES)
+
+
+def _size_of_kb(kb: int) -> str:
+    return f"{kb / 1024 / 1024:.1f} GB" if kb >= 1024 * 1024 else f"{kb / 1024:.1f} MB"
+
+
+# "<=5" before "<=15" before ">180"; anything else by how often it was.
+def _survey_order(item: "tuple[str, int]"):
+    edge = item[0].lstrip("<=>")
+    return (0, float(edge), item[0].startswith(">")) if edge.isdigit() and item[0][0] in "<>" else (1, -item[1], 0)
+
+
+def _survey_bot(metrics: dict) -> "list[str]":
+    lines = []
+    came, went = dict(metrics.get("kb_in", ())), dict(metrics.get("kb_out", ()))
+    if came or went:
+        lines.append(f"  Traffic: {_size_of_kb(sum(came.values()))} in, {_size_of_kb(sum(went.values()))} out")
+        for place in sorted(set(came) | set(went), key=lambda name: -(came.get(name, 0) + went.get(name, 0))):
+            parts = [f"{_size_of_kb(side.get(place, 0))} {word} ({side.get(place, 0) * 100 // max(1, sum(side.values()))}%)"
+                     for side, word in ((came, "in"), (went, "out")) if side]
+            lines.append(f"    {place}: " + ", ".join(parts))
+    most = dict(metrics.get(family_link.MAXIMA, ()))
+    if most:
+        lines.append("  Most by one account in a day: " + ", ".join(
+            f"{_size_of_kb(n)} {key[3:]}" if key.startswith("kb_") else f"{n} {key}" for key, n in most.items()))
+    for metric, label in _SURVEY_LINES:
+        items = sorted(metrics.get(metric, ()), key=_survey_order)
+        if items:
+            lines.append(f"  {label}: " + " · ".join(f"{key}: {n}" for key, n in items[:STATS_MAX_LINES]))
+    memory = dict(metrics.get("memory_mb", ()))
+    if memory.get("samples"):
+        lines.append(f"  Memory: {memory.get('used', 0) // memory['samples']} MB used and "
+                     f"{memory.get('cached_files', 0) // memory['samples']} MB of cached files, on average")
+    return lines
+
+
+def _survey_report(days: int) -> str:
+    per_bot: dict[str, dict[str, list]] = {}
+    for row in family_link.stats_history(days):
+        if _is_survey(row["metric"]):
+            n = row["top"] if row["metric"] == family_link.MAXIMA else row["n"]
+            per_bot.setdefault(row["bot_id"], {}).setdefault(row["metric"], []).append((row["key"], int(n)))
+    if not per_bot:
+        return "Nothing surveyed yet: the numbers start with version 3.1.0."
+    lines = [f"Technical survey, last {days} days (numbers only, nothing about who)"]
+    for child in CHILDREN:
+        if child["id"] in per_bot:
+            lines += ["", child["name"], *_survey_bot(per_bot[child["id"]])]
+    return "\n".join(lines)
+
+
+async def survey_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await guard(update, context):
+        return
+    days = SURVEY_DAYS
+    if context.args:
+        days = int(context.args[0]) if context.args[0].isdigit() else 0
+        if len(context.args) > 1 or not 1 <= days <= STATS_MAX_DAYS:
+            await update.message.reply_text(SURVEY_USAGE)
+            return
+    try:
+        report = await asyncio.to_thread(_survey_report, days)
+    except Exception as exc:
+        await update.message.reply_text(f"\u26a0\ufe0f Couldn't read the survey: {exc}")
+        return
+    await send_long(context, update.effective_chat.id, report, "survey.txt")
 
 
 # The three buttons under the /status board.
@@ -1934,15 +2018,14 @@ async def balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not args:
         totals, rows = await asyncio.to_thread(family_link.star_balance_overview, BALANCE_OVERVIEW_ROWS)
         lines = [
-            "⚡ Credit balances, whole family",
+            "⚡MumuCredits balances, whole family",
             "",
             f"  Outstanding: {totals['outstanding']} ⚡ across {totals['wallets']} wallet(s)",
             f"  Ever credited: {totals['topped_up']} ⚡   ever spent: {totals['spent']} ⚡",
             f"  Real money behind it: {totals['stars_paid']} ⭐",
-            f"  Bonus credit still unspent (expires if unused): {totals['bonus']} ⚡",
+            f"  Gifts still unspent (they expire): {totals['bonus']} ⚡",
             f"  Rate: 1 ⭐ = {family_link.credit_for_stars(1)} ⚡ · ladder: "
-            + (", ".join(f"next {size} ⭐ at {mult:g}x" for size, mult in family_link.TOPUP_LADDER) or "off")
-            + f" · bonus expires after {family_link.BONUS_EXPIRY_DAYS} days",
+            + (", ".join(f"next {size} ⭐ at {mult:g}x" for size, mult in family_link.TOPUP_LADDER) or "off"),
         ]
         if rows:
             lines += ["", "Largest balances:"]
@@ -1951,7 +2034,7 @@ async def balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                              f"  (in {row['topped_up']}, out {row['spent']},"
                              f" paid {row['stars_paid']} ⭐)")
         else:
-            lines += ["", "  Nobody holds any credit yet."]
+            lines += ["", "  Nobody holds any MumuCredits yet."]
         lines += ["", "One person: /balance &lt;user_id&gt; · "
                       "change it: /balance &lt;user_id&gt; +100"]
         await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
@@ -2005,7 +2088,7 @@ async def balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"  Balance: {totals['balance']} ⚡",
         f"  Credited over time: {totals['topped_up']} ⚡   spent: {totals['spent']} ⚡",
         f"  Actually paid: {totals['stars_paid']} ⭐",
-        f"  Bonus credit: {totals['bonus']} ⚡"
+        f"  From gifts: {totals['bonus']} ⚡"
         + (f", next {totals['bonus_next_amount']} ⚡ expires {totals['bonus_next_expiry']:%Y-%m-%d}"
            if totals["bonus"] else ""),
     ]
@@ -2037,7 +2120,7 @@ async def addcredit_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             "Usage: /addcredit &lt;user_id&gt; &lt;amount&gt;\n"
             "Adds that many ⚡ to the account. It does not expire. "
-            "To take credit away or set an exact number, use /balance.",
+            "To take them away or set an exact number, use /balance.",
             parse_mode=ParseMode.HTML)
         return
     user_id, amount = int(args[0]), int(amount_text)
@@ -3667,6 +3750,7 @@ HELP = f"""👪 <b>ManagerBot</b> — the family's manager.
 /idle [bot] — how quiet each bot is, and whether sleeping would pay
 /buttons [days] — how often each button is tapped, per bot (counts only)
 /stats [days] — what the bots did, per day: sites, conversions, stickers
+/survey [days] — traffic, sizes, times, and the most one account uses in a day
     (anonymous counts, nothing about who)
 /providers — which of DownloaderBot's download routes work, which rest
 /probe — test every download route, from DownloaderBot's container
@@ -3698,7 +3782,7 @@ Anyone else who writes here reaches the operator: each message arrives copied,
     back to that person, without the operator's name. Nothing about it is stored.
 
 <b>Money</b>
-/balance [id] [±n|=n] — see or change a credit balance
+/balance [id] [±n|=n] — see or change a MumuCredits balance
 /addcredit &lt;id&gt; &lt;amount&gt; — put ⚡ into an account
 /gift &lt;bot|all&gt; &lt;key&gt; &lt;credits&gt; &lt;last day&gt; — bonus ⚡ for everyone,
     once each: each bot counts first, and nothing is given until it is confirmed
@@ -3737,7 +3821,7 @@ def _help_page_gift() -> str:
 • bot|all — one bot (any unambiguous start of its name) or all four. Somebody who uses two bots still gets it once.
 • key — names this gift. {key_rule} A key is given at most once per person, across the whole family, for ever: sending the same /gift twice is safe, and a new gift needs a new key.
 • credits — a whole number from 1 to {max_credit}.
-• last day — YYYY-MM-DD, from tomorrow up to {days} days ahead. The credit is bonus: spent before ordinary credit, and whatever is left disappears at the end of that day, UTC.
+• last day — YYYY-MM-DD, from tomorrow up to {days} days ahead. Gifts are spent before bought MumuCredits, and whatever is left disappears at the end of that day, UTC.
 
 What happens:
 1. Each bot first only counts, and says so in a message of its own: how many people it knows, how many would get it, how much ⚡ in all, and the notice they will read. Nothing is given.
@@ -3770,11 +3854,11 @@ What /promo shows depends on where the gift stands:
 
 Once started:
 • Claiming stays open until the end of {claim_last_day} (midnight UTC), whenever the gift was started.
-• The first message a person sends to ConvertBot or DownloaderBot in that time gives them {amount} ⚡ of bonus credit, once in all, not once per bot. They are told in their own language.
+• The first message a person sends to ConvertBot or DownloaderBot in that time gives them {amount} ⚡MumuCredits, once in all, not once per bot. They are told in their own language.
 • Every gift can be spent until {family_link.promo_spend_by()}, whenever it was claimed. What is left then disappears at the end of that day, UTC.
 • AnonBot shows the ad once to each person who writes to it and does not have the gift yet: not on the first /start of an inbox link, not in the middle of a question, and not again after a restart.
 
-/promo stop ends the claiming at once. Credit already given stays and can be spent until it runs out. Before the start, or after the end, there is nothing to stop.
+/promo stop ends the claiming at once. MumuCredits already given stay and can be spent until they run out. Before the start, or after the end, there is nothing to stop.
 
 /gift is the separate, general tool for any gift under its own key. /promo is this one gift only.
 
@@ -3804,7 +3888,7 @@ Example: /broadcast all --active The bots stop for an update at 22:00 UTC, for a
 def _help_page_balance() -> str:
     top = BALANCE_OVERVIEW_ROWS
     rows = BALANCE_HISTORY_ROWS
-    return f"""⚡ /balance — see or change one person's credit
+    return f"""⚡ /balance — see or change one person's MumuCredits
 
 /balance — the family's overview, with the {top} largest balances.
 /balance <id> — that person's balance, what they paid and spent, their bonus and when it runs out, and their last {rows} movements.
@@ -3815,7 +3899,7 @@ def _help_page_balance() -> str:
 • A bare number ("/balance 123 500") is refused on purpose: say +, - or =.
 • A change happens at once, with no confirmation. The person's /balance shows it as "adjustment", and it is in /events.
 • It is one wallet for the whole family: the same balance in every bot.
-• /addcredit is the short way to add credit that never expires; /gift is for everyone at once.
+• /addcredit is the short way to add MumuCredits that never expire; /gift is for everyone at once.
 
 Example: /balance 123456789 +50
 """
@@ -3826,9 +3910,9 @@ def _help_page_addcredit() -> str:
 
 /addcredit <id> <amount>
 • id: the person's numeric Telegram id. amount: a whole number above 0.
-• It is ordinary credit: it never expires. The person's /balance shows it as "grant".
+• They never expire. The person's /balance shows them as "grant".
 • It happens at once, with no confirmation, and nothing checks that the id is somebody a bot knows: check with /whois <bot> <id> first.
-• To take credit away or set an exact amount: /balance <id> -n or =n.
+• To take MumuCredits away or set an exact amount: /balance <id> -n or =n.
 
 Example: /addcredit 123456789 100
 """
@@ -4206,7 +4290,7 @@ async def gift_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         InlineKeyboardButton("Cancel", callback_data=f"gift:cancel:{nonce}"),
     ]])
     await update.message.reply_text(
-        f"🎁 <b>{amount} ⚡ of bonus credit, good until {html.escape(raw_day)}</b>, "
+        f"🎁 <b>{amount} ⚡MumuCredits as a gift, good until {html.escape(raw_day)}</b>, "
         f"to everyone {html.escape(names)} know(s), once per person "
         f"(key <code>{html.escape(key)}</code>).\n\n"
         f"Each bot is counting now and will report how many people it would give "
@@ -4536,6 +4620,7 @@ BOT_COMMANDS = [
     BotCommand("idle", "How quiet each bot is; would sleeping pay?"),
     BotCommand("buttons", "Button taps per bot, counts only"),
     BotCommand("stats", "Anonymous daily statistics, for infographics"),
+    BotCommand("survey", "Traffic, sizes, times, the most by one account"),
     BotCommand("run", "Run a command inside another bot"),
     BotCommand("restart", "Restart a bot's service once nobody is using it"),
     BotCommand("shutdown", "Stop a bot's service once nobody is using it"),
@@ -4544,8 +4629,8 @@ BOT_COMMANDS = [
     BotCommand("whois", "Look a user up through a bot"),
     BotCommand("users", "Active users per bot"),
     BotCommand("people", "Unique users over time"),
-    BotCommand("balance", "See or change a credit balance"),
-    BotCommand("addcredit", "Add ⚡ credit to an account by Telegram id"),
+    BotCommand("balance", "See or change a MumuCredits balance"),
+    BotCommand("addcredit", "Add ⚡MumuCredits to an account by Telegram id"),
     BotCommand("gift", "Bonus ⚡ for everyone; counts, then asks"),
     BotCommand("promo", "The 220 ⚡ gift: start, status, stop"),
     BotCommand("donations", "Paid donations per bot"),
@@ -4699,6 +4784,7 @@ def main():
     app.add_handler(CommandHandler("idle", idle_command))
     app.add_handler(CommandHandler("buttons", buttons_command))
     app.add_handler(CommandHandler("stats", stats_command))
+    app.add_handler(CommandHandler("survey", survey_command))
     app.add_handler(CommandHandler("me", me_command))
     app.add_handler(CommandHandler("run", run_command))
     app.add_handler(CommandHandler("ping", broadcast_ping))

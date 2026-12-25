@@ -61,7 +61,7 @@ import re
 import shutil
 import struct
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import resources
 
@@ -152,16 +152,21 @@ class NothingToMerge(MergeError):
 
 # ---- Names ----
 #
-# `instagram_20261007-1432.pdf`: what the person sees the file called.
+# `MumuDownloader_2026-12-25_22-08-31.mp4`: what the person sees any file of this bot's called (the operator,
+# 2026-12-25), with _1, _2... in an album and the title for a sound file. Until 3.1.0 a file kept the name its
+# route gave it, so the name of somebody else's download service could end up on people's phones.
 #
-# UTC, like every other file this family names after the time. The platform
-# is cut down to letters and digits, though it comes from a list this bot
-# keeps, because it is going into a filename that someone else's software
-# will open.
-def output_name(platform: str, ext: str, now: "datetime | None" = None) -> str:
-    now = now or datetime.now(timezone.utc)
-    stem = re.sub(r"[^a-z0-9]+", "", (platform or "").lower()) or "album"
-    return f"{stem}_{now:%Y%m%d-%H%M}.{ext}"
+# The clock is Tashkent's, where most of the people are; the family's own files (backups) are named in UTC.
+NAME = "MumuDownloader"
+_CLOCK = timezone(timedelta(hours=5))
+_EXTENSIONS = {"video": "mp4", "animation": "mp4", "photo": "jpg", "audio": "m4a"}
+
+
+def file_name(kind: str, path: "str | None", n: int = 0, title: "str | None" = None,
+              now: "datetime | None" = None) -> str:
+    middle = "".join(ch for ch in (title or "") if ch.isalnum() or ch in " -_.,()'&").strip(" .")[:60]
+    middle = middle or f"{(now or datetime.now(_CLOCK)).astimezone(_CLOCK):%Y-%m-%d_%H-%M-%S}"
+    return f"{NAME}_{middle}{f'_{n}' if n else ''}.{_safe_ext(path or '', _EXTENSIONS.get(kind, 'bin'))}"
 
 
 # The extension of a file on OUR disk, or `default` if it is not plainly
@@ -173,11 +178,11 @@ def _safe_ext(path: str, default: str = "bin") -> str:
     return ext if ext and len(ext) <= 5 and ext.isascii() and ext.isalnum() else default
 
 
-# `01.jpg` for the first file, `02.mp4` for the second. From the position
+# `MumuDownloader_01.jpg` for the first file of a ZIP, `MumuDownloader_02.mp4` for the second. From the position
 # and from the downloaded file's own extension; nothing the source said the
 # file was called.
 def entry_name(index: int, path: str, width: int = 2) -> str:
-    return f"{index:0{width}d}.{_safe_ext(path)}"
+    return f"{NAME}_{index:0{width}d}.{_safe_ext(path)}"
 
 
 # ---- ZIP ----

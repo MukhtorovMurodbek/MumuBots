@@ -14,11 +14,15 @@ RUN apt-get update \
     fonts-crosextra-carlito fonts-crosextra-caladea fonts-liberation2 fonts-dejavu-core fonts-noto-cjk \
  && rm -rf /var/lib/apt/lists/*
 
+# MALLOC_*: memory that is freed goes back to the system, which the host bills by. mumu-files (below) is for the same:
+# the files whose cached pages the bots let go (shared/resources.py, "Cached files").
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     MALLOC_ARENA_MAX=2 \
+    MALLOC_MMAP_THRESHOLD_=131072 \
+    MALLOC_TRIM_THRESHOLD_=131072 \
     LOG_TO_FILES=0 \
     TESSDATA_PREFIX=/usr/share/tesseract-ocr/5/tessdata \
     MUMU_CHECK_OFFICE=1
@@ -34,6 +38,7 @@ RUN python -m compileall -q main.py bots shared \
  && python main.py --check \
  && useradd --create-home --uid 10001 bots \
  && mkdir -p data && chown -R bots /app/data \
+ && find /usr /app -xdev -type f -size +64k -printf '%s %p\n' | sort -rn | cut -d' ' -f2- > /usr/local/share/mumu-files \
  && chmod 755 /app/start.sh
 
 # tini (process 1) stays root, so its environment -- every variable the host sets, tokens included -- can't be

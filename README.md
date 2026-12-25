@@ -47,7 +47,7 @@ The rest is the bot's own:
 
 **ConvertBot** (`bots/convert_bot/`, settings prefix `CBOT_`): Converts files between formats, and reads the text in pictures and scanned PDFs, on its own machine.
 - `formats.py`: what can be converted to what, and what this host can actually do
-- `jobs.py`: the conversion queue, and what happens to the ⚡ credit
+- `jobs.py`: the conversion queue, and what happens to the MumuCredits (⚡)
 - `convert_runner.py`: the Telegram side of one conversion job
 - `convert_worker.py`: one conversion, in a process of its own, walled in
 - `convert_utils.py`: the image, audio and video conversions, and the price table

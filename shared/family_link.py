@@ -437,7 +437,7 @@ def init_family_schema() -> None:
             f"CREATE INDEX IF NOT EXISTS idx_family_star_ledger_user "
             f"ON {FAMILY_SCHEMA}.star_ledger (user_id, id DESC)"
         )
-        # Bonus credit, one row per payment that earned some. The balance
+        # Bonus credit that runs out, one row per gift (until 3.1.0 also per payment that earned some). The balance
         # above is the only figure anything spends from; this is what says how
         # much of it is bonus and when that part runs out. Spending takes from
         # the soonest-expiring lot first, so what a person loses to expiry is
@@ -616,8 +616,11 @@ def _parse_ladder(spec: str) -> list:
 
 # "stars:multiplier" segments of a person's lifetime Stars, in order; after the
 # last one the multiplier is 1. Empty turns bonuses off.
-TOPUP_LADDER = _parse_ladder(os.environ.get("FAMILY_TOPUP_LADDER", "500:3,500:2"))
-BONUS_EXPIRY_DAYS = int(os.environ.get("FAMILY_BONUS_EXPIRY_DAYS", "90"))
+#
+# Since 3.1.0 (the operator, 2026-12-25): the first 50 Stars at 3x and then the ordinary rate (it was 500 at 3x and
+# 500 at 2x), and nothing that was paid for expires (the bonus did, after 90 days). Only a gift
+# (grant_bonus_once) is in star_bonus_lots now, and runs out.
+TOPUP_LADDER = _parse_ladder(os.environ.get("FAMILY_TOPUP_LADDER", "50:3"))
 
 # Every reason a balance can move, so that a typo becomes a failure here
 # rather than a row nobody can group by later.
@@ -842,8 +845,8 @@ def has_paid(user_id: int) -> bool:
 # Add `delta` credits to a balance and record why. Returns the new
 # balance. Negative deltas are allowed and may take a balance below zero,
 # which simply means no paid work until it is positive again. What arrives
-# this way is ordinary credit and never expires; only topup() creates
-# bonus.
+# this way is ordinary credit and never expires; only a gift does
+# (grant_bonus_once).
 def move_stars(user_id: int, delta: int, reason: str, detail: str | None = None,
                stars_paid: int = 0) -> int:
     if reason not in LEDGER_REASONS:
@@ -897,7 +900,6 @@ def _credited_claim(text: "str | None") -> "dict | None":
 
 
 def _recovered_topup(user_id: int, stars_paid: int, claim: dict) -> dict:
-    expires = _moment(claim.get("expires"))
     try:
         balance = star_balance(user_id)
     except psycopg.OperationalError:
@@ -905,7 +907,7 @@ def _recovered_topup(user_id: int, stars_paid: int, claim: dict) -> dict:
         balance = "?"
     return {"stars": stars_paid, "credited": int(claim.get("credited") or 0),
             "bonus": int(claim.get("bonus") or 0), "balance": balance,
-            "bonus_expires": expires, "lifetime_before": int(claim.get("lifetime_before") or 0),
+            "lifetime_before": int(claim.get("lifetime_before") or 0),
             "recovered": True}
 
 
@@ -948,21 +950,14 @@ def topup(user_id: int, stars_paid: int, detail: str | None = None,
                 ).fetchone()[0])
                 quote = quote_credit(lifetime, stars_paid)
                 balance = _move_in(conn, user_id, quote["base"], "topup", detail, stars_paid)
-                expires = None
                 if quote["bonus"] > 0:
                     balance = _move_in(conn, user_id, quote["bonus"], "bonus",
-                                       f"ladder bonus on {stars_paid} stars, expires in {BONUS_EXPIRY_DAYS} days")
-                    expires = conn.execute(
-                        f"INSERT INTO {FAMILY_SCHEMA}.star_bonus_lots (user_id, amount, remaining, expires_at) "
-                        f"VALUES (%s, %s, %s, now() + make_interval(days => %s)) RETURNING expires_at",
-                        (user_id, quote["bonus"], quote["bonus"], BONUS_EXPIRY_DAYS),
-                    ).fetchone()[0]
+                                       f"first-Stars bonus on {stars_paid} stars")
                 if charge_id:
                     conn.execute(
                         f"UPDATE {FAMILY_SCHEMA}.settings SET value = %s WHERE key = %s",
                         (json.dumps({"at": datetime.now(timezone.utc).isoformat(), "attempt": attempt_id,
                                      "credited": quote["base"], "bonus": quote["bonus"],
-                                     "expires": expires.isoformat() if expires else None,
                                      "lifetime_before": lifetime}, separators=(",", ":")),
                          claim_key),
                     )
@@ -979,7 +974,7 @@ def topup(user_id: int, stars_paid: int, detail: str | None = None,
                        "carrying on with that credit", charge_id)
         return _recovered_topup(user_id, stars_paid, recovered)
     return {"stars": stars_paid, "credited": quote["base"], "bonus": quote["bonus"],
-            "balance": balance, "bonus_expires": expires, "lifetime_before": lifetime}
+            "balance": balance, "lifetime_before": lifetime}
 
 
 # A payment's credit is retried through a database blip (see topup). Three tries
@@ -1690,11 +1685,11 @@ def button_taps_history(days: int = 7) -> list[dict]:
 STATS_RETENTION_DAYS = int(os.environ.get("FAMILY_STATS_RETENTION_DAYS") or 400)
 
 
-# Add a window's anonymous counts, {(metric, key): n}, to today's (UTC) rows.
-def record_stats(stats: dict) -> None:
+# Add a window's anonymous counts, {(metric, key): n}, to today's (UTC) rows, or another `day`'s.
+def record_stats(stats: dict, day=None) -> None:
     if not _enabled or not stats:
         return
-    rows = [(_bot_id, metric[:40], key[:60], n) for (metric, key), n in stats.items()
+    rows = [(_bot_id, day, metric[:40], key[:60], n) for (metric, key), n in stats.items()
             if isinstance(metric, str) and isinstance(key, str) and isinstance(n, int)
             and not isinstance(n, bool) and n > 0]
     if not rows:
@@ -1703,22 +1698,40 @@ def record_stats(stats: dict) -> None:
         with conn.cursor() as cur:
             cur.executemany(
                 f"INSERT INTO {FAMILY_SCHEMA}.daily_stats AS t (bot_id, day, metric, key, n) "
-                f"VALUES (%s, (now() AT TIME ZONE 'UTC')::date, %s, %s, %s) "
+                f"VALUES (%s, coalesce(%s::date, (now() AT TIME ZONE 'UTC')::date), %s, %s, %s) "
                 f"ON CONFLICT (bot_id, day, metric, key) DO UPDATE SET n = t.n + EXCLUDED.n",
                 rows,
             )
         conn.commit()
 
 
+# The largest of something in a day, {what: n}: a later, larger number replaces the day's, a smaller one
+# does not. For the technical survey's "most by one account" (shared_features.note_account).
+MAXIMA = "most_by_one"
+
+
+def record_maxima(maxima: dict, day=None) -> None:
+    rows = [(_bot_id, day, MAXIMA, key[:60], int(n)) for key, n in maxima.items() if n > 0]
+    if not _enabled or not rows:
+        return
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.executemany(
+                f"INSERT INTO {FAMILY_SCHEMA}.daily_stats AS t (bot_id, day, metric, key, n) "
+                f"VALUES (%s, coalesce(%s::date, (now() AT TIME ZONE 'UTC')::date), %s, %s, %s) "
+                f"ON CONFLICT (bot_id, day, metric, key) DO UPDATE SET n = greatest(t.n, EXCLUDED.n)", rows)
+        conn.commit()
+
+
 # Counts per bot, metric and key over the last `days` UTC days, largest
-# first within a metric. Every bot's rows: this is what ManagerBot's /stats
-# asks for.
+# first within a metric, with the largest day's (`top`). Every bot's rows: this is what ManagerBot's
+# /stats and /survey ask for.
 def stats_history(days: int = 30) -> list[dict]:
     if not _enabled:
         return []
     with _connect() as conn:
         cur = conn.execute(
-            f"SELECT bot_id, metric, key, SUM(n)::bigint AS n FROM {FAMILY_SCHEMA}.daily_stats "
+            f"SELECT bot_id, metric, key, SUM(n)::bigint AS n, MAX(n) AS top FROM {FAMILY_SCHEMA}.daily_stats "
             f"WHERE day > (now() AT TIME ZONE 'UTC')::date - %s "
             f"GROUP BY bot_id, metric, key ORDER BY bot_id, metric, SUM(n) DESC, key",
             (days,),
@@ -2198,18 +2211,18 @@ def _i18n():
 # Fallbacks for ManagerBot, and for any key a translation file has not caught
 # up with yet. Never the normal path in the four public bots.
 _PLAIN = {
-    "gift_granted": "\U0001f381 Mumu bots passed 100 users — thanks! {amount} ⚡ of free credit has been added, "
+    "gift_granted": "\U0001f381 Mumu bots passed 100 users — thanks! {amount} free ⚡MumuCredits have been added, "
                     "good until {date}: about {conversions} paid conversions in {convert} or big downloads "
                     "in {download}. /balance",
     "credit_updated": "\U0001f381 The balance has been updated from {before} ⚡ to {after} ⚡!",
-    "gift_claimed": "\U0001f381 Gift: {amount} ⚡ of free credit — Mumu bots passed {users} users, thanks!\n"
+    "gift_claimed": "\U0001f381 Gift: {amount} free ⚡MumuCredits — Mumu bots passed {users} users, thanks!\n"
                     "Good until {date} (UTC): about {conversions} paid conversions in {convert} or big "
                     "downloads in {download}.\n/balance",
-    "gift_ad": "\U0001f389 Mumu bots have passed {users} unique users, so {amount} ⚡ of free credit is being "
-               "given out! It can be claimed and used in {download} and {convert}.\n\n<i>To claim it, send /gift "
-               "to either bot, or tap the button it shows. Claim it by {claim_by}; it can be spent until "
+    "gift_ad": "\U0001f389 Mumu bots have passed {users} unique users, so {amount} free ⚡MumuCredits are being "
+               "given out! They can be claimed and used in {download} and {convert}.\n\n<i>To claim it, send /gift "
+               "to either bot, or tap the button it shows. Claim them by {claim_by}; they can be spent until "
                "{spend_by}.</i>",
-    "gift_offer": "\U0001f381 Mumu bots passed {users} users: {amount} ⚡ of free credit for everyone, once.\n"
+    "gift_offer": "\U0001f381 Mumu bots passed {users} users: {amount} free ⚡MumuCredits for everyone, once.\n"
                   "Claim it by {claim_by} (UTC) with the button below or /gift. It can be spent until {spend_by}.",
     "gift_claim_button": "\U0001f381 Claim {amount} ⚡",
     "gift_already_had": "\U0001f381 This gift has already been claimed: one per person. /balance",

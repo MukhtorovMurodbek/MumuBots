@@ -63,6 +63,11 @@ if not hasattr(FAMILY_PROCESS, "exit_code"):
 
 STATUS_MINUTES = float(os.environ.get("UNIFIED_STATUS_MINUTES") or 30)
 
+# How often memory is given back (Family._keep_memory_low), and by how much the heap must have grown for it to
+# be worth a pass over it.
+MEMORY_SECONDS = 60
+MEMORY_GROWN_MB = 6
+
 STARTUP_REPORT_SECONDS = 300
 
 PER_BOT_ONLY = ("DB_SCHEMA", "FAMILY_BOT_ID", "FAMILY_LABEL", "PRIVACY_URL", "TERMS_URL")
@@ -687,6 +692,28 @@ def give_back_memory() -> None:
             _LIBC.malloc_trim(0)
 
 
+# This process's own memory in MB, without the files it has mapped; 0 where it cannot be read.
+def own_memory_mb() -> int:
+    with contextlib.suppress(OSError, ValueError):
+        with open("/proc/self/status") as status:
+            for line in status:
+                if line.startswith("RssAnon:"):
+                    return int(line.split()[1]) // 1024
+    return 0
+
+
+# python-telegram-bot loads the cryptography package for Telegram Passport, which none of the bots use: 2.4 MB in
+# every service. What does use it (security/vault.py, security/offline_key.py) imports it when it is needed.
+def load_telegram_without_passport() -> None:
+    if "telegram" in sys.modules or "cryptography" in sys.modules:
+        return
+    sys.modules["cryptography"] = None
+    try:
+        importlib.import_module("telegram")
+    finally:
+        del sys.modules["cryptography"]
+
+
 def footprint() -> str:
     numbers = {}
     with contextlib.suppress(OSError):
@@ -1212,6 +1239,17 @@ class Family:
             give_back_memory()
             log.info("%s · %s", self.board(), footprint())
 
+    # The host bills memory by the minute, so every minute what is not needed goes back: the cached files
+    # (resources.drop_file_cache says why those count), and the heap when a job has grown it.
+    async def _keep_memory_low(self) -> None:
+        floor = own_memory_mb()
+        while True:
+            await asyncio.sleep(MEMORY_SECONDS)
+            await self.loop.run_in_executor(self.shared_executor, own_module("resources").drop_file_cache)
+            if own_memory_mb() > floor + MEMORY_GROWN_MB:
+                give_back_memory()
+                floor = own_memory_mb()
+
     async def _watch_for_nothing(self) -> None:
         idle_since = None
         while True:
@@ -1252,6 +1290,7 @@ class Family:
         starting = asyncio.gather(*(bot.task for bot in first), return_exceptions=True)
         stopped = self.loop.create_task(self.stop_event.wait())
         watcher = self.loop.create_task(self._watch_for_nothing())
+        keeper = self.loop.create_task(self._keep_memory_low())
         spectator = None
         try:
             await asyncio.wait({starting, stopped}, timeout=STARTUP_REPORT_SECONDS,
@@ -1265,7 +1304,7 @@ class Family:
                 await stopped
         finally:
             self.stopping = True
-            for task in (spectator, watcher):
+            for task in (spectator, watcher, keeper):
                 if task is not None:
                     task.cancel()
             for bot in self.bots:
@@ -1927,6 +1966,7 @@ def main(argv: list[str]) -> int:
         log.error("Not starting: %s", problem)
         return 1
 
+    load_telegram_without_passport()
     patch_python_telegram_bot()
     runnable = [bot for bot in wanted if load(bot)]
     # anything a bot's import put back into the environment

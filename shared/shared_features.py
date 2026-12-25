@@ -39,7 +39,7 @@ import time
 import traceback
 import uuid
 import zlib
-from collections import OrderedDict, deque, namedtuple
+from collections import Counter, OrderedDict, deque, namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
@@ -96,10 +96,17 @@ def _parse_sibling_bots() -> list[dict]:
 # ConvertBot as somebody can tap it -- its @username from SIBLING_BOTS --
 # or just its name when this deployment does not list it.
 def _convert_bot_name() -> str:
-    for bot in _parse_sibling_bots():
-        if bot["id"] == "convertbot":
-            return "@" + bot["username"]
-    return "ConvertBot"
+    return _bot_name("convertbot", "ConvertBot")
+
+
+def _bot_name(bot_id: str, name: str) -> str:
+    return next(("@" + bot["username"] for bot in _parse_sibling_bots() if bot["id"] == bot_id), name)
+
+
+# Where a donation opens something: anybody who has ever donated, any amount, is a premium user (the
+# operator's word, 2026-12-25), with DownloaderBot's free limits lifted for good (free_limits.py there).
+def _download_bot_name() -> str:
+    return _bot_name("downloaderbot", "DownloaderBot")
 
 
 # One short pointer line, not a repeat of the sibling list itself --
@@ -795,7 +802,7 @@ async def maybe_donation_nudge(user_id: int, lang: str, context=None, chat_id: i
         return None
     if not due:
         return None
-    text = i18n.t(lang, "donation_nudge")
+    text = i18n.t(lang, "donation_nudge", download=_download_bot_name())
     if DONATION_PIN and context is not None and chat_id is not None:
         await _pin_donation_nudge(context, user_id, chat_id, text)
         return None
@@ -1032,9 +1039,8 @@ async def _credit_topup(update_or_chat, context, user, amount: int, lang: str,
                   credited=result["credited"], balance=result["balance"],
                   total=result["credited"] + result["bonus"], convert_bot=_convert_bot_name())
     if result["bonus"]:
-        text += "\n" + i18n.t(lang, "topup_thanks_bonus", bonus=result["bonus"],
-                                  date=result["bonus_expires"].strftime("%d.%m.%Y")
-                                  if result.get("bonus_expires") else "?")
+        text += "\n" + i18n.t(lang, "topup_thanks_bonus", bonus=result["bonus"])
+    text += "\n\n" + i18n.t(lang, "premium_line", download=_download_bot_name())
     text += "\n\n" + i18n.t(lang, "credit_cannot_be_withdrawn")
     if sandbox:
         text = i18n.t(lang, "sandbox_notice") + "\n\n" + text
@@ -1187,13 +1193,14 @@ async def donate_command(update, context) -> None:
     totals = await asyncio.to_thread(family_link.star_totals, update.effective_user.id)
     multiplier, left = family_link.ladder_position(totals["stars_paid"])
     base_rate = family_link.credit_for_stars(1)
+    premium = totals["stars_paid"] > 0
     if left:
-        credit_line = i18n.t(lang, "donate_prompt_credit", left=left, mult=f"{multiplier:g}",
-                             each=f"{base_rate * multiplier:g}", rate=base_rate,
-                             days=family_link.BONUS_EXPIRY_DAYS)
+        credit_line = i18n.t(lang, "donate_prompt_credit" if premium else "donate_prompt_credit_first",
+                             left=left, mult=f"{multiplier:g}", each=f"{base_rate * multiplier:g}")
     else:
         credit_line = i18n.t(lang, "donate_prompt_credit_base", rate=base_rate)
-    prompt = i18n.t(lang, "donate_prompt") + "\n\n" + credit_line
+    prompt = i18n.t(lang, "donate_prompt_premium" if premium else "donate_prompt", credit=credit_line,
+                    download=_download_bot_name())
     await update.message.reply_text(prompt, reply_markup=kb)
 
 
@@ -1367,6 +1374,8 @@ async def balance_command(update, context) -> None:
     if totals["stars_paid"] > 0 or totals["spent"] > 0:
         lines.append(i18n.t(lang, "balance_totals", paid=totals["stars_paid"],
                             credited=totals["topped_up"], spent=totals["spent"]))
+    if totals["stars_paid"] > 0:
+        lines.append(i18n.t(lang, "premium_line", download=_download_bot_name()))
     lines.append("")
     if totals.get("bonus"):
         lines.append(i18n.t(lang, "balance_bonus_line", bonus=totals["bonus"],
@@ -3938,6 +3947,9 @@ def note_usage_update(user_id: int | None, group: bool = False) -> None:
         _usage_updates += 1
         if group:
             _usage_group_messages += 1
+        else:
+            note_account(user_id, "updates")
+        note_stat("updates_from", "group" if group else "private")
     now = time.monotonic()
     gap = now - _usage_last_update
     _usage_sleepable += _asleep_in_window(now)
@@ -4080,6 +4092,72 @@ def note_stat(metric: str, key: str, n: int = 1) -> None:
         pass
 
 
+# ---- The technical survey (3.1.0) ----
+# Numbers to tune the limits and the machine by (the operator, 2026-12-25): how much one account uses in a day
+# at most, how the traffic divides between groups and private chats, how big files are and how long they
+# take. Totals and daily maxima only, in the same table as the counts above; ManagerBot's /survey reads them.
+#
+# Which account it was is never written down: today's per-account tallies are kept in this process's memory,
+# and only the day's largest of each, and how many accounts were light and heavy, reach the database. A
+# restart starts the day's tallies again, so a day with one can read low.
+ACCOUNT_BUCKETS = (1, 3, 9, 19, 39)
+_account_day = None
+_accounts: "dict[str, dict[int, int]]" = {}
+# the finished days' numbers, until they are written: (day, maxima, counts)
+_account_days: list = []
+
+
+def _utc_today():
+    return datetime.now(timezone.utc).date()
+
+
+# The label of the bucket a number falls in: "<=5", "<=15" ... ">180" with (5, 15, ... 180).
+def bucket(n: float, edges) -> str:
+    return next((f"<={edge}" for edge in edges if n <= edge), f">{edges[-1]}")
+
+
+# At the first note after midnight (UTC): what yesterday came to, and how many accounts were light and heavy.
+def _new_account_day() -> None:
+    global _account_day
+    today = _utc_today()
+    if today == _account_day:
+        return
+    if _accounts:
+        counts = Counter((f"accounts_by_{what}", bucket(n, ACCOUNT_BUCKETS)) for what, tally in _accounts.items()
+                         if not what.startswith("kb_") for n in list(tally.values()))
+        _account_days.append((_account_day, _account_maxima(), dict(counts)))
+        _accounts.clear()
+    _account_day = today
+
+
+def _account_maxima() -> "dict[str, int]":
+    return {what: max(list(tally.values())) for what, tally in list(_accounts.items()) if tally}
+
+
+# One account did `n` of `what` ("downloads", "kb_out", ...). No I/O; never raises.
+def note_account(user_id, what: str, n: int = 1) -> None:
+    if user_id is None or n <= 0 or _not_counted.get() or is_not_counted(user_id):
+        return
+    try:
+        _new_account_day()
+        tally = _accounts.setdefault(what, {})
+        if user_id in tally or len(tally) < 20000:
+            tally[user_id] = tally.get(user_id, 0) + int(n)
+    except Exception:
+        pass
+
+
+# Blocking. The day's maxima so far, and the finished days' in full.
+def _flush_accounts_now() -> None:
+    _new_account_day()
+    while _account_days:
+        day, maxima, counts = _account_days[0]
+        family_link.record_maxima(maxima, day)
+        family_link.record_stats(counts, day)
+        _account_days.pop(0)
+    family_link.record_maxima(_account_maxima())
+
+
 def take_stats() -> "dict[tuple, int]":
     global _stats
     stats, _stats = _stats, {}
@@ -4090,6 +4168,7 @@ def _flush_stats_now(stats: "dict | None" = None) -> None:
     stats = take_stats() if stats is None else stats
     try:
         family_link.record_stats(stats)
+        _flush_accounts_now()
     except Exception as exc:
         logging.getLogger(__name__).debug("Stats not written (%s)", type(exc).__name__)
 
@@ -4275,6 +4354,12 @@ def _sample_usage_now(taps: "dict[str, int] | None" = None) -> None:
     _usage_jobs_ok, _usage_jobs_failed = 0, 0
     _usage_window_start = now
     numbers["cpu_window"] = _cpu_window(numbers)
+    # What the host bills is the memory with the cached files in it (main.py keeps those low); the row
+    # below has it without them. Sums over the day's samples: the average is one over the other.
+    if numbers["rss_mb"] is not None:
+        note_stat("memory_mb", "used", numbers["rss_mb"])
+        note_stat("memory_mb", "cached_files", resources.memory_cache_mb() or 0)
+        note_stat("memory_mb", "samples")
     try:
         family_link.record_usage(
             USAGE_SAMPLE_MINUTES, numbers["rss_mb"], numbers["peak_rss_mb"],

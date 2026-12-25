@@ -193,6 +193,69 @@ def note_memory() -> None:
     memory_used_mb()
 
 
+# ---- Cached files (3.1.0) ----
+# The host bills a container's memory with the files the kernel has cached in it: every file that was read is
+# kept, in case it is read again, until memory runs short, which here it never does. After one job with
+# ffmpeg and deno that is 250 MB: DownloaderBot, which uses 110 MB, was billed for 160 to 440 MB for hours
+# after a few downloads (December 2026), and every bot for its own Python modules since its start.
+#
+# drop_file_cache() tells the kernel that they are not needed (posix_fadvise). It lets go only of clean pages
+# that no process has mapped, so nothing that runs is touched, and what is needed again is read from the
+# disk again: a fraction of a second for the next job. Measured in a container: 356 MB before, 76 after.
+#
+# Which files: the modules this process has loaded, then the volume's, then the image's larger ones, from
+# the list the Dockerfile makes (looking for them here would itself fill 20 MB with directory entries).
+IMAGE_FILES = Path("/usr/local/share/mumu-files")
+CACHE_KEPT_MB = 8
+_LARGE_FILE = 64 * 1024
+
+
+def _module_files() -> "list[str]":
+    import sys
+
+    named = (getattr(module, name, None) for module in list(sys.modules.values()) for name in ("__file__", "__cached__"))
+    return [path for path in named if isinstance(path, str)]
+
+
+def _volume_files() -> "list[str]":
+    top = os.environ.get("RAILWAY_VOLUME_MOUNT_PATH") or os.environ.get("MUMU_VOLUME_PATH")
+    paths = [os.path.join(folder, name) for folder, _, names in os.walk(top) for name in names] if top else []
+    return [path for path in paths if os.path.isfile(path) and os.path.getsize(path) > _LARGE_FILE]
+
+
+def _image_files() -> "list[str]":
+    return IMAGE_FILES.read_text(encoding="utf-8").splitlines() if IMAGE_FILES.is_file() else []
+
+
+def _forget_files(paths) -> None:
+    for path in paths:
+        try:
+            handle = os.open(path, os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            os.posix_fadvise(handle, 0, 0, os.POSIX_FADV_DONTNEED)
+        except OSError:
+            pass
+        finally:
+            os.close(handle)
+
+
+# Blocking, a few milliseconds. How many MB were let go; 0 where the cache is small or not known (a laptop).
+def drop_file_cache() -> int:
+    try:
+        before = left = memory_cache_mb() or 0
+        for files in (_module_files, _volume_files, _image_files):
+            if left <= CACHE_KEPT_MB or not hasattr(os, "posix_fadvise"):
+                break
+            _forget_files(files())
+            left = memory_cache_mb() or 0
+        return max(0, before - left)
+    except Exception as exc:
+        logger.debug("The cached files could not be let go (%s)", type(exc).__name__)
+        return 0
+
+
 def memory_peak_mb() -> "int | None":
     return _window_peak_mb
 

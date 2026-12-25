@@ -118,11 +118,13 @@ from db import (
     get_large_files_enabled,
     set_large_files_enabled,
     take_free_large,
-    use_next_week_too,
+    take_another_free_large,
     give_back_free_large,
     free_large_left,
     free_large_mb_this_week,
     add_free_large_mb,
+    had_large,
+    note_had_large,
     get_user_language,
     set_user_language,
     dump_database_csv_zip,
@@ -132,6 +134,7 @@ from db import (
     download_allowance,
     has_donated,
     record_download,
+    uncount_download,
     sent_files_get,
     sent_files_put,
     sent_files_confirmed,
@@ -149,6 +152,9 @@ from db import (
     set_copyright_note_off,
 )
 from shared_features import (
+    bucket,
+    build_cancel_text,
+    note_account,
     note_active,
     note_job,
     note_stat,
@@ -449,6 +455,59 @@ def _free_mb() -> "int | None":
         return None
 
 
+# A link's job in progress, for /cancel. `by_person` tells a stop asked for by /cancel from one that comes
+# from a shutdown, which must still end the task. `sent`: delivered, and no longer stopped or listed.
+# `status` is its "Downloading..." message, taken away when the person stops it.
+class _Download:
+    def __init__(self, task: "asyncio.Task | None"):
+        self.task = task
+        self.by_person = False
+        self.sent = False
+        self.status = None
+        self.began = time.monotonic()
+
+    def stoppable(self) -> bool:
+        return not self.by_person and not self.sent and self.task is not None and not self.task.done()
+
+    def stop(self) -> bool:
+        if not self.stoppable():
+            return False
+        self.by_person = True
+        self.task.cancel()
+        return True
+
+
+# person -> their downloads in progress, and the one the running task is
+_downloads: "dict[int, list[_Download]]" = {}
+_JOB: contextvars.ContextVar = contextvars.ContextVar("download_job", default=None)
+
+
+# The job's status message, where a download says what it is doing: a new one, or `status` if there is one.
+async def _open_status(update, context, text: str, status: "LiveMessage | None" = None) -> LiveMessage:
+    if status is None:
+        status = await LiveMessage.reply_to(update.effective_message, text)
+    else:
+        await status.set(context.bot, text)
+    job = _JOB.get()
+    if job is not None:
+        job.status = status
+    return status
+
+
+# The delivery went out: /cancel has nothing left to stop.
+def _delivered() -> None:
+    job = _JOB.get()
+    if job is not None:
+        job.sent = True
+
+
+# Stop this person's ordinary downloads: queued, fetching or being sent. A large one is left alone, since
+# stopping it has a price (cancel_large). How many were stopped.
+def cancel_downloads(user_id: int) -> int:
+    large = {job.task for job in _large_jobs.get(user_id, [])}
+    return sum(job.stop() for job in list(_downloads.get(user_id, [])) if job.task not in large)
+
+
 # Run one link's whole download in a task of its own.
 #
 # `work` is a coroutine function. The update travels with the task so that
@@ -460,15 +519,32 @@ def _free_mb() -> "int | None":
 # cleared in the same finally that lowers the pending count: whatever the
 # job did, the next copy of the link is a job of its own. The redo and merge
 # buttons pass none.
+#
+# The job is listed in _downloads while it runs, which is where /cancel finds it (cancel_downloads). A
+# job stopped by the person ends here, quietly; one stopped by a shutdown is cancelled for real.
 def _spawn_download(context, update, work, in_flight=None) -> None:
     user_id = update.effective_user.id
     _user_pending[user_id] = _user_pending.get(user_id, 0) + 1
     stamp = _in_flight.get(in_flight) if in_flight is not None else None
 
     async def run():
+        job = _Download(asyncio.current_task())
+        _JOB.set(job)
+        _downloads.setdefault(user_id, []).append(job)
         try:
             await work()
+        except asyncio.CancelledError:
+            if not job.by_person:
+                raise
+            if hasattr(job.task, "uncancel"):
+                job.task.uncancel()
+            note_tap("download.cancelled")
+            if job.status is not None:
+                await job.status.delete(context.bot)
         finally:
+            _downloads[user_id].remove(job)
+            if not _downloads[user_id]:
+                del _downloads[user_id]
             left = _user_pending.get(user_id, 1) - 1
             if left > 0:
                 _user_pending[user_id] = left
@@ -503,7 +579,7 @@ def _large_free_line(lang: str) -> str:
     if not large_files.FREE_COUNT:
         return ""
     return " " + i18n.t(lang, "large_free_line", count=large_files.FREE_COUNT, max=large_files.LARGE_MAX_MB,
-                        big=large_files.FREE_BIG_MB)
+                        big=large_files.FREE_BIG_MB, keep=large_files.FREE_KEEP)
 
 
 def _help_large_prices(lang: str, key: str) -> str:
@@ -570,11 +646,11 @@ BOT_COMMANDS = [
     BotCommand("settings", "Captions and file quality"),
     BotCommand("disclaimer", "The copyright note under files"),
     BotCommand("channels", "Channels: the video in each post with a link"),
-    BotCommand("cancel", "Stop the current step"),
+    BotCommand("cancel", "Stop a download, or the current step"),
     BotCommand("refresh", "Fetch a post again (reply to its link)"),
     BotCommand("help", "Everything this bot does"),
     BotCommand("feedback", "Suggest something, or report a problem"),
-    BotCommand("balance", "⚡ credit balance"),
+    BotCommand("balance", "⚡MumuCredits balance"),
     BotCommand("donate", "Chip in for hosting costs"),
     BotCommand("paysupport", "Trouble with a payment"),
     BotCommand("privacy", "What is kept, and for how long"),
@@ -671,9 +747,10 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                     reply_markup=help_keyboard(lang, full, (), HELP_PAGES, HELP_LABELS))
 
 
-# Everything /cancel can stop here: the shared prompts (a donation amount, feedback) and, since
-# 2026-12-18, a large download in progress (_large_download). An ordinary download is not listed:
-# it takes seconds, and a /cancel typed while it runs arrives after it.
+# What /cancel asks about here: the shared prompts (a donation amount, feedback) and, since 2026-12-18, a
+# large download in progress (_large_download), because stopping one has a price. An ordinary download is
+# stopped at once, without a question (the operator, 2026-12-25: "Nothing to cancel" under a
+# "Downloading..."): it takes seconds, so by the time a question is answered it is over.
 LARGE_CANCEL_KEY = "large"
 
 
@@ -692,24 +769,17 @@ def _cancel_item(update, context, lang: str, key: str) -> "str | None":
     return cancel_shared_item(context, lang, key)
 
 
-# This bot asks the fewest questions in the family -- a link needs no
-# follow-up, and /caption and /lossless answer themselves with buttons --
-# so the only thing /cancel usually has to catch is a donation amount it
-# asked for. It exists anyway, because "does /cancel work here?" should not
-# depend on which of the five bots is open, and
-# because a forced reply left over from /donate is exactly the kind of
-# thing that needs a way out. Of the downloads in flight only a large one
-# is stopped (_cancel_items says why).
-#
-# With one thing pending the question below is a formality here, and it is
-# asked anyway: /cancel means the same thing in all four bots, and "it
-# confirms except in DownloaderBot, where it just does it" is precisely
-# the kind of per-bot exception this family keeps trying to stop growing.
 async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lang = await i18n.get_lang(update.effective_user.id, context)
-    if await ask_cancel_choice(update, context, await _cancel_items(update, context, lang), lang):
+    count = cancel_downloads(update.effective_user.id)
+    stopped = [i18n.t(lang, "cancel_item_download") + (f" ({count})" if count > 1 else "")] if count else []
+    items = await _cancel_items(update, context, lang)
+    if not items:
+        await finish_cancel(update, context, lang, stopped, stored_only=bool(stopped))
         return
-    await finish_cancel(update, context, lang, [])
+    if stopped:
+        await update.effective_message.reply_text(build_cancel_text(lang, stopped))
+    await ask_cancel_choice(update, context, items, lang)
 
 
 # A tap on one of /cancel's buttons.
@@ -879,8 +949,9 @@ async def _large_status(lang: str, enabled: bool, user_id: int) -> str:
                   top=large_files.top_price(),
                   max=large_files.LARGE_MAX_MB)
     if large_files.FREE_COUNT:
-        left = await asyncio.to_thread(free_large_left, user_id, large_files.FREE_COUNT)
-        text += "\n" + i18n.t(lang, "large_status_free", left=left, count=large_files.FREE_COUNT)
+        left = await asyncio.to_thread(free_large_left, user_id, *_free_rule())
+        text += "\n" + i18n.t(lang, "large_status_free", left=left, count=large_files.FREE_COUNT,
+                              keep=large_files.FREE_KEEP)
     return text
 
 
@@ -1312,6 +1383,19 @@ async def _limited(user_id: int) -> bool:
         return False
 
 
+# How many downloads this person has left (db.download_allowance). A donation in any of the bots makes a premium
+# user, and that function knows only of one made here, so at the limit the family's wallet is asked too.
+def _allowance_of(user_id: int) -> dict:
+    allowance = download_allowance(user_id)
+    if not allowance["allowed"] and not allowance.get("donor"):
+        try:
+            if family_link.has_paid(user_id):
+                return download_allowance(user_id, premium=True)
+        except Exception as exc:
+            logger.warning("Whether somebody has donated could not be read (%s)", type(exc).__name__)
+    return allowance
+
+
 # Whether any of these files is a video over the free length: for the routes that do not say how long a
 # video is before it is here.
 async def _too_long_here(items, paths) -> bool:
@@ -1401,6 +1485,44 @@ def _remember_delivery(context, platform: str, url: str, lossless: bool) -> "str
     if _split_best(url)[1]:
         memory[token]["spent"] = ["redo"]
     return token
+
+
+# ---- What a download costs, in numbers (3.1.0; "The technical survey" in shared_features.py) ----
+# Where the running job's file goes: "private", "group", "channel" or "inline".
+_PLACE: contextvars.ContextVar = contextvars.ContextVar("download_place", default=None)
+# the edges of the buckets: megabytes of a delivery, seconds until it is there, minutes of a video, its height
+SURVEY_MB = (1, 5, 20, 48, 200, 1000)
+SURVEY_SECONDS = (5, 15, 30, 60, 180)
+SURVEY_MINUTES = (1, 3, 10, 30, 60)
+SURVEY_HEIGHTS = (360, 480, 720, 1080, 1440)
+
+
+def _place() -> str:
+    return _PLACE.get() or ("private" if _GROUP.get() is None else "group")
+
+
+def _kb(paths) -> int:
+    return sum(os.path.getsize(path) for path in paths if path and os.path.exists(path)) // 1024
+
+
+# Fetched from a site, whether or not it is then delivered. `user_id` None: nobody's (a channel post).
+def _note_fetched(user_id: "int | None", kb: int) -> None:
+    note_stat("kb_in", _place(), kb)
+    note_account(user_id, "kb_in", kb)
+
+
+# Delivered: `how` is "fetched", "kept" (uploaded again from the last deliveries) or "stored" (sent by its
+# file id, nothing uploaded).
+def _note_sent(user_id: "int | None", how: str, kb: int = 0) -> None:
+    note_stat("sent_by", f"{_place()}:{how}")
+    note_account(user_id, "downloads")
+    if kb:
+        note_stat("kb_out", _place(), kb)
+        note_account(user_id, "kb_out", kb)
+        note_stat("file_mb", bucket(kb / 1024, SURVEY_MB))
+    job = _JOB.get()
+    if job is not None and how == "fetched":
+        note_stat("took_s", bucket(time.monotonic() - job.began, SURVEY_SECONDS))
 
 
 # How long after the delivery the redo button was tapped, as the counts name it:
@@ -1541,7 +1663,7 @@ async def redeliver_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     # the album's PDF and ZIP buttons stay, they are other things to ask for.
     await _take_button_off(query, lang, token, remembered)
 
-    allowance = await asyncio.to_thread(download_allowance, update.effective_user.id)
+    allowance = await asyncio.to_thread(_allowance_of, update.effective_user.id)
     if not allowance["allowed"]:
         # Nothing was started, so nothing is spent: the button comes back.
         _unspend_action(remembered, "redo")
@@ -1678,7 +1800,7 @@ async def merge_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # redo button and the nudge row stay.
     await _take_button_off(query, lang, token, remembered)
 
-    allowance = await asyncio.to_thread(download_allowance, update.effective_user.id)
+    allowance = await asyncio.to_thread(_allowance_of, update.effective_user.id)
     if not allowance["allowed"]:
         # Nothing was started, so nothing is spent: the button comes back.
         _unspend_action(remembered, kind)
@@ -1716,14 +1838,14 @@ async def _merge_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await message.reply_text(refusal)
         return False
 
-    status = await LiveMessage.reply_to(message, i18n.t(lang, "fetching"))
+    status = await _open_status(update, context, i18n.t(lang, "fetching"))
     if _slots().locked() or _user_slots_full(user_id):
         await status.set(context.bot, i18n.t(lang, "queued"))
 
     paths: list[str] = []
     resolved = None
     # Under the work directory like every download, with a name nobody can
-    # guess or collide with; the person is shown the proper one (merge.output_name).
+    # guess or collide with; the person is shown the proper one (merge.file_name).
     out_path = os.path.join(resolvers._WORK_DIR, f"{uuid.uuid4().hex}.{kind}")  # noqa: SLF001
     async with _user_slot(user_id), _slots(), lifecycle.busy(
             chat_id, i18n.t(lang, "restarting_send_again")):
@@ -1795,12 +1917,14 @@ async def _merge_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 # is what keeps Telegram from deciding a ZIP of videos is a
                 # video (see _send_media).
                 await message.reply_document(
-                    handle, filename=merge.output_name(platform, kind),
+                    handle, filename=merge.file_name(kind, out_path),
                     caption=caption, parse_mode=ParseMode.HTML, read_timeout=120, write_timeout=120,
                     disable_content_type_detection=True,
                 )
+            _delivered()
             await status.delete(context.bot)
             note_job(True)
+            _note_sent(user_id, "fetched", _kb([out_path]))
             note_stat("link_extra", f"album_{kind}")
         except _MergeStop as stop:
             await status.set(context.bot, _merge_text(lang, stop.key), **NO_PREVIEW)
@@ -1877,6 +2001,9 @@ async def _reply_image_with_button(update, context, data: bytes, stem: str, lang
                               reply_markup=None if group is not None else _nudge_kb(lang, token, lossless),
                               lossless=lossless,
                               caption=await _caption_for(update, lang))
+    _delivered()
+    _note_fetched(update.effective_user.id, len(data) // 1024)
+    _note_sent(update.effective_user.id, "fetched", len(data) // 1024)
     filename = f"{stem}.{_image_extension(data)}"
     await asyncio.to_thread(delivery_cache.keep_bytes, update.effective_user.id, platform, url,
                             resolvers.MediaItem("photo", filename=filename), data, filename,
@@ -2017,7 +2144,7 @@ async def _reply_image(update: Update, data: bytes, stem: str, reply_markup=None
     if lossless:
         return await update.effective_message.reply_document(
             document=BytesIO(data),
-            filename=f"{stem}.{_image_extension(data)}",
+            filename=merge.file_name("photo", f"{stem}.{_image_extension(data)}"),
             reply_markup=reply_markup, caption=caption, parse_mode=ParseMode.HTML,
             disable_content_type_detection=True,
         )
@@ -2072,11 +2199,6 @@ def _file_id_of(sent, kind: str, lossless: bool) -> "str | None":
 #
 # ---- `_details_row()`, `_details_text()`, `details_callback()` ----
 # The button, when the string reads back; the alert text, cut to Telegram's 200 characters.
-#
-# A sound file's name: its video's title, with nothing a file name can't hold.
-def _audio_filename(title: "str | None", ext: str) -> str:
-    stem = "".join(ch for ch in (title or "") if ch.isalnum() or ch in " -_.,()'&").strip(" .")[:60]
-    return (stem or "audio") + ext
 
 
 # Put what was resolved into the chat.
@@ -2115,6 +2237,10 @@ async def _send_media(update, context, items_with_paths, lang,
     if probing is None:
         probing = video.ProbeRun()
 
+    # What each file is called, whatever its route called it.
+    def named(item, path, n: int = 0) -> str:
+        return merge.file_name(item.kind, path, n)
+
     # The keyword arguments that give a video its shape; none when it could
     # not be measured. After one ffprobe has been killed for taking too long the
     # rest of the delivery is not measured at all, so that an album built to
@@ -2126,8 +2252,10 @@ async def _send_media(update, context, items_with_paths, lang,
         if shape is None:
             return {}
         fields = {"width": shape.width, "height": shape.height}
+        note_stat("video_p", bucket(min(shape.width, shape.height), SURVEY_HEIGHTS))
         if shape.duration is not None:
             fields["duration"] = shape.duration
+            note_stat("video_min", bucket(shape.duration / 60, SURVEY_MINUTES))
         return fields
 
     photos = sum(1 for item, _ in items_with_paths if item.kind == "photo")
@@ -2163,14 +2291,15 @@ async def _send_media(update, context, items_with_paths, lang,
         with _media_source(item, path) as f:
             if lossless:
                 sent = await message.reply_document(
-                    f, filename=os.path.basename(item.filename or path),
+                    f, filename=named(item, path),
                     caption=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard,
                     read_timeout=120, write_timeout=120,
                     disable_content_type_detection=True,
                 )
             elif item.kind == "video":
                 sent = await message.reply_video(
-                    f, caption=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard,
+                    f, filename=named(item, path),
+                    caption=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard,
                     read_timeout=120, write_timeout=120,
                     **shape,
                 )
@@ -2181,10 +2310,9 @@ async def _send_media(update, context, items_with_paths, lang,
                     read_timeout=120, write_timeout=120,
                 )
             elif item.kind == "audio":
-                ext = os.path.splitext(item.filename or path or "")[1] or ".m4a"
                 sent = await message.reply_audio(
                     f, caption=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard, title=(title or None) and title[:64],
-                    filename=_audio_filename(title, ext), duration=duration or None,
+                    filename=merge.file_name("audio", path, title=title), duration=duration or None,
                     read_timeout=120, write_timeout=120,
                 )
             else:
@@ -2195,6 +2323,7 @@ async def _send_media(update, context, items_with_paths, lang,
         file_id = _file_id_of(sent, item.kind, lossless)
         # A video without sound is an animation to Telegram, and is sent again as one.
         silent = not lossless and item.kind == "video" and getattr(sent, "video", None) is None
+        _delivered()
         return [("animation" if silent else item.kind, file_id)] if file_id else None
 
     # An album. The caption rides on the first item of the first group, which
@@ -2212,10 +2341,11 @@ async def _send_media(update, context, items_with_paths, lang,
                 cap = caption if (chunk_start == 0 and n == 0) else None
                 if lossless:
                     group.append(InputMediaDocument(
-                        handle, filename=os.path.basename(item.filename or path),
+                        handle, filename=named(item, path, chunk_start + n + 1),
                         caption=cap, parse_mode=ParseMode.HTML, disable_content_type_detection=True))
                 elif item.kind == "video":
-                    group.append(InputMediaVideo(handle, caption=cap, parse_mode=ParseMode.HTML, **shapes[n]))
+                    group.append(InputMediaVideo(handle, filename=named(item, path, chunk_start + n + 1),
+                                                 caption=cap, parse_mode=ParseMode.HTML, **shapes[n]))
                 else:
                     group.append(InputMediaPhoto(handle, caption=cap, parse_mode=ParseMode.HTML))
             sent_group = await message.reply_media_group(
@@ -2236,6 +2366,7 @@ async def _send_media(update, context, items_with_paths, lang,
             sent_ids += [(item.kind, file_id) for (item, _), file_id in zip(chunk, file_ids)]
         else:
             sent_ids = None
+    _delivered()
     # Telegram allows no inline keyboard on a media group, so the button that
     # would have been under the album goes on one line after it.
     if keyboard is not None:
@@ -2315,7 +2446,8 @@ async def _forget_sent_files(key) -> None:
 # the post itself, so nobody is asked whether it is still there.
 #
 # A large file (the row has its size) costs what it cost the first time, or one of the person's free
-# large downloads (_large_terms, large_files.py); a send that fails gives it back. `beyond`: the person
+# large downloads (_large_terms, large_files.py), and nothing for somebody who has had it before; a send that
+# fails gives it back. `beyond`: the person
 # asks for more than is free without a donation (free_limits.py), so only a row with a size will do, and
 # it costs that whatever the size; to a donor a row of a size within the free one costs nothing.
 async def _resend_by_file_id(update, context, lang, status, platform: str, url: str,
@@ -2366,6 +2498,11 @@ async def _resend_by_file_id(update, context, lang, status, platform: str, url: 
                 return None
         size, terms = row[3], None
         if size and (beyond or size > large_files.FREE_MAX_MB * large_files.MB):
+            if await _had_before(user_id, platform, url):
+                terms = _LargeTerms(False, again=True)
+                terms.mb = max(1, round(size / large_files.MB))
+                _REPEAT.set(True)
+        if terms is None and size and (beyond or size > large_files.FREE_MAX_MB * large_files.MB):
             terms = await _large_terms(context, status, lang, update.effective_chat.id, user_id, size=size,
                                        beyond=size <= large_files.FREE_MAX_MB * large_files.MB)
             if terms is None:
@@ -2378,10 +2515,12 @@ async def _resend_by_file_id(update, context, lang, status, platform: str, url: 
                 terms.settled = True
                 note_stat("link_extra", "large_file_again")
                 await status.set(context.bot, terms.receipt(lang))
+                await _note_had(user_id, platform, url)
             else:
                 await status.delete(context.bot)
             note_job(True)
             note_stat("link_site", platform)
+            _note_sent(user_id, "stored")
         except asyncio.CancelledError:
             await _large_undo(user_id, terms)
             raise
@@ -2474,11 +2613,7 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
             await status.set(context.bot, refusal)
         return False
 
-    if status is None:
-        status = await LiveMessage.reply_to(
-            update.effective_message, i18n.t(lang, "fetching"))
-    else:
-        await status.set(context.bot, i18n.t(lang, "fetching"))
+    status = await _open_status(update, context, i18n.t(lang, "fetching"), status)
 
     # Sent before, to anybody? Then it goes again by the file ids Telegram gave
     # (sent_files.py): no slot, no disk, no route asked for media. Before the slots
@@ -2499,6 +2634,7 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
             seen_public=seen_public, beyond=True)
     if resent is not None:
         if resent:
+            await _uncount_repeat(update.effective_user.id)
             await _after_send(update, context, lang)
         return resent
 
@@ -2523,6 +2659,8 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 await status.delete(context.bot)
                 note_job(True)
                 note_stat("link_site", platform)
+                _note_sent(update.effective_user.id, "kept", _kb(path for _, path in cached.items))
+                await _uncount_repeat(update.effective_user.id)
                 await _store_sent_files(update.effective_user.id, platform, post_url, delivered_lossless, sent)
             except Exception as exc:
                 note_job(False)
@@ -2549,7 +2687,8 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
             await status.set(context.bot, i18n.t(lang, "download_short_on_space"))
             return False
         if beyond or (best_paid and large_files.CONFIGURED):
-            return await _large_download(update, context, status, lang, platform, url, plain_post, beyond=beyond)
+            return await _large_download(update, context, status, lang, platform, url, plain_post, beyond=beyond,
+                                         duration=duration)
         try:
             async with _shown(context, status, lang, "progress_downloading") as moving:
                 told = net.MOVING.set(moving)
@@ -2560,12 +2699,15 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                     net.MOVING.reset(told)
         except resolvers.NothingWorked as exc:
             logger.info("no route worked for %s: %s", platform, exc)
+            note_stat("failed", f"{platform}:{exc.kind}")
             if exc.kind == "missing" and quiet_if_missing:
                 return False
             if exc.kind == "too_long":
-                return await _large_download(update, context, status, lang, platform, url, plain_post, beyond=True)
+                return await _large_download(update, context, status, lang, platform, url, plain_post, beyond=True,
+                                             duration=duration)
             if exc.kind == "too_big" and large_files.CONFIGURED and not sound:
-                return await _large_download(update, context, status, lang, platform, url, plain_post)
+                return await _large_download(update, context, status, lang, platform, url, plain_post,
+                                             duration=duration)
             if exc.kind not in ("missing", "too_big"):
                 note_job(False)
             key = {
@@ -2587,12 +2729,14 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                         paths.append(await resolvers.download(item))
                 finally:
                     net.MOVING.reset(told)
+            _note_fetched(update.effective_user.id, _kb(paths))
             if len(paths) > 1:
                 items, paths[:] = await asyncio.to_thread(_without_duplicates, items, list(paths))
             if limited and await _too_long_here(items, paths):
                 _remove_files(paths)
                 paths.clear()
-                return await _large_download(update, context, status, lang, platform, url, plain_post, beyond=True)
+                return await _large_download(update, context, status, lang, platform, url, plain_post, beyond=True,
+                                             duration=duration)
             if lossless_override is None:
                 delivered_lossless = await asyncio.to_thread(
                     get_lossless_enabled, update.effective_user.id)
@@ -2608,6 +2752,7 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
             note_stat("link_site", platform)
             for item in items:
                 note_stat("link_media", f"{platform}:{getattr(item, 'kind', None) or 'other'}")
+            _note_sent(update.effective_user.id, "fetched", _kb(paths))
             if not sound:
                 kept = delivery_cache.keep(update.effective_user.id, platform, url,
                                            list(zip(items, paths)), _cache_floor_mb())
@@ -2625,9 +2770,10 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 if path and os.path.exists(path):
                     os.remove(path)
             paths.clear()
-            return await _large_download(update, context, status, lang, platform, url, plain_post)
+            return await _large_download(update, context, status, lang, platform, url, plain_post, duration=duration)
         except net.FetchError as exc:
             note_job(False)
+            note_stat("failed", f"{platform}:fetch")
             await status.set(context.bot, str(exc) or i18n.t(lang, "download_all_routes_failed"), **NO_PREVIEW)
             return False
         except Exception as exc:
@@ -2666,9 +2812,14 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
 #
 # What it costs is settled first (_large_terms): one of the person's free ones, or ⚡. `beyond`: it is one
 # for the free limits (free_limits.py), whatever its size.
+#
+# Somebody who has had this file before is asked first (_ask_again): this fetch takes it a second time.
 async def _large_download(update, context, status, lang, platform: str, url: str,
-                          post_url: "str | None" = None, beyond: bool = False) -> bool:
+                          post_url: "str | None" = None, beyond: bool = False,
+                          duration: "int | None" = None) -> bool:
     chat_id, user_id = update.effective_chat.id, update.effective_user.id
+    if await _ask_again(context, status, lang, chat_id, user_id, platform, url, post_url or url, duration):
+        return False
     terms = await _large_terms(context, status, lang, chat_id, user_id, **({"beyond": True} if beyond else {}))
     if terms is None:
         return False
@@ -2682,22 +2833,30 @@ async def _large_download(update, context, status, lang, platform: str, url: str
 
 
 # How one large download is paid for. `free`: one of the person's free ones (large_files.FREE_COUNT),
-# with `left` after it. `price` is what was taken in ⚡, `after` the balance then. `settled` once it is
-# delivered, or stopped by the person: until then _large_undo gives back whichever it was.
+# with `left` after it. `price` is what was taken in ⚡, `after` the balance then. `again`: this person has had
+# it before and it is sent by its stored id, so nothing is taken. `settled` once it is delivered, or stopped by
+# the person: until then _large_undo gives back whichever it was.
 class _LargeTerms:
-    def __init__(self, free: bool, left: int = 0):
-        self.free, self.left = free, left
+    def __init__(self, free: bool, left: int = 0, again: bool = False):
+        self.free, self.left, self.again = free, left, again
         self.mb = self.price = self.after = 0
         self.settled = False
-        # so large that next week's free one went with this week's (_use_next_week)
-        self.two_weeks = False
+        # how many free ones it took: two when it is that large (_take_another)
+        self.count = 1
 
     def receipt(self, lang: str) -> str:
-        if self.free and self.two_weeks:
-            return i18n.t(lang, "large_files_sent_free_big", mb=self.mb, big=large_files.FREE_BIG_MB)
+        if self.again:
+            return i18n.t(lang, "large_files_sent_again", mb=self.mb)
+        if self.free and self.count > 1:
+            return i18n.t(lang, "large_files_sent_free_big", mb=self.mb, big=large_files.FREE_BIG_MB, left=self.left)
         if self.free:
             return i18n.t(lang, "large_files_sent_free", mb=self.mb, left=self.left)
         return i18n.t(lang, "large_files_charged", mb=self.mb, price=self.price, balance=self.after)
+
+
+# How many free ones a week, and how many at a time: what the database counts by.
+def _free_rule() -> "tuple[int, int]":
+    return large_files.FREE_COUNT, large_files.FREE_KEEP
 
 
 # Run a database call that takes something (`take`; None: nothing was taken) to its end even when a
@@ -2713,12 +2872,114 @@ async def _taken(take, *args, undo):
         raise
 
 
-# A free one whose size is known now: over FREE_BIG_MB it uses next week's free ones too. _large_undo gives
-# both back.
-async def _use_next_week(user_id: int, terms: "_LargeTerms", size: int) -> None:
+# A free one whose size is known now: over FREE_BIG_MB it takes a second one, next week's when there is no
+# other. _large_undo gives both back.
+async def _take_another(user_id: int, terms: "_LargeTerms", size: int) -> None:
     if size > large_files.FREE_BIG_MB * large_files.MB:
-        await asyncio.to_thread(use_next_week_too, user_id, large_files.FREE_COUNT)
-        terms.two_weeks, terms.left = True, 0
+        left = await asyncio.to_thread(take_another_free_large, user_id, *_free_rule())
+        terms.count, terms.left = 2, max(0, left)
+
+
+# ---- The same link sent again (3.1.0) ----
+# To somebody who has had a large file before it is sent again for nothing, as long as its stored id is there
+# (large_files.py says why). The post is remembered as a keyed hash, like the file ids. A database that
+# cannot say counts as "not before": the first price again, never a lost delivery.
+async def _had_before(user_id: int, platform: str, post_url: str) -> bool:
+    if not sent_files.usable(user_id):
+        return False
+    try:
+        return await asyncio.to_thread(had_large, user_id, sent_files.refresh_key(platform, post_url))
+    except Exception as exc:
+        logger.warning("Whether a large file was had before could not be read (%s)", type(exc).__name__)
+        return False
+
+
+async def _note_had(user_id: int, platform: str, post_url: str) -> None:
+    if not sent_files.usable(user_id):
+        return
+    try:
+        await asyncio.to_thread(note_had_large, user_id, sent_files.refresh_key(platform, post_url))
+    except Exception as exc:
+        logger.warning("A large file somebody has had could not be noted (%s)", type(exc).__name__)
+
+
+# When it has to be fetched again -- /refresh, or no stored id any more -- it is paid for again, and the person
+# is asked first. The answer runs the same job once more with _AGREED set (again_callback). True: asked, and this
+# job is over. With nothing to take (no free one left, large files off) nothing is asked: the refusal
+# that follows says what can be done.
+AGAIN_PREFIX = "again:"
+_AGREED: contextvars.ContextVar = contextvars.ContextVar("agreed_to_pay_again", default=False)
+
+
+async def _ask_again(context, status, lang, chat_id: int, user_id: int, platform: str, url: str, post_url: str,
+                     duration: "int | None") -> bool:
+    refreshing = _REFRESH.get() is not None
+    if _AGREED.get() or not large_files.available(chat_id) or not (
+            refreshing or await _had_before(user_id, platform, post_url)):
+        return False
+    left = await asyncio.to_thread(free_large_left, user_id, *_free_rule()) if large_files.FREE_COUNT else 0
+    if left and await asyncio.to_thread(free_large_mb_this_week) < large_files.FREE_WEEK_MB:
+        text = i18n.t(lang, "again_free", left=left)
+    elif await asyncio.to_thread(get_large_files_enabled, user_id):
+        text = i18n.t(lang, "again_paid", per=large_files.first_price())
+    else:
+        return False
+    token = _remember_card(context, "again", {"platform": platform, "url": url, "duration": duration,
+                                              "refresh": refreshing})
+    await status.set(context.bot, text, reply_markup=InlineKeyboardMarkup([[
+        InlineKeyboardButton(i18n.t(lang, "again_go"), callback_data=f"{AGAIN_PREFIX}go:{token}"),
+        InlineKeyboardButton(i18n.t(lang, "again_no"), callback_data=f"{AGAIN_PREFIX}no:{token}")]]))
+    note_tap("again.asked")
+    return True
+
+
+async def again_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    user_id, chat_id = update.effective_user.id, update.effective_chat.id
+    lang = await i18n.get_lang(user_id, context)
+    answer, _, token = (query.data or "")[len(AGAIN_PREFIX):].partition(":")
+    # Taken out by the first tap: a second one of a double tap finds nothing.
+    remembered = context.user_data.get("again", {}).pop(token, None)
+    if remembered is None:
+        await query.answer(i18n.t(lang, "quality_expired"), show_alert=True)
+        return
+    await query.answer()
+    if answer != "go":
+        await edit_in_place(query.message, context.bot, i18n.t(lang, "again_kept"))
+        return
+    refusal = await refuse_new_work(lang, user_id, chat_id)
+    if refusal is None and _user_pending.get(user_id, 0) >= MAX_PENDING_PER_USER:
+        refusal = i18n.t(lang, "download_queue_full", count=MAX_PENDING_PER_USER)
+    if refusal:
+        await edit_in_place(query.message, context.bot, refusal)
+        return
+    note_tap("again.agreed")
+    platform, url = remembered["platform"], remembered["url"]
+
+    async def deliver():
+        _AGREED.set(True)
+        await _resolve_and_send(update, context, platform, url, status=LiveMessage.adopt(query.message),
+                                duration=remembered.get("duration"))
+
+    async def work():
+        refresh = await _refresh_if_due(platform, url) if remembered.get("refresh") else None
+        await _refreshing(update, refresh, deliver)
+
+    _spawn_download(context, update, work)
+
+
+# A link sent again and answered from what is kept uses nothing up, not even one of the day's downloads
+# (the operator, 2026-12-25). _REPEAT: the running job is for the link this person sent last.
+_REPEAT: contextvars.ContextVar = contextvars.ContextVar("link_sent_again", default=False)
+
+
+async def _uncount_repeat(user_id: int) -> None:
+    if not _REPEAT.get():
+        return
+    try:
+        await asyncio.to_thread(uncount_download, user_id)
+    except Exception as exc:
+        logger.warning("A repeated link could not be taken off the count (%s)", type(exc).__name__)
 
 
 # Whether this person can have a large file here, and on what terms; None when not, and they have
@@ -2738,15 +2999,15 @@ async def _large_terms(context, status, lang, chat_id: int, user_id: int,
     if large_files.FREE_COUNT:
         # The week's limit is about what this server sends: a stored file sent by its id costs nothing.
         if size or await asyncio.to_thread(free_large_mb_this_week) < large_files.FREE_WEEK_MB:
-            left = await _taken(take_free_large, user_id, large_files.FREE_COUNT,
-                                undo=lambda _left: give_back_free_large(user_id))
+            left = await _taken(take_free_large, user_id, *_free_rule(),
+                                undo=lambda _left: give_back_free_large(user_id, *_free_rule()))
             if left is not None:
                 terms = _LargeTerms(True, left)
                 terms.mb = mb
                 if size:
-                    await _use_next_week(user_id, terms, size)
+                    await _take_another(user_id, terms, size)
                 return terms
-        elif await asyncio.to_thread(free_large_left, user_id, large_files.FREE_COUNT):
+        elif await asyncio.to_thread(free_large_left, user_id, *_free_rule()):
             week_note = i18n.t(lang, "large_files_free_week") + "\n\n"
     if not await asyncio.to_thread(get_large_files_enabled, user_id):
         offer = InlineKeyboardMarkup([[InlineKeyboardButton(
@@ -2785,7 +3046,7 @@ async def _large_undo(user_id: int, terms: "_LargeTerms | None") -> None:
     terms.settled = True
     try:
         if terms.free:
-            await asyncio.shield(asyncio.to_thread(give_back_free_large, user_id))
+            await asyncio.shield(asyncio.to_thread(give_back_free_large, user_id, *_free_rule(), terms.count))
         elif terms.price:
             await asyncio.shield(asyncio.to_thread(family_link.move_stars, user_id, terms.price, "refund",
                                                    "large download not delivered"))
@@ -2832,7 +3093,7 @@ async def _large_fetch_and_send(update, context, status, lang, platform: str, ur
     fetch_url, height, exact = _split_height(url)
     best = _split_best(url)[1]
     details = None
-    job = _LargeJob(asyncio.current_task())
+    job = _Download(asyncio.current_task())
     _large_jobs.setdefault(user_id, []).append(job)
     # ⚡ taken and not yet delivered: what a stop gives back.
     owed = 0
@@ -2861,6 +3122,7 @@ async def _large_fetch_and_send(update, context, status, lang, platform: str, ur
             return False
 
         size = sum(os.path.getsize(path) for path in paths)
+        _note_fetched(user_id, size // 1024)
         if best and not beyond and size <= large_files.FREE_MAX_MB * large_files.MB:
             _, stored = await _send_large(update, context, list(zip(resolved.items, paths)), lang, status,
                                           as_file=True)
@@ -2869,6 +3131,7 @@ async def _large_fetch_and_send(update, context, status, lang, platform: str, ur
             note_job(True)
             await _refreshed(update.effective_user.id)
             note_stat("link_site", platform)
+            _note_sent(user_id, "fetched", size // 1024)
             # Within the free limit after all: no free large download is used for it.
             await _store_large(user_id, platform, post_url, stored)
             return True
@@ -2913,7 +3176,9 @@ async def _large_fetch_and_send(update, context, status, lang, platform: str, ur
         await _refreshed(user_id)
         note_stat("link_site", platform)
         note_stat("link_extra", "large_file")
+        _note_sent(user_id, "fetched", size // 1024)
         await _store_large(user_id, platform, post_url, stored, size)
+        await _note_had(user_id, platform, post_url)
         row = _details_row(lang, details)
         await status.set(context.bot, terms.receipt(lang),
                          **({"reply_markup": InlineKeyboardMarkup([row])} if row else {}))
@@ -2952,13 +3217,13 @@ async def _large_fetch_and_send(update, context, status, lang, platform: str, ur
 # one that is cancelled halfway has left the server too, and is free to be asked for again. _large_download's
 # `finally` gives the free one back when this does not get as far as `terms.settled`.
 async def _large_send_free(update, context, status, lang, platform: str, post_url: str, terms: _LargeTerms,
-                           job: "_LargeJob", items, size: int, best: bool) -> bool:
+                           job: _Download, items, size: int, best: bool) -> bool:
     user_id = update.effective_user.id
     try:
         await asyncio.to_thread(add_free_large_mb, terms.mb)
     except Exception:
         logger.warning("The week's free large downloads could not be counted", exc_info=True)
-    await _use_next_week(user_id, terms, size)
+    await _take_another(user_id, terms, size)
     try:
         await status.set(context.bot, i18n.t(lang, "large_files_sending", mb=terms.mb))
         details, stored = await _send_large(update, context, items, lang, status, as_file=best,
@@ -2973,39 +3238,22 @@ async def _large_send_free(update, context, status, lang, platform: str, post_ur
     await _refreshed(user_id)
     note_stat("link_site", platform)
     note_stat("link_extra", "large_file_free")
+    _note_sent(user_id, "fetched", size // 1024)
     await _store_large(user_id, platform, post_url, stored, size)
+    await _note_had(user_id, platform, post_url)
     row = _details_row(lang, details)
     await status.set(context.bot, terms.receipt(lang),
                      **({"reply_markup": InlineKeyboardMarkup([row])} if row else {}))
     return True
 
 
-# A large download in progress, for /cancel. `by_person` tells a stop asked for by /cancel from one
-# that comes from a shutdown, which must still end the task.
-class _LargeJob:
-    def __init__(self, task: "asyncio.Task | None"):
-        self.task = task
-        self.by_person = False
-        # delivered: /cancel no longer lists or stops it
-        self.sent = False
-
-    def stoppable(self) -> bool:
-        return not self.by_person and not self.sent and self.task is not None and not self.task.done()
-
-
 # person -> their large downloads in progress
-_large_jobs: "dict[int, list[_LargeJob]]" = {}
+_large_jobs: "dict[int, list[_Download]]" = {}
 
 
 # Stop this person's large downloads. Returns how many were stopped.
 def cancel_large(user_id: int) -> int:
-    stopped = 0
-    for job in list(_large_jobs.get(user_id, [])):
-        if job.stoppable():
-            job.by_person = True
-            job.task.cancel()
-            stopped += 1
-    return stopped
+    return sum(job.stop() for job in list(_large_jobs.get(user_id, [])))
 
 
 # Keep the file id of a large delivery (_send_large's `stored`), as _store_sent_files does for the
@@ -3042,7 +3290,7 @@ async def _send_large(update, context, items_with_paths, lang, status=None,
         if status is not None:
             await status.set(context.bot, i18n.t(lang, "transfer_waiting"))
 
-    for item, path in items_with_paths:
+    for number, (item, path) in enumerate(items_with_paths, 1):
         if os.path.getsize(path) > large_files.BOT_API_SEND_BYTES:
             total = os.path.getsize(path)
             shape = await video.probe(path, probing) if item.kind == "video" and not as_file else None
@@ -3051,7 +3299,7 @@ async def _send_large(update, context, items_with_paths, lang, status=None,
             async with _shown(context, status, lang, "progress_sending", cancel_note) as moving:
                 moving.expect(total)
                 sent = await big_files.send_document(update.effective_chat.id, path,
-                                                     os.path.basename(item.filename or path), caption,
+                                                     merge.file_name(item.kind, path, 0 if single else number), caption,
                                                      progress=lambda done, _of, moving=moving:
                                                          moving.note(path, done, total),
                                                      waiting=waiting, html=True,
@@ -3072,7 +3320,7 @@ async def _send_large(update, context, items_with_paths, lang, status=None,
 async def _handle_reddit(update: Update, context: ContextTypes.DEFAULT_TYPE, url: str,
                          lossless: bool | None = None):
     lang = await i18n.get_lang(update.effective_user.id, context)
-    status = await LiveMessage.reply_to(update.effective_message, i18n.t(lang, "fetching"))
+    status = await _open_status(update, context, i18n.t(lang, "fetching"))
     try:
         post = await platforms.fetch_reddit_post(url)
     except Exception as exc:
@@ -3122,7 +3370,7 @@ async def _handle_reddit(update: Update, context: ContextTypes.DEFAULT_TYPE, url
 async def _handle_twitter(update: Update, context: ContextTypes.DEFAULT_TYPE, url: str,
                           lossless: bool | None = None):
     lang = await i18n.get_lang(update.effective_user.id, context)
-    status = await LiveMessage.reply_to(update.effective_message, i18n.t(lang, "fetching"))
+    status = await _open_status(update, context, i18n.t(lang, "fetching"))
     if await _resolve_and_send(update, context, "twitter", url, status=status,
                                quiet_if_missing=True, lossless_override=lossless):
         return
@@ -3338,6 +3586,7 @@ async def _start_link(update: Update, context: ContextTypes.DEFAULT_TYPE, platfo
         note_tap("link.again.cached")
     elif found == delivery_cache.NOTED_AGAIN_NOT_CACHED:
         note_tap("link.again.not_cached")
+    again = refresh is None and found in (delivery_cache.NOTED_AGAIN_CACHED, delivery_cache.NOTED_AGAIN_NOT_CACHED)
 
     # The same person, in the same chat, sending the same link while a job they
     # started from a link message for it is still queued or running: no new
@@ -3381,7 +3630,7 @@ async def _start_link(update: Update, context: ContextTypes.DEFAULT_TYPE, platfo
             await update.message.reply_text(
                 i18n.t(lang, "download_queue_full", count=MAX_PENDING_PER_USER))
             return
-        allowance = await asyncio.to_thread(download_allowance, update.effective_user.id)
+        allowance = await asyncio.to_thread(_allowance_of, update.effective_user.id)
         if not allowance["allowed"]:
             await update.message.reply_text(_allowance_message(lang, allowance))
             return
@@ -3404,6 +3653,7 @@ async def _start_link(update: Update, context: ContextTypes.DEFAULT_TYPE, platfo
                 await _resolve_and_send(update, context, platform, url)
 
         async def work():
+            _REPEAT.set(again and not picking)
             await _refreshing(update, refresh, deliver)
 
         # Returns straight away: the next link, and everybody else's, is read now
@@ -3428,19 +3678,22 @@ PICK_BEST = "b"
 # The link, the title and length, and the qualities a card offered, under a short token the buttons
 # carry. The last PICK_MEMORY cards per person.
 def _remember_pick(context, platform: str, url: str, found: "resolvers.Choices", refresh: bool = False) -> str:
-    memory = context.user_data.setdefault("picks", {})
+    card = {"platform": platform, "url": url, "title": (found.title or "")[:200], "duration": found.duration,
+            "qualities": [quality for quality, _, _ in found.qualities], "audio": bool(found.audio),
+            "best": found.best is not None, "best_free": bool(found.best and found.best[3])}
+    if refresh:
+        # Shown for /refresh: the quality picked is fetched again (pick_callback).
+        card["refresh"] = True
+    return _remember_card(context, "picks", card)
+
+
+# Keep what a message with buttons is about, under a token the buttons carry; the oldest of PICK_MEMORY goes.
+def _remember_card(context, kind: str, card: dict) -> str:
+    memory = context.user_data.setdefault(kind, {})
     while len(memory) >= PICK_MEMORY:
         memory.pop(next(iter(memory)))
     token = uuid.uuid4().hex[:10]
-    memory[token] = {"platform": platform, "url": url, "title": (found.title or "")[:200],
-                     "duration": found.duration,
-                     "qualities": [quality for quality, _, _ in found.qualities],
-                     "audio": bool(found.audio),
-                     "best": found.best is not None, "best_free": bool(found.best and found.best[3]),
-                     "at": time.time()}
-    if refresh:
-        # Shown for /refresh: the quality picked is fetched again (pick_callback).
-        memory[token]["refresh"] = True
+    memory[token] = {**card, "at": time.time()}
     return token
 
 
@@ -3522,7 +3775,7 @@ def _pick_caption(lang: str, found: "resolvers.Choices", limited: bool = False) 
 async def _offer_choices(update: Update, context: ContextTypes.DEFAULT_TYPE, platform: str, url: str,
                          refresh: bool = False) -> None:
     lang = await i18n.get_lang(update.effective_user.id, context)
-    status = await LiveMessage.reply_to(update.effective_message, i18n.t(lang, "fetching"))
+    status = await _open_status(update, context, i18n.t(lang, "fetching"))
     paid_bytes = large_files.LARGE_MAX_MB * large_files.MB if large_files.CONFIGURED else 0
     async with _lookups():
         found = await resolvers.choices(platform, url, paid_bytes)
@@ -3590,14 +3843,14 @@ async def pick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if _user_pending.get(user_id, 0) >= MAX_PENDING_PER_USER:
         await query.message.reply_text(i18n.t(lang, "download_queue_full", count=MAX_PENDING_PER_USER))
         return
-    allowance = await asyncio.to_thread(download_allowance, user_id)
+    allowance = await asyncio.to_thread(_allowance_of, user_id)
     if not allowance["allowed"]:
         await query.message.reply_text(_allowance_message(lang, allowance))
         return
     await asyncio.to_thread(record_download, user_id, platform)
     note_tap("pick.audio" if sound else "pick.best" if best else f"pick.{choice}p")
-    if not sound:
-        delivery_cache.note_link(user_id, platform, url)
+    again = not sound and delivery_cache.note_link(user_id, platform, url) in (
+        delivery_cache.NOTED_AGAIN_CACHED, delivery_cache.NOTED_AGAIN_NOT_CACHED)
     stamp = _in_flight[key] = time.monotonic()
     spawned = False
     try:
@@ -3607,6 +3860,7 @@ async def pick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                     duration=remembered.get("duration"))
 
         async def work():
+            _REPEAT.set(again)
             refresh = None
             if remembered.get("refresh") and not sound:
                 refresh = await _refresh_if_due(platform, url)
@@ -3635,6 +3889,11 @@ async def _inline_kept(user_id: int, lang: str, platform: str, url: str):
     return inline.kept_result(lang, sent_files.decode_items(row[0]), _media_caption(lang, False))
 
 
+# Every site for premium users (anybody who has donated); inline.PREMIUM_ONLY for nobody else.
+async def _inline_allowed(user_id: int, platform: str) -> bool:
+    return platform not in inline.PREMIUM_ONLY or not await _limited(user_id)
+
+
 async def inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.inline_query
     user = query.from_user
@@ -3643,9 +3902,9 @@ async def inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     results, button = [], None
     if detected is None:
         button = inline.hint(lang, "inline_hint")
-    elif detected[0] in inline.NOT_HERE:
+    elif not await _inline_allowed(user.id, detected[0]):
         button = inline.hint(lang, "inline_not_here")
-    elif not (await asyncio.to_thread(download_allowance, user.id))["allowed"]:
+    elif not (await asyncio.to_thread(_allowance_of, user.id))["allowed"]:
         button = inline.hint(lang, "inline_limit")
     else:
         platform, url = detected
@@ -3668,7 +3927,7 @@ async def inline_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     chosen = update.chosen_inline_result
     user, message_id = chosen.from_user, chosen.inline_message_id
     detected = platforms.detect_platform(chosen.query)
-    if detected is None or detected[0] in inline.NOT_HERE:
+    if detected is None or not await _inline_allowed(user.id, detected[0]):
         return
     platform, url = detected
     if chosen.result_id == inline.KEPT:
@@ -3676,12 +3935,14 @@ async def inline_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         note_job(True)
         note_stat("link_site", platform)
         note_stat("link_place", "inline")
+        _PLACE.set("inline")
+        _note_sent(user.id, "stored")
         return
     if not message_id:
         return
     lang = await asyncio.to_thread(shared_features._notice_language, user.id, user.language_code)
     if (lifecycle.is_paused() or lifecycle.is_draining() or _user_pending.get(user.id, 0) >= MAX_PENDING_PER_USER
-            or not (await asyncio.to_thread(download_allowance, user.id))["allowed"]):
+            or not (await asyncio.to_thread(_allowance_of, user.id))["allowed"]):
         await _inline_link_only(context.bot, message_id, url)
         return
     await asyncio.to_thread(record_download, user.id, platform)
@@ -3733,6 +3994,7 @@ async def _inline_fetch(bot, user_id: int, lang: str, message_id: str, platform:
         logger.warning("Inline mode has no chat to upload to: set DBOT_INLINE_CHAT")
         return False
     limited = await _limited(user_id)
+    _PLACE.set("inline")
     path = None
     async with _user_slot(user_id), _slots():
         if not _disk_room(video.MAX_DOWNLOAD_MB):
@@ -3742,6 +4004,7 @@ async def _inline_fetch(bot, user_id: int, lang: str, message_id: str, platform:
             resolved = await resolvers.resolve(platform, url, **({"free": True} if limited else {}))
             item, count = resolved.items[0], len(resolved.items)
             path = await resolvers.download(item)
+            _note_fetched(user_id, _kb([path]))
             if limited and await _too_long_here([item], [path]):
                 return False
             caption = _media_caption(lang, False)
@@ -3750,7 +4013,8 @@ async def _inline_fetch(bot, user_id: int, lang: str, message_id: str, platform:
             shape = await _video_shape(path, video.ProbeRun()) if item.kind == "video" else {}
             common = {"disable_notification": True, "read_timeout": 120, "write_timeout": 120}
             with open(path, "rb") as handle:
-                sent = (await bot.send_video(store, handle, supports_streaming=True, **shape, **common)
+                sent = (await bot.send_video(store, handle, filename=merge.file_name("video", path),
+                                             supports_streaming=True, **shape, **common)
                         if item.kind == "video" else await bot.send_photo(store, handle, **common))
             try:
                 file_id = _file_id_of(sent, item.kind, False)
@@ -3759,6 +4023,7 @@ async def _inline_fetch(bot, user_id: int, lang: str, message_id: str, platform:
                 # A video without sound is an animation to Telegram.
                 kind = "animation" if item.kind == "video" and getattr(sent, "video", None) is None else item.kind
                 await bot.edit_message_media(inline.media(kind, file_id, caption), inline_message_id=message_id)
+                _delivered()
             finally:
                 try:
                     await asyncio.shield(bot.delete_message(store, sent.message_id))
@@ -3767,6 +4032,7 @@ async def _inline_fetch(bot, user_id: int, lang: str, message_id: str, platform:
             note_job(True)
             note_stat("link_site", platform)
             note_stat("link_media", f"{platform}:{item.kind}")
+            _note_sent(user_id, "fetched", _kb([path]))
             if count == 1:
                 post = await _post_link(platform, url) + (_FREE_MARK if limited else "")
                 await _store_sent_files(user_id, platform, post, False, [(kind, file_id)])
@@ -4112,6 +4378,8 @@ async def _channel_job(bot, post, platform: str, url: str, settings: dict) -> No
             items = list(resolved.items)
             for item in items:
                 paths.append(await resolvers.download(item))
+            _PLACE.set("channel")
+            _note_fetched(None, _kb(paths))
             if len(paths) > 1:
                 items, paths[:] = await asyncio.to_thread(_without_duplicates, items, list(paths))
             if limited and await _too_long_here(items, paths):
@@ -4121,6 +4389,7 @@ async def _channel_job(bot, post, platform: str, url: str, settings: dict) -> No
                 note_job(True)
                 note_stat("link_site", platform)
                 note_stat("link_extra", "channel_post")
+                _note_sent(None, "fetched", _kb(paths))
         except (net.TooLarge, net.FetchError) as exc:
             logger.info("A channel post was left as it is: %s", type(exc).__name__)
         except Exception:
@@ -4146,14 +4415,14 @@ async def _video_shape(path: str, probing) -> dict:
 
 
 # One file, as the post's new media or as a member of an album.
-def _channel_media(item, handle, path: str, as_file: bool, caption=None, entities=None, shape=None):
+def _channel_media(item, handle, path: str, as_file: bool, caption=None, entities=None, shape=None, n: int = 0):
     if as_file:
         return InputMediaDocument(handle, caption=caption, caption_entities=entities,
-                                  filename=os.path.basename(item.filename or path),
+                                  filename=merge.file_name(item.kind, path, n),
                                   disable_content_type_detection=True)
     if item.kind == "video":
-        return InputMediaVideo(handle, caption=caption, caption_entities=entities,
-                               supports_streaming=True, **(shape or {}))
+        return InputMediaVideo(handle, filename=merge.file_name(item.kind, path, n), caption=caption,
+                               caption_entities=entities, supports_streaming=True, **(shape or {}))
     return InputMediaPhoto(handle, caption=caption, caption_entities=entities)
 
 
@@ -4163,10 +4432,11 @@ async def _post_one(bot, chat_id: int, item, handle, path: str, as_file: bool, c
     common = {"caption": caption, "caption_entities": entities, "disable_notification": True,
               "read_timeout": 120, "write_timeout": 120}
     if as_file:
-        await bot.send_document(chat_id, handle, filename=os.path.basename(item.filename or path),
+        await bot.send_document(chat_id, handle, filename=merge.file_name(item.kind, path),
                                 disable_content_type_detection=True, **common)
     elif item.kind == "video":
-        await bot.send_video(chat_id, handle, supports_streaming=True, **shape, **common)
+        await bot.send_video(chat_id, handle, filename=merge.file_name(item.kind, path), supports_streaming=True,
+                             **shape, **common)
     else:
         await bot.send_photo(chat_id, handle, **common)
 
@@ -4215,8 +4485,8 @@ async def _put_into_channel(bot, post, items_with_paths, settings: dict) -> "str
                 item, path, handle, shape, text, marks = chunk[0]
                 await _post_one(bot, post.chat_id, item, handle, path, as_file, text, marks, shape)
             else:
-                album = [_channel_media(item, handle, path, as_file, text, marks, shape)
-                         for item, path, handle, shape, text, marks in chunk]
+                album = [_channel_media(item, handle, path, as_file, text, marks, shape, start + n)
+                         for n, (item, path, handle, shape, text, marks) in enumerate(chunk, 1)]
                 await bot.send_media_group(post.chat_id, album, disable_notification=True,
                                            read_timeout=120, write_timeout=120)
     await bot.delete_message(post.chat_id, post.message_id)
@@ -4377,6 +4647,7 @@ async def _delete_my_data_chosen(update: Update, context: ContextTypes.DEFAULT_T
         delivery_cache.forget_user(update.effective_user.id)
         context.user_data.pop("redeliver", None)
         context.user_data.pop("picks", None)
+        context.user_data.pop("again", None)
     return await delete_my_data_chosen(update, context)
 
 
@@ -4505,6 +4776,7 @@ def main():
     app.add_handler(CallbackQueryHandler(group_settings_callback, pattern="^" + groups.PREFIX))
     app.add_handler(CallbackQueryHandler(channel_settings_callback, pattern="^" + channels.PREFIX))
     app.add_handler(CallbackQueryHandler(pick_callback, pattern="^" + PICK_PREFIX))
+    app.add_handler(CallbackQueryHandler(again_callback, pattern="^" + AGAIN_PREFIX))
     if inline.ENABLED:
         app.add_handler(InlineQueryHandler(inline_query))
         app.add_handler(ChosenInlineResultHandler(inline_chosen))

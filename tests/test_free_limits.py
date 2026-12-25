@@ -211,7 +211,7 @@ def test_a_short_video_is_asked_for_within_the_limits_and_costs_nothing(sending)
     done, _ = sending.run()
     assert done and sending.state.asked == [{"height": None, "exact": False, "sound": False, "best": False,
                                              "free": True}]
-    assert sending.db.free_large_left(sending.user, 2) == 2
+    assert sending.db.free_large_left(sending.user, 2, 2) == 2
     done, _ = sending.run()
     assert done and len(sending.state.asked) == 1 and sending.state.sent[-1] == [VIDEO_ID], "sent again by its id"
 
@@ -234,9 +234,9 @@ def test_a_longer_one_takes_a_free_large_download_then_asks_for_a_donation(sendi
     for left in (1, 0):
         # another post each time: the same one would come from the store
         done, text = sending.run(TIKTOK + str(left))
-        assert done and text.endswith(f"left this week: {left}.")
+        assert done and text.endswith(f"left: {left}.")
     done, text = sending.run(TIKTOK + "9")
-    assert not done and "Any donation, once" in text and "/donate" in text and "720p and 3 minutes" in text
+    assert not done and "Premium users get" in text and "/donate" in text and "720p and 3 minutes" in text
     assert sending.ledger == []
     # With large files on, it is a large download like any other.
     sending.db.set_large_files_enabled(sending.user, True)
@@ -244,13 +244,14 @@ def test_a_longer_one_takes_a_free_large_download_then_asks_for_a_donation(sendi
     assert done and sending.ledger == [(-19, "spend", "large download, 1 MB")]
 
 
-def test_a_stored_longer_one_costs_the_same_and_a_donor_nothing(sending):
+def test_a_stored_longer_one_costs_the_same_person_and_a_donor_nothing(sending):
     sending.state.too_long = True
     sending.run()
-    assert sending.db.free_large_left(sending.user, 2) == 1
+    assert sending.db.free_large_left(sending.user, 2, 2) == 1
     asked = len(sending.state.asked)
     done, text = sending.run()
-    assert done and len(sending.state.asked) == asked and "left this week: 0." in text
+    assert done and len(sending.state.asked) == asked and "sent again. Nothing has been consumed." in text
+    assert sending.db.free_large_left(sending.user, 2, 2) == 1
     sending.state.limited = False
     done, _ = sending.run()
     assert done and len(sending.state.asked) == asked and sending.ledger == []
@@ -258,9 +259,9 @@ def test_a_stored_longer_one_costs_the_same_and_a_donor_nothing(sending):
 
 def test_a_sharper_pick_and_a_pick_of_a_long_video_are_large_downloads(sending):
     done, _ = sending.run(TIKTOK + "#q1080", duration=60)
-    assert done and "free" not in sending.state.asked[-1] and sending.db.free_large_left(sending.user, 2) == 1
-    done, _ = sending.run(TIKTOK + "#q480", duration=600)
-    assert done and sending.db.free_large_left(sending.user, 2) == 0
+    assert done and "free" not in sending.state.asked[-1] and sending.db.free_large_left(sending.user, 2, 2) == 1
+    done, _ = sending.run(TIKTOK + "2#q480", duration=600)
+    assert done and sending.db.free_large_left(sending.user, 2, 2) == 0
     done, _ = sending.run(TIKTOK + "#q720", duration=60)
     assert done and sending.state.asked[-1].get("free") is True
     done, _ = sending.run(TIKTOK + "#sound", duration=6000)

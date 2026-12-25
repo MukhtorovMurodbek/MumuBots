@@ -1,4 +1,4 @@
-# Inline mode (3.2.0): the bot's name and a link typed in any chat, even one the bot is not in, puts the
+# Inline mode (3.1.0): the bot's name and a link typed in any chat, even one the bot is not in, puts the
 # video there. Asked for on 2026-12-25: under a channel's post the choice was to save the video and send it
 # again, or to send the bare link. bot.py has the Telegram part ("Inline mode" there); this file has the
 # answers and the rules.
@@ -15,9 +15,11 @@
 # - **One file a message.** Of an album the first is sent, with a line that says how many there are.
 # - **Ordinary downloads only**: the free limits of whoever sends it, 48 MB, and the same allowance an hour
 #   and a day. No large downloads, no choice of quality.
-# - **NOT_HERE**: sites that inline mode leaves out. Telegram does not say which chat a person is typing in,
-#   so a group's settings cannot be asked; the site that is off in groups until somebody turns it on is off
-#   here altogether.
+# - **PREMIUM_ONLY**: a site for premium users only, that is, anybody who has donated (the operator,
+#   2026-12-25). It is the one that is off in groups until somebody turns it on, and Telegram does not say
+#   which chat a person is typing in, so a group's settings cannot be asked.
+# - **Nothing happens until inline mode is turned on in BotFather**: Telegram sends a bot no inline queries
+#   before that.
 import os
 
 from telegram import (InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResultArticle,
@@ -31,7 +33,7 @@ import platforms
 
 ENABLED = (os.environ.get("DBOT_INLINE") or "on").strip().lower() not in ("off", "0", "no", "false")
 STORE_CHAT = int(os.environ.get("DBOT_INLINE_CHAT") or 0)
-NOT_HERE = frozenset({platforms.UNADVERTISED})
+PREMIUM_ONLY = frozenset({platforms.UNADVERTISED})
 # How long a stored post may be looked for before the ordinary line is offered instead, and how long
 # Telegram may repeat an answer to the same person without asking.
 LOOK_SECONDS = 4.0

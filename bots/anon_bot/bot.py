@@ -333,7 +333,7 @@ BOT_COMMANDS = [
     BotCommand("cancel", "Stop the current step"),
     BotCommand("help", "Everything this bot does"),
     BotCommand("feedback", "Suggest something, or report a problem"),
-    BotCommand("balance", "⚡ credit balance"),
+    BotCommand("balance", "⚡MumuCredits balance"),
     BotCommand("donate", "Chip in for hosting costs"),
     BotCommand("paysupport", "Trouble with a payment"),
     BotCommand("privacy", "What is kept, and for how long"),

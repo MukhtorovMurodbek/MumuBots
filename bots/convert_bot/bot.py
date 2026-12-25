@@ -386,8 +386,7 @@ def _help_topup_ladder(lang: str) -> tuple[str, str]:
         lines.append(i18n.t(lang, "helppage_recharge_step_next" if number else "helppage_recharge_step_first",
                             stars=stars, each=f"{per_star * multiplier:g}", split=split))
     lines.append(i18n.t(lang, "helppage_recharge_step_after", rate=rate))
-    return "\n".join(lines), i18n.t(lang, "helppage_recharge_bonus_rule", rate=rate,
-                                    days=family_link.BONUS_EXPIRY_DAYS)
+    return "\n".join(lines), i18n.t(lang, "helppage_recharge_bonus_rule")
 
 
 def _help_page_recharge(lang: str) -> str:
@@ -411,8 +410,7 @@ def _help_page_balance(lang: str) -> str:
                          bonus=quote["bonus"])
     else:
         example = i18n.t(lang, "helppage_balance_example_one", stars=quote["stars"], total=quote["total"])
-    return i18n.t(lang, "helppage_balance", rows=shared_features.BALANCE_RECENT_ROWS,
-                  days=family_link.BONUS_EXPIRY_DAYS, example=example)
+    return i18n.t(lang, "helppage_balance", rows=shared_features.BALANCE_RECENT_ROWS, example=example)
 
 
 HELP_PAGES = {"convert": _help_page_convert, "recharge": _help_page_recharge, "balance": _help_page_balance}
@@ -447,8 +445,8 @@ BOT_COMMANDS = [
     BotCommand("cancel", "Stop the current step"),
     BotCommand("help", "Everything this bot does"),
     BotCommand("feedback", "Suggest something, or report a problem"),
-    BotCommand("balance", "⚡ credit, and where it went"),
-    BotCommand("recharge", "Top up ⚡ credit"),
+    BotCommand("balance", "⚡MumuCredits, and where they went"),
+    BotCommand("recharge", "Top up ⚡MumuCredits"),
     BotCommand("paysupport", "Trouble with a payment"),
     BotCommand("privacy", "What is kept, and for how long"),
     BotCommand("terms", "What this bot may be used for"),

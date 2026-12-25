@@ -38,34 +38,36 @@ STRINGS = {
         # ---- shared keys (same name in every bot's i18n.py) ----
         "sibling_blurb": "Also part of this bot family, see below \U0001f447",
         "donation_nudge": (
-            "💙 Find this bot useful? /donate helps pay for hosting. Totally optional."
+            "💙 Find this bot useful? /donate helps with hosting costs, and any donation unlocks higher resolutions in {download} permanently. Totally optional."
         ),
         "donate_unknown_currency": 'Unknown currency "{currency}" — try xtr or usd.',
         "donate_currency_not_configured": "{currency} donations aren't set up on this bot yet — try Stars instead.",
         "donate_invalid_amount": "That's not a valid amount — try e.g. /donate 500 or /donate 5 usd.",
         "donate_prompt": (
-            "Thanks! It goes toward hosting costs. Pick an amount, or Custom for any other."
+            "Thanks for considering to help with hosting costs.\n\nAny donation unlocks* higher resolutions and heavy files in {download} permanently.\n\n{credit}\n\n*Heavy files and better resolutions will be available but you might still be prompted to pay with MumuCredits"
         ),
+        "donate_prompt_premium": "Thanks for considering to help with hosting costs.\n\nThis account is already premium: higher resolutions and heavy files in {download} are unlocked* permanently.\n\n{credit}\n\n*Heavy files and better resolutions will be available but you might still be prompted to pay with MumuCredits",
         "donate_custom_button": "✏️ Custom {symbol}",
         "donate_too_many_stars": "That's a lot of stars! Keep it under {max} ⭐ per donation.",
         "donate_out_of_range": "{currency} donations need to be between {lo} and {hi} {symbol}.",
         "donate_invoice_title": "Contribute to hosting",
-        "donate_invoice_description": "Helps pay for hosting, and adds {credited} ⚡ of credit for ConvertBot.",
+        "donate_invoice_description": "Helps pay for hosting, and adds {credited} ⚡MumuCredits.",
         "donate_invoice_label": "Hosting contribution",
         "donate_invoice_description_fiat": "A one-time voluntary donation towards hosting costs. Thanks!",
-        "donate_prompt_credit": "Each ⭐ gives ⚡ credit for ConvertBot. The next {left} ⭐ give {each} ⚡ each ({mult}×): {rate} ⚡ plus a bonus that expires {days} days after payment. ⚡ can NOT be withdrawn or turned back into Stars.",
-        "donate_prompt_credit_base": "Each ⭐ gives {rate} ⚡ of credit for ConvertBot. ⚡ can NOT be withdrawn or turned back into Stars.",
+        "donate_prompt_credit": "Each donated star gets converted to MumuCredits. The next {left} stars get {mult} times the usual value - {each} MumuCredits per star, as a bonus.",
+        "donate_prompt_credit_first": "Each donated star gets converted to MumuCredits. First {left} stars get {mult} times the usual value - {each} MumuCredits per star, as a bonus.",
+        "donate_prompt_credit_base": "Each donated star gets converted to {rate} MumuCredits.",
         "donate_invoice_error": "⚠️ Telegram wouldn't create that invoice: {error}",
         "stars_unit": "Stars",
         "donate_custom_ask": "How many {unit} to donate? Reply with a number.",
         "donate_invalid_amount_retry": "That's not a valid amount — send /donate to try again.",
         "donate_thanks": "🙏 Thanks for the {amount} ⭐ — genuinely appreciated!",
-        "topup_thanks": "🙏 Thanks for {stars} ⭐!\n\n{total} ⚡ of credit has been added in {convert_bot} for conversions. Balance there: {balance} ⚡.",
-        "topup_thanks_bonus": 'Of that, {bonus} ⚡ is bonus credit and expires on {date}.',
-        "credit_cannot_be_withdrawn": "⚡ is credit for ConvertBot conversions and can NOT be withdrawn or turned back into Stars. Payment problem? /paysupport",
-        "topup_refunded": "⚠️ The {stars} ⭐ payment went through, but the ⚡ didn't reach the balance, so the {stars} ⭐ were refunded. Please try again in a few minutes.",
-        "topup_failed": "⚠️ The {stars} ⭐ payment went through, but the ⚡ didn't reach the balance. Nothing is lost — it will be added by hand. Follow up: /paysupport",
-        "paysupport_text": "💳 Help with a payment\n\nPayments are FINAL: Stars are NOT refunded, and ⚡ can NOT be withdrawn or turned back into Stars. Only a payment that couldn't become credit is refunded, automatically and in full.\n\nCharged with no credit, or charged twice? Write to {contact} with the date, the amount and the Telegram ID, {user_id}. It's put right with credit.\n\n/balance lists the payments.",
+        "topup_thanks": "🙏 Thanks for {stars} ⭐!\n\n{total} ⚡MumuCredits have been added. The balance is {balance} ⚡.",
+        "topup_thanks_bonus": "{bonus} ⚡ of them are the bonus for the first stars.",
+        "credit_cannot_be_withdrawn": "⚡MumuCredits pay for conversions in ConvertBot and large downloads in DownloaderBot. Bought ones never expire; they can NOT be withdrawn or turned back into Stars. Payment problem? /paysupport",
+        "topup_refunded": "⚠️ The {stars} ⭐ payment went through, but the MumuCredits didn't reach the balance, so the {stars} ⭐ were refunded. Please try again in a few minutes.",
+        "topup_failed": "⚠️ The {stars} ⭐ payment went through, but the MumuCredits didn't reach the balance. Nothing is lost — it will be added by hand. Follow up: /paysupport",
+        "paysupport_text": "💳 Help with a payment\n\nPayments are FINAL: Stars are NOT refunded, and MumuCredits can NOT be withdrawn or turned back into Stars. Only a payment that couldn't become MumuCredits is refunded, automatically and in full.\n\nCharged with no MumuCredits, or charged twice? Write to {contact} with the date, the amount and the Telegram ID, {user_id}. It's put right with MumuCredits.\n\n/balance lists the payments.",
         "report_button": "🐞 Send more details",
         "problem_logged_note": "Anonymous technical report saved.",
         "problem_logged_note_optin": "Anonymous technical report saved. More details can be sent, by choice.",
@@ -84,9 +86,10 @@ STRINGS = {
         "balance_totals": "Paid {paid} ⭐ in total · credited {credited} ⚡ · spent {spent} ⚡",
         "balance_rate": "The next {left} ⭐ earn {each} ⚡ each ({mult}×).",
         "balance_rate_base": '1 ⭐ buys {rate} ⚡.',
-        "balance_bonus_line": 'Of that, {bonus} ⚡ is bonus credit — {soon} ⚡ of it expires on {date}.',
+        "balance_bonus_line": "{bonus} ⚡ of them were a gift, and {soon} ⚡ of the gift expire on {date} if not spent.",
+        "premium_line": "👑 Premium user, permanently: higher resolutions, longer videos and larger limits in {download}.",
         "balance_recent": "Recent:",
-        "balance_empty_hint": "/donate adds credit at any time.",
+        "balance_empty_hint": "/donate adds MumuCredits at any time.",
         "bot_short_description": (
             "Turns images, GIFs and videos into Telegram sticker packs."
         ),
@@ -96,7 +99,7 @@ STRINGS = {
         # ---- shared policy keys (/privacy, /terms, /deletemydata) ----
         "privacy_heading": "🔒 Privacy",
         "privacy_kept_heading": "What this bot keeps:",
-        "privacy_stored": "• the Telegram ID and language\n• the packs made: name, title, and the creator's display name and username at the time\n• who can add to the packs, share links with their limits, and invited @usernames (until they use the bot, 30 days at most)\n• which packs are public, and that the bot was used in a group, so its /packs can list them: 90 days from the last use there, or until leaving the group\n• a timestamp each time the bot is used, to count users\n• daily button-tap counts for the whole bot, not per person\n• daily counts of stickers added and packs made, by kind, for the whole bot, not per person\n• donations: the amount and Telegram's payment ID\n• whatever the bot is in the middle of doing in the chat, until it's done",
+        "privacy_stored": "• the Telegram ID and language\n• the packs made: name, title, and the creator's display name and username at the time\n• who can add to the packs, share links with their limits, and invited @usernames (until they use the bot, 30 days at most)\n• which packs are public, and that the bot was used in a group, so its /packs can list them: 90 days from the last use there, or until leaving the group\n• a timestamp each time the bot is used, to count users\n• daily button-tap counts for the whole bot, not per person\n• daily counts of stickers added and packs made, by kind, and the most by any one account, for the whole bot, without saying whose\n• donations: the amount and Telegram's payment ID\n• whatever the bot is in the middle of doing in the chat, until it's done",
         "privacy_problems_heading": "When something goes wrong:",
         "privacy_problems": (
             "Every error is logged without anyone's details: its code, an incident number, the time and the bot's version.\n\nUnder a crash, a failed /deletemydata or /feedback, or an error that keeps happening in one chat, \"Send more details\" attaches the Telegram ID, @username, language and chat type (private or group) to that one incident — only after a tap on Send. Never messages or files. They are cleared after 30 days, or at once with /deletemydata. Error records are deleted after 180 days."
@@ -109,7 +112,7 @@ STRINGS = {
             "• nobody else — stickers are made on the bot's own server, and no outside service is used"
         ),
         "privacy_kept_for_heading": "How long it stays:",
-        "privacy_kept_for": "Settings stay until they are erased or the bot is no longer used. Usage times go after about three months; daily counts of what was done, which say nothing about who, after 400 days. Payment records and the ⚡ balance stay longer, for payment disputes. Reserve copies of the database are kept for emergencies only, and never used once older than 30 days. After /deletemydata, a note of the ID is kept for 30 days, so that restoring a copy erases the data again.\n\nNothing is sold, used for ads, or given to anyone not named above.",
+        "privacy_kept_for": "Settings stay until they are erased or the bot is no longer used. Usage times go after about three months; daily counts of what was done, which say nothing about who, after 400 days. Payment records and the MumuCredits balance stay longer, for payment disputes. Reserve copies of the database are kept for emergencies only, and never used once older than 30 days. After /deletemydata, a note of the ID is kept for 30 days, so that restoring a copy erases the data again.\n\nNothing is sold, used for ads, or given to anyone not named above.",
         "privacy_your_choices": (
             "Options:\n/deletemydata — erase everything this bot holds about this account\n/terms — the rules\n\nBlocking the bot erases nothing, so send /deletemydata first."
         ),
@@ -120,14 +123,14 @@ STRINGS = {
         "terms_specific": (
             "Stickers: upload only material the uploader has the right to, and nothing Telegram's terms forbid. Once made, a pack lives on Telegram — the bot can forget it, but only its creator can delete it there."
         ),
-        "terms_money": "Money: /donate is voluntary and helps pay for hosting. Stars also add ⚡ credit for ConvertBot: 2 ⚡ per ⭐, or 6 for the first 500 Stars and 4 for the next 500; the part above 2 is bonus that expires 90 days after payment. Payments are FINAL: Stars are NOT refunded and credit can NOT be withdrawn — except a payment that couldn't become credit, which is refunded automatically. Telegram handles payments; the bot never sees a card. Problems: /paysupport",
+        "terms_money": "Money: /donate is voluntary and helps pay for hosting. Any amount, once, makes a premium user for good: higher resolutions, longer videos and larger limits in DownloaderBot (this has nothing to do with Telegram Premium). Stars also become ⚡MumuCredits: 2 ⚡ per ⭐, or 6 for the first 50 Stars. Bought ones never expire; ones given as a gift do. Payments are FINAL: Stars are NOT refunded and MumuCredits can NOT be withdrawn — except a payment that couldn't become MumuCredits, which is refunded automatically. Telegram handles payments; the bot never sees a card. Problems: /paysupport",
         "terms_no_warranty": (
             "No promises: one person runs this for free, and it can be slow, wrong or down without warning. Keep copies of anything that matters."
         ),
         "policy_full_text": "Full text: {url}",
         "policy_contact": "Questions, complaints or a data request: {contact}",
         "delete_data_confirm": "⚠️ Everything this bot holds about this account will be erased. There is no undo.",
-        "delete_data_consequences": "The bot forgets the packs: it stops listing them and can't add to them. The packs keep working on Telegram — they can be deleted there. The language, share links and others' access to the packs go too.\n\nPayment records stay, without the username, for payment disputes. The ⚡ balance stays too.",
+        "delete_data_consequences": "The bot forgets the packs: it stops listing them and can't add to them. The packs keep working on Telegram — they can be deleted there. The language, share links and others' access to the packs go too.\n\nPayment records stay, without the username, for payment disputes. The MumuCredits balance stays too.",
         "delete_data_button_yes": "🗑 Erase it",
         "delete_data_button_no": "↩️ Keep the data",
         "delete_data_kept": "Nothing was erased.",
@@ -180,7 +183,7 @@ STRINGS = {
         "start_intro": (
             "Hey! This bot turns images, GIFs, videos and stickers into Telegram sticker packs.\n\n"
         ),
-        "help_text": "Commands:\n/newpack - start a new sticker pack\n/addsticker - add stickers to an existing pack\n/mypacks - packs: rename, share, delete\n/import <pack link/name> - (while editing) copy stickers from another Telegram pack, or send a WhatsApp .zip/.wastickers file\n/cancel - stop the current step\n/feedback - write to the operator of these bots (anonymous)\n/whomade <pack link/name> - who made a pack (if made with this bot)\n/donate - help pay for hosting (optional)\n/balance - ⚡ credit\n/paysupport - trouble with a payment\n/en, /uz, /rus - switch language (or /language)\n/privacy - what is kept, and for how long\n/terms - what this bot may be used for\n/deletemydata - delete all stored data\n/start - start over\n/fullhelp - this guide (/help - the short one)\n/convert - file conversion is in ConvertBot\n\nThe packs are on the buttons under the message box: ✏️ opens one for adding, 👁 shows it. While a pack is open, send pictures, GIFs, videos or stickers to add them, and an emoji right after one (or as a reply to it) to change its emoji.\n\n⚠️ Payments are final — Stars are NOT refunded, and ⚡ credit can NOT be withdrawn.\n\n",
+        "help_text": "Commands:\n/newpack - start a new sticker pack\n/addsticker - add stickers to an existing pack\n/mypacks - packs: rename, share, delete\n/import <pack link/name> - (while editing) copy stickers from another Telegram pack, or send a WhatsApp .zip/.wastickers file\n/cancel - stop the current step\n/feedback - write to the operator of these bots (anonymous)\n/whomade <pack link/name> - who made a pack (if made with this bot)\n/donate - help pay for hosting (optional)\n/balance - ⚡MumuCredits\n/paysupport - trouble with a payment\n/en, /uz, /rus - switch language (or /language)\n/privacy - what is kept, and for how long\n/terms - what this bot may be used for\n/deletemydata - delete all stored data\n/start - start over\n/fullhelp - this guide (/help - the short one)\n/convert - file conversion is in ConvertBot\n\nThe packs are on the buttons under the message box: ✏️ opens one for adding, 👁 shows it. While a pack is open, send pictures, GIFs, videos or stickers to add them, and an emoji right after one (or as a reply to it) to change its emoji.\n\n⚠️ Payments are final — Stars are NOT refunded, and ⚡MumuCredits can NOT be withdrawn.\n\n",
         "whomade_usage": "Usage: /whomade <pack name or t.me/addstickers link>",
         "whomade_not_found": (
             "There's no record of that pack — it wasn't made with this bot, or the name is wrong."
@@ -304,7 +307,7 @@ STRINGS = {
             "⚠️ Telegram didn't confirm in time, but it may have worked — check the pack before retrying. Or /cancel."
         ),
         "restarting_send_again": "🔄 The bot is being updated — send that again in a few seconds.",
-        "gift_granted": "🎁 Mumu bots passed 100 users — thanks! {amount} ⚡ of free credit has been added, good until {date}: about {conversions} paid conversions in {convert} or big downloads in {download}. /balance",
+        "gift_granted": "🎁 Mumu bots passed 100 users — thanks! {amount} free ⚡MumuCredits have been added, good until {date}: about {conversions} paid conversions in {convert} or big downloads in {download}. /balance",
         "credit_updated": "🎁 The balance has been updated from {before} ⚡ to {after} ⚡!",
         "video_convert_ffmpeg_missing": (
             "ffmpeg isn't installed on this host, so GIF/video stickers can't "
@@ -426,31 +429,33 @@ STRINGS = {
         "whomade_someone": "ismini oshkor qilmagan kishi",
         "flood_wait": "Juda tez — taxminan {seconds} soniya kutib, davom eting.",
         "sibling_blurb": 'Oilamizdagi boshqa botlar pastda 👇',
-        "donation_nudge": "💙 Bot foydali bo'ldimi? /donate server xarajatlariga yordam beradi. Mutlaqo ixtiyoriy.",
+        "donation_nudge": "💙 Bot foydali bo'ldimi? /donate server xarajatlariga yordam beradi, istalgan xayriya esa {download} da yuqoriroq sifatni butunlay ochadi. Mutlaqo ixtiyoriy.",
         "donate_unknown_currency": '"{currency}" degan valyuta yo\'q — xtr yoki usd deb yozing.',
         "donate_currency_not_configured": "Bu botda hozircha {currency} bilan xayriya qilib bo'lmaydi — Stars'dan foydalaning.",
         "donate_invalid_amount": "Miqdor noto'g'ri — masalan, /donate 500 yoki /donate 5 usd deb yozing.",
-        "donate_prompt": "Rahmat! Bu server xarajatlariga ketadi. Miqdorni tanlang yoki boshqa miqdor uchun «Boshqa»ni bosing.",
+        "donate_prompt": "Server xarajatlariga yordam berish istagi uchun rahmat.\n\nIstalgan xayriya {download} da yuqoriroq sifat va katta fayllarni butunlay ochadi*.\n\n{credit}\n\n*Katta fayllar va yuqoriroq sifat ochiq bo'ladi, lekin ular uchun baribir MumuCredits so'ralishi mumkin",
+        "donate_prompt_premium": "Server xarajatlariga yordam berish istagi uchun rahmat.\n\nBu akkaunt allaqachon premium: {download} da yuqoriroq sifat va katta fayllar butunlay ochiq*.\n\n{credit}\n\n*Katta fayllar va yuqoriroq sifat ochiq bo'ladi, lekin ular uchun baribir MumuCredits so'ralishi mumkin",
         "donate_custom_button": "✏️ Boshqa {symbol}",
         "donate_too_many_stars": "Bu juda ko'p! Bir martalik xayriya {max} ⭐ dan oshmasin.",
         "donate_out_of_range": "{currency} bilan xayriya {lo} dan {hi} {symbol} gacha bo'lishi kerak.",
         "donate_invoice_title": 'Server xarajatlariga hissa',
-        "donate_invoice_description": "Server xarajatlariga yordam beradi va ConvertBot uchun {credited} ⚡ kredit qo'shadi.",
+        "donate_invoice_description": "Server xarajatlariga yordam beradi va {credited} ⚡MumuCredits qo'shadi.",
         "donate_invoice_label": 'Xayriya',
         "donate_invoice_description_fiat": 'Server xarajatlari uchun bir martalik ixtiyoriy xayriya. Rahmat!',
-        "donate_prompt_credit": "Har bir ⭐ ConvertBot uchun ⚡ kredit beradi. Keyingi {left} ⭐ ning har biri {each} ⚡ beradi ({mult}×): {rate} ⚡ va to'lovdan {days} kun o'tgach yo'qoladigan bonus. ⚡ ni yechib olib yoki Stars'ga aylantirib BO'LMAYDI.",
-        "donate_prompt_credit_base": "Har bir ⭐ ConvertBot uchun {rate} ⚡ kredit beradi. ⚡ ni yechib olib yoki Stars'ga aylantirib BO'LMAYDI.",
+        "donate_prompt_credit": "Xayriya qilingan har bir yulduz MumuCredits'ga aylanadi. Keyingi {left} ta yulduz odatdagidan {mult} baravar ko'p beradi: bonus sifatida har biriga {each} MumuCredits.",
+        "donate_prompt_credit_first": "Xayriya qilingan har bir yulduz MumuCredits'ga aylanadi. Dastlabki {left} ta yulduz odatdagidan {mult} baravar ko'p beradi: bonus sifatida har biriga {each} MumuCredits.",
+        "donate_prompt_credit_base": "Xayriya qilingan har bir yulduz {rate} MumuCredits'ga aylanadi.",
         "donate_invoice_error": "⚠️ Telegram to'lov hisobini yaratmadi: {error}",
         "stars_unit": "Stars (yulduzcha)",
         "donate_custom_ask": "Qancha {unit} xayriya qilinadi? Faqat sonni yozib yuboring.",
         "donate_invalid_amount_retry": "Miqdor noto'g'ri — qaytadan urinish uchun /donate yuboring.",
         "donate_thanks": '🙏 {amount} ⭐ uchun katta rahmat!',
-        "topup_thanks": "🙏 {stars} ⭐ uchun rahmat!\n\n{convert_bot} da konvertatsiyalar uchun {total} ⚡ kredit qo'shildi. U yerdagi balans: {balance} ⚡.",
-        "topup_thanks_bonus": 'Shundan {bonus} ⚡ — bonus kredit, uning muddati {date} kuni tugaydi.',
-        "credit_cannot_be_withdrawn": "⚡ — ConvertBot'dagi konvertatsiyalar uchun kredit, uni yechib olib yoki Stars'ga aylantirib BO'LMAYDI. To'lov bilan muammo? /paysupport",
-        "topup_refunded": "⚠️ {stars} ⭐ to'lov o'tdi, lekin ⚡ balansga tushmadi, shuning uchun {stars} ⭐ qaytarildi. Bir necha daqiqadan keyin qayta urinib ko'ring.",
-        "topup_failed": "⚠️ {stars} ⭐ to'lov o'tdi, lekin ⚡ balansga tushmadi. Hech narsa yo'qolmaydi — u qo'lda qo'shib qo'yiladi. Kuzatish: /paysupport",
-        "paysupport_text": "💳 To'lov bo'yicha yordam\n\nTo'lovlar QAYTARILMAYDI: Stars qaytarilMAYDI, ⚡ ni yechib olib yoki Stars'ga aylantirib BO'LMAYDI. Faqat kreditga aylanmagan to'lov avtomatik ravishda to'liq qaytariladi.\n\nPul yechildi-yu kredit kelmadimi yoki ikki marta yechildimi? {contact} ga sana, miqdor va Telegram ID raqamini ({user_id}) yozing. Kredit bilan to'g'rilab beriladi.\n\n/balance to'lovlarni ko'rsatadi.",
+        "topup_thanks": "🙏 {stars} ⭐ uchun rahmat!\n\n{total} ⚡MumuCredits qo'shildi. Balans: {balance} ⚡.",
+        "topup_thanks_bonus": "Shundan {bonus} ⚡ — dastlabki yulduzlar uchun bonus.",
+        "credit_cannot_be_withdrawn": "⚡MumuCredits bilan ConvertBot'dagi konvertatsiyalar va DownloaderBot'dagi katta yuklamalar to'lanadi. Sotib olinganlari hech qachon tugamaydi; ularni yechib olib yoki Stars'ga aylantirib BO'LMAYDI. To'lov bilan muammo? /paysupport",
+        "topup_refunded": "⚠️ {stars} ⭐ to'lov o'tdi, lekin MumuCredits balansga tushmadi, shuning uchun {stars} ⭐ qaytarildi. Bir necha daqiqadan keyin qayta urinib ko'ring.",
+        "topup_failed": "⚠️ {stars} ⭐ to'lov o'tdi, lekin MumuCredits balansga tushmadi. Hech narsa yo'qolmaydi — u qo'lda qo'shib qo'yiladi. Kuzatish: /paysupport",
+        "paysupport_text": "💳 To'lov bo'yicha yordam\n\nTo'lovlar QAYTARILMAYDI: Stars qaytarilMAYDI, MumuCredits'ni yechib olib yoki Stars'ga aylantirib BO'LMAYDI. Faqat MumuCredits'ga aylanmagan to'lov avtomatik ravishda to'liq qaytariladi.\n\nPul yechildi-yu MumuCredits kelmadimi yoki ikki marta yechildimi? {contact} ga sana, miqdor va Telegram ID raqamini ({user_id}) yozing. MumuCredits bilan to'g'rilab beriladi.\n\n/balance to'lovlarni ko'rsatadi.",
         "report_button": "🐞 Qo'shimcha ma'lumot yuborish",
         "problem_logged_note": "Anonim texnik hisobot saqlandi.",
         "problem_logged_note_optin": "Anonim texnik hisobot saqlandi. Ixtiyoriy ravishda qo'shimcha ma'lumot yuborish mumkin.",
@@ -469,9 +474,10 @@ STRINGS = {
         "balance_totals": "Jami {paid} ⭐ to'landi · {credited} ⚡ qo'shildi · {spent} ⚡ sarflandi",
         "balance_rate": 'Keyingi {left} ⭐ ning har biri {each} ⚡ beradi ({mult}×).',
         "balance_rate_base": '1 ⭐ = {rate} ⚡.',
-        "balance_bonus_line": 'Shundan {bonus} ⚡ — bonus kredit; {soon} ⚡ ning muddati {date} kuni tugaydi.',
+        "balance_bonus_line": "Shundan {bonus} ⚡ — sovg'a, uning {soon} ⚡ qismi sarflanmasa, {date} kuni tugaydi.",
+        "premium_line": "👑 Premium foydalanuvchi, butunlay: {download} da yuqoriroq sifat, uzunroq videolar va kattaroq limitlar.",
         "balance_recent": 'Oxirgi amallar:',
-        "balance_empty_hint": "/donate orqali istalgan paytda kredit qo'shiladi.",
+        "balance_empty_hint": "/donate orqali istalgan paytda MumuCredits qo'shiladi.",
         "bot_short_description": (
             "Rasm, GIF va videolardan Telegram stiker to'plamlarini yasaydi."
         ),
@@ -481,24 +487,24 @@ STRINGS = {
         # ---- shared policy keys (/privacy, /terms, /deletemydata) ----
         "privacy_heading": "🔒 Maxfiylik",
         "privacy_kept_heading": "Bu bot nimalarni saqlaydi:",
-        "privacy_stored": "• Telegram ID raqami va til\n• yaratilgan to'plamlar: nomi, sarlavhasi va o'sha paytdagi muallif ismi va username'i\n• to'plamlarga kim qo'sha olishi, cheklovlari bilan ulashish havolalari va taklif qilingan @username'lar (ular botdan foydalanguncha, ko'pi bilan 30 kun)\n• qaysi to'plamlar ochiq va botdan guruhda foydalanilgani — guruhdagi /packs ularni ko'rsatishi uchun: u yerdagi oxirgi foydalanishdan 90 kun yoki guruhdan chiqilguncha\n• botdan har safar foydalanilgan vaqt — foydalanuvchilarni sanash uchun\n• butun bot bo'yicha kunlik tugma bosishlar soni, odamlar bo'yicha emas\n• butun bot bo'yicha kunlik qo'shilgan stikerlar va yaratilgan to'plamlar soni, turi bo'yicha, odamlar bo'yicha emas\n• xayriyalar: miqdor va Telegram to'lov ID si\n• bot chatda hozir bajarayotgan ish, u tugaguncha",
+        "privacy_stored": "• Telegram ID raqami va til\n• yaratilgan to'plamlar: nomi, sarlavhasi va o'sha paytdagi muallif ismi va username'i\n• to'plamlarga kim qo'sha olishi, cheklovlari bilan ulashish havolalari va taklif qilingan @username'lar (ular botdan foydalanguncha, ko'pi bilan 30 kun)\n• qaysi to'plamlar ochiq va botdan guruhda foydalanilgani — guruhdagi /packs ularni ko'rsatishi uchun: u yerdagi oxirgi foydalanishdan 90 kun yoki guruhdan chiqilguncha\n• botdan har safar foydalanilgan vaqt — foydalanuvchilarni sanash uchun\n• butun bot bo'yicha kunlik tugma bosishlar soni, odamlar bo'yicha emas\n• butun bot bo'yicha kunlik qo'shilgan stikerlar va yaratilgan to'plamlar soni, turi bo'yicha, bitta akkaunt eng ko'pi bilan qancha qilgani ham; kimniki ekani aytilmaydi\n• xayriyalar: miqdor va Telegram to'lov ID si\n• bot chatda hozir bajarayotgan ish, u tugaguncha",
         "privacy_problems_heading": "Nimadir noto'g'ri ketganda:",
         "privacy_problems": "Har bir xato hech kimning ma'lumotisiz yoziladi: kodi, hodisa raqami, vaqti va bot versiyasi.\n\nIshdan chiqish, bajarilmagan /deletemydata yoki /feedback, yoki bitta chatda takror-takror yuz berayotgan xato ostidagi «Qo'shimcha ma'lumot yuborish» o'sha hodisaga Telegram ID, @username, til va chat turini (shaxsiy yoki guruh) qo'shadi — faqat «Yuborish» bosilgandan keyin. Xabarlar va fayllar hech qachon qo'shilmaydi. Ular 30 kundan keyin yoki /deletemydata bilan darhol o'chiriladi. Xato yozuvlari 180 kundan keyin o'chiriladi.",
         "privacy_seen_by_heading": "Yana kim ko'ra oladi:",
         "privacy_seen_by": "• Telegram — barcha xabarlarni u yetkazadi\n• hosting provayderi va bot ishlatadigan ma'lumotlar bazasi",
         "privacy_others": "• boshqa hech kim — stikerlar botning o'z serverida yasaladi, tashqi xizmatlar ishlatilmaydi",
         "privacy_kept_for_heading": "Qancha vaqt saqlanadi:",
-        "privacy_kept_for": "Sozlamalar o'chirilguncha yoki botdan foydalanish to'xtaguncha saqlanadi. Foydalanish vaqtlari taxminan uch oydan keyin, qilingan ishlarning kunlik hisobi esa (unda kimligi yo'q) 400 kundan keyin o'chiriladi. To'lov yozuvlari va ⚡ balans to'lov nizolari uchun uzoqroq saqlanadi. Ma'lumotlar bazasining zaxira nusxalari faqat favqulodda holatlar uchun saqlanadi va 30 kundan eskisi hech qachon ishlatilmaydi. /deletemydata dan keyin ID raqamining qaydi 30 kun saqlanadi, shunda nusxa tiklansa ham ma'lumotlar yana o'chiriladi.\n\nHech narsa sotilmaydi, reklamaga ishlatilmaydi va yuqorida aytilmaganlarga berilmaydi.",
+        "privacy_kept_for": "Sozlamalar o'chirilguncha yoki botdan foydalanish to'xtaguncha saqlanadi. Foydalanish vaqtlari taxminan uch oydan keyin, qilingan ishlarning kunlik hisobi esa (unda kimligi yo'q) 400 kundan keyin o'chiriladi. To'lov yozuvlari va MumuCredits balansi to'lov nizolari uchun uzoqroq saqlanadi. Ma'lumotlar bazasining zaxira nusxalari faqat favqulodda holatlar uchun saqlanadi va 30 kundan eskisi hech qachon ishlatilmaydi. /deletemydata dan keyin ID raqamining qaydi 30 kun saqlanadi, shunda nusxa tiklansa ham ma'lumotlar yana o'chiriladi.\n\nHech narsa sotilmaydi, reklamaga ishlatilmaydi va yuqorida aytilmaganlarga berilmaydi.",
         "privacy_your_choices": "Imkoniyatlar:\n/deletemydata — bot ushbu hisob haqida saqlagan hamma narsani o'chirish\n/terms — qoidalar\n\nBotni bloklash hech narsani o'chirmaydi, shuning uchun avval /deletemydata yuboring.",
         "terms_heading": "📜 Shartlar",
         "terms_use": "Botdan qonun va Telegram shartlari doirasida foydalaning. Kimnidir bezovta qilgan yoki bot chegaralarini buzgan akkaunt bloklanadi.",
         "terms_specific": "Stikerlar: faqat yuklovchining huquqi bor narsani va Telegram shartlari taqiqlamagan narsani yuklang. Yaratilgan to'plam Telegram'da yashaydi — bot uni unutishi mumkin, lekin uni u yerda faqat muallifi o'chira oladi.",
-        "terms_money": "Pul: /donate ixtiyoriy va server xarajatlariga yordam beradi. Stars ConvertBot uchun ⚡ kredit ham beradi: har ⭐ uchun 2 ⚡, ilk 500 Stars uchun 6 va keyingi 500 uchun 4; 2 dan ortig'i bonus bo'lib, to'lovdan 90 kun o'tgach yo'qoladi. To'lovlar QAYTARILMAYDI: Stars qaytarilMAYDI, kreditni yechib olib BO'LMAYDI — kreditga aylanmagan to'lov bundan mustasno, u avtomatik qaytariladi. To'lovlarni Telegram amalga oshiradi; bot karta raqamini ko'rmaydi. Muammo: /paysupport",
+        "terms_money": "Pul: /donate ixtiyoriy va server xarajatlariga yordam beradi. Bir martalik istalgan miqdor butunlay premium foydalanuvchi qiladi: DownloaderBot'da yuqoriroq sifat, uzunroq videolar va kattaroq limitlar (Telegram Premium'ga aloqasi yo'q). Stars ⚡MumuCredits'ga ham aylanadi: har ⭐ uchun 2 ⚡, dastlabki 50 Stars uchun 6. Sotib olinganlari tugamaydi, sovg'a qilinganlari tugaydi. To'lovlar QAYTARILMAYDI: Stars qaytarilMAYDI, MumuCredits'ni yechib olib BO'LMAYDI — MumuCredits'ga aylanmagan to'lov bundan mustasno, u avtomatik qaytariladi. To'lovlarni Telegram amalga oshiradi; bot karta raqamini ko'rmaydi. Muammo: /paysupport",
         "terms_no_warranty": "Kafolat yo'q: buni bir kishi bepul yuritadi, u sekin ishlashi, xato qilishi yoki ogohlantirishsiz to'xtashi mumkin. Muhim narsalarning nusxasini alohida saqlang.",
         "policy_full_text": "To'liq matn: {url}",
         "policy_contact": "Savol, shikoyat yoki ma'lumot so'rovi uchun: {contact}",
         "delete_data_confirm": "⚠️ Bot ushbu hisob haqida saqlagan barcha ma'lumotlar o'chiriladi. Buni ortga qaytarib bo'lmaydi.",
-        "delete_data_consequences": "Bot to'plamlarni unutadi: ularni ko'rsatmaydi va ularga qo'sha olmaydi. To'plamlar Telegram'da ishlayveradi — ularni o'sha yerda o'chirish mumkin. Til, ulashish havolalari va boshqalarning to'plamlarga kirishi ham o'chadi.\n\nTo'lov yozuvlari to'lov nizolari uchun username'siz qoladi. ⚡ balans ham qoladi.",
+        "delete_data_consequences": "Bot to'plamlarni unutadi: ularni ko'rsatmaydi va ularga qo'sha olmaydi. To'plamlar Telegram'da ishlayveradi — ularni o'sha yerda o'chirish mumkin. Til, ulashish havolalari va boshqalarning to'plamlarga kirishi ham o'chadi.\n\nTo'lov yozuvlari to'lov nizolari uchun username'siz qoladi. MumuCredits balansi ham qoladi.",
         "delete_data_button_yes": "🗑 O'chirilsin",
         "delete_data_button_no": "↩️ Ma'lumotlar qolsin",
         "delete_data_kept": "Hech narsa o'chirilmadi.",
@@ -544,7 +550,7 @@ STRINGS = {
         "cancel_item_editing": "\"{title}\" ni tahrirlash",
         "cancel_button_editing": "📦 To'plamni tahrirlash",
         "start_intro": "Salom! Bu bot rasm, GIF, video va stikerlardan Telegram stiker to'plamlari yasaydi.\n\n",
-        "help_text": "Buyruqlar:\n/newpack - yangi stiker to'plami yaratish\n/addsticker - mavjud to'plamga stiker qo'shish\n/mypacks - to'plamlar: nomini o'zgartirish, ulashish, o'chirish\n/import <to'plam havolasi yoki nomi> - (tahrirlash vaqtida) boshqa Telegram to'plamidan ko'chirish yoki WhatsApp .zip/.wastickers faylini yuborish\n/cancel - joriy amalni to'xtatish\n/feedback - botlar operatoriga yozish (anonim)\n/whomade <to'plam havolasi yoki nomi> - to'plamni kim yaratgan (shu bot orqali bo'lsa)\n/donate - server xarajatlariga yordam (ixtiyoriy)\n/balance - ⚡ kredit\n/paysupport - to'lov bilan muammo\n/en, /uz, /rus - tilni almashtirish (yoki /language)\n/privacy - nimalar saqlanadi\n/terms - botdan nima uchun foydalanish mumkin\n/deletemydata - saqlangan barcha ma'lumotlarni o'chirish\n/start - boshidan boshlash\n/fullhelp - shu qo'llanma (/help - qisqasi)\n/convert - fayllarni o'girish ConvertBot'da\n\nTo'plamlar xabar maydoni ostidagi tugmalarda: ✏️ qo'shish uchun ochadi, 👁 ko'rsatadi. To'plam ochiq bo'lganda qo'shish uchun rasm, GIF, video yoki stiker yuboring, emojisini o'zgartirish uchun darhol (yoki unga javob qilib) emoji yuboring.\n\n⚠️ To'lovlar qaytarilmaydi — Stars qaytarilMAYDI, ⚡ kreditni yechib olib BO'LMAYDI.\n\n",
+        "help_text": "Buyruqlar:\n/newpack - yangi stiker to'plami yaratish\n/addsticker - mavjud to'plamga stiker qo'shish\n/mypacks - to'plamlar: nomini o'zgartirish, ulashish, o'chirish\n/import <to'plam havolasi yoki nomi> - (tahrirlash vaqtida) boshqa Telegram to'plamidan ko'chirish yoki WhatsApp .zip/.wastickers faylini yuborish\n/cancel - joriy amalni to'xtatish\n/feedback - botlar operatoriga yozish (anonim)\n/whomade <to'plam havolasi yoki nomi> - to'plamni kim yaratgan (shu bot orqali bo'lsa)\n/donate - server xarajatlariga yordam (ixtiyoriy)\n/balance - ⚡MumuCredits\n/paysupport - to'lov bilan muammo\n/en, /uz, /rus - tilni almashtirish (yoki /language)\n/privacy - nimalar saqlanadi\n/terms - botdan nima uchun foydalanish mumkin\n/deletemydata - saqlangan barcha ma'lumotlarni o'chirish\n/start - boshidan boshlash\n/fullhelp - shu qo'llanma (/help - qisqasi)\n/convert - fayllarni o'girish ConvertBot'da\n\nTo'plamlar xabar maydoni ostidagi tugmalarda: ✏️ qo'shish uchun ochadi, 👁 ko'rsatadi. To'plam ochiq bo'lganda qo'shish uchun rasm, GIF, video yoki stiker yuboring, emojisini o'zgartirish uchun darhol (yoki unga javob qilib) emoji yuboring.\n\n⚠️ To'lovlar qaytarilmaydi — Stars qaytarilMAYDI, ⚡MumuCredits'ni yechib olib BO'LMAYDI.\n\n",
         "whomade_usage": "Qanday ishlatiladi: /whomade <to'plam nomi yoki t.me/addstickers havolasi>",
         "whomade_not_found": (
             "Bu to'plam haqida ma'lumot yo'q — u shu bot orqali yaratilmagan yoki nomi noto'g'ri."
@@ -657,7 +663,7 @@ STRINGS = {
             "⚠️ Telegram o'z vaqtida tasdiqlamadi, lekin bajarilgan bo'lishi mumkin — qayta urinishdan oldin to'plamni tekshiring. Yoki /cancel."
         ),
         "restarting_send_again": "🔄 Bot yangilanmoqda — bir necha soniyadan keyin qayta yuboring.",
-        "gift_granted": "🎁 Mumu botlari 100 foydalanuvchidan oshdi — rahmat! {amount} ⚡ bepul kredit qo'shildi, {date} gacha amal qiladi: {convert} da taxminan {conversions} ta pullik konvertatsiya yoki {download} da katta fayllar. /balance",
+        "gift_granted": "🎁 Mumu botlari 100 foydalanuvchidan oshdi — rahmat! {amount} ta bepul ⚡MumuCredits qo'shildi, {date} gacha amal qiladi: {convert} da taxminan {conversions} ta pullik konvertatsiya yoki {download} da katta fayllar. /balance",
         "credit_updated": "🎁 Balans {before} ⚡ dan {after} ⚡ ga yangilandi!",
         "video_convert_ffmpeg_missing": (
             "Bu serverda ffmpeg o'rnatilmagan, shuning uchun GIF/video stikerlarni "
@@ -780,34 +786,36 @@ STRINGS = {
         "flood_wait": "Слишком быстро — подождите около {seconds} с и продолжайте.",
         "sibling_blurb": "Тоже часть этой семьи ботов, смотрите ниже \U0001f447",
         "donation_nudge": (
-            "💙 Бот полезен? /donate помогает оплачивать хостинг. Совершенно необязательно."
+            "💙 Бот пригодился? /donate помогает с расходами на хостинг, а любое пожертвование навсегда открывает более высокое качество в {download}. Совершенно необязательно."
         ),
         "donate_unknown_currency": 'Неизвестная валюта "{currency}" — попробуйте xtr или usd.',
         "donate_currency_not_configured": "Пожертвования в {currency} на этом боте пока не настроены — попробуйте Stars.",
         "donate_invalid_amount": "Это некорректная сумма — попробуйте, например, /donate 500 или /donate 5 usd.",
         "donate_prompt": (
-            "Спасибо! Это идёт на хостинг. Выберите сумму или «Другое», чтобы ввести свою."
+            "Спасибо за желание помочь с расходами на хостинг.\n\nЛюбое пожертвование навсегда открывает* более высокое качество и большие файлы в {download}.\n\n{credit}\n\n*Большие файлы и более высокое качество станут доступны, но за них всё равно могут попросить MumuCredits"
         ),
+        "donate_prompt_premium": "Спасибо за желание помочь с расходами на хостинг.\n\nУ этого аккаунта уже премиум: более высокое качество и большие файлы в {download} открыты* навсегда.\n\n{credit}\n\n*Большие файлы и более высокое качество станут доступны, но за них всё равно могут попросить MumuCredits",
         "donate_custom_button": "✏️ Другое {symbol}",
         "donate_too_many_stars": "Это очень много звёзд! Пусть будет меньше {max} ⭐ за одно пожертвование.",
         "donate_out_of_range": "Пожертвования в {currency} должны быть в диапазоне от {lo} до {hi} {symbol}.",
         "donate_invoice_title": "Поддержать хостинг",
-        "donate_invoice_description": "Помогает оплачивать хостинг и добавляет {credited} ⚡ кредита для ConvertBot.",
+        "donate_invoice_description": "Помогает оплачивать хостинг и добавляет {credited} ⚡MumuCredits.",
         "donate_invoice_label": "Вклад в хостинг",
         "donate_invoice_description_fiat": 'Разовое добровольное пожертвование на хостинг. Спасибо!',
-        "donate_prompt_credit": "Каждая ⭐ даёт ⚡ кредит для ConvertBot. Следующие {left} ⭐ дают по {each} ⚡ ({mult}×): {rate} ⚡ плюс бонус, который сгорает через {days} дней после оплаты. ⚡ НЕЛЬЗЯ вывести или обменять обратно на Stars.",
-        "donate_prompt_credit_base": "Каждая ⭐ даёт {rate} ⚡ кредита для ConvertBot. ⚡ НЕЛЬЗЯ вывести или обменять обратно на Stars.",
+        "donate_prompt_credit": "Каждая пожертвованная звезда превращается в MumuCredits. Следующие {left} звёзд дают в {mult} раза больше обычного: по {each} MumuCredits за звезду, как бонус.",
+        "donate_prompt_credit_first": "Каждая пожертвованная звезда превращается в MumuCredits. Первые {left} звёзд дают в {mult} раза больше обычного: по {each} MumuCredits за звезду, как бонус.",
+        "donate_prompt_credit_base": "Каждая пожертвованная звезда превращается в {rate} MumuCredits.",
         "donate_invoice_error": "⚠️ Telegram не смог создать этот счёт: {error}",
         "stars_unit": "Stars (звёзды)",
         "donate_custom_ask": "Сколько {unit} пожертвовать? Ответьте числом.",
         "donate_invalid_amount_retry": "Это некорректная сумма — отправьте /donate, чтобы попробовать снова.",
         "donate_thanks": "🙏 Спасибо за {amount} ⭐ — это по-настоящему ценно!",
-        "topup_thanks": "🙏 Спасибо за {stars} ⭐!\n\nНачислено {total} ⚡ кредита в {convert_bot} на конвертации. Баланс там: {balance} ⚡.",
-        "topup_thanks_bonus": 'Из них {bonus} ⚡ — бонусный кредит, он сгорит {date}.',
-        "credit_cannot_be_withdrawn": "⚡ — кредит на конвертации в ConvertBot, его НЕЛЬЗЯ вывести или обменять обратно на Stars. Проблема с оплатой? /paysupport",
-        "topup_refunded": "⚠️ Платёж на {stars} ⭐ прошёл, но ⚡ не дошёл до баланса, поэтому {stars} ⭐ вернули. Попробуйте снова через несколько минут.",
-        "topup_failed": "⚠️ Платёж на {stars} ⭐ прошёл, но ⚡ не дошёл до баланса. Ничего не потеряно — он будет добавлен вручную. Уточнить: /paysupport",
-        "paysupport_text": "💳 Помощь с оплатой\n\nПлатежи окончательны: Stars НЕ возвращаются, ⚡ НЕЛЬЗЯ вывести или обменять обратно на Stars. Возвращается только платёж, который не удалось превратить в кредит, — автоматически и полностью.\n\nДеньги списаны, а кредита нет, или списали дважды? Напишите на {contact}: дата, сумма и Telegram ID, {user_id}. Всё будет исправлено кредитом.\n\n/balance показывает платежи.",
+        "topup_thanks": "🙏 Спасибо за {stars} ⭐!\n\nНачислено {total} ⚡MumuCredits. На балансе {balance} ⚡.",
+        "topup_thanks_bonus": "Из них {bonus} ⚡ — бонус за первые звёзды.",
+        "credit_cannot_be_withdrawn": "⚡MumuCredits оплачивают конвертации в ConvertBot и большие загрузки в DownloaderBot. Купленные не сгорают никогда; их НЕЛЬЗЯ вывести или обменять обратно на Stars. Проблема с оплатой? /paysupport",
+        "topup_refunded": "⚠️ Платёж на {stars} ⭐ прошёл, но MumuCredits не дошли до баланса, поэтому {stars} ⭐ вернули. Попробуйте снова через несколько минут.",
+        "topup_failed": "⚠️ Платёж на {stars} ⭐ прошёл, но MumuCredits не дошли до баланса. Ничего не потеряно — он будет добавлен вручную. Уточнить: /paysupport",
+        "paysupport_text": "💳 Помощь с оплатой\n\nПлатежи окончательны: Stars НЕ возвращаются, MumuCredits НЕЛЬЗЯ вывести или обменять обратно на Stars. Возвращается только платёж, который не удалось превратить в MumuCredits, — автоматически и полностью.\n\nДеньги списаны, а MumuCredits нет, или списали дважды? Напишите на {contact}: дата, сумма и Telegram ID, {user_id}. Всё будет исправлено в MumuCredits.\n\n/balance показывает платежи.",
         "report_button": "🐞 Отправить подробности",
         "problem_logged_note": "Анонимный технический отчёт сохранён.",
         "problem_logged_note_optin": "Анонимный технический отчёт сохранён. По желанию можно отправить подробности.",
@@ -826,9 +834,10 @@ STRINGS = {
         "balance_totals": "Всего оплачено {paid} ⭐ · начислено {credited} ⚡ · потрачено {spent} ⚡",
         "balance_rate": 'Следующие {left} ⭐ дают по {each} ⚡ ({mult}×).',
         "balance_rate_base": '1 ⭐ даёт {rate} ⚡.',
-        "balance_bonus_line": 'Из них {bonus} ⚡ — бонусный кредит; {soon} ⚡ сгорит {date}.',
+        "balance_bonus_line": "Из них {bonus} ⚡ — подарок, и {soon} ⚡ из него сгорят {date}, если их не потратить.",
+        "premium_line": "👑 Премиум-пользователь, навсегда: более высокое качество, более длинные видео и большие лимиты в {download}.",
         "balance_recent": "Последние операции:",
-        "balance_empty_hint": "/donate добавит кредит в любой момент.",
+        "balance_empty_hint": "/donate добавит MumuCredits в любой момент.",
         "bot_short_description": (
             "Делает стикерпаки из картинок, GIF и видео."
         ),
@@ -838,7 +847,7 @@ STRINGS = {
         # ---- shared policy keys (/privacy, /terms, /deletemydata) ----
         "privacy_heading": "🔒 Конфиденциальность",
         "privacy_kept_heading": "Что бот хранит:",
-        "privacy_stored": "• Telegram ID и язык\n• созданные наборы: имя, название, а также имя и username автора на тот момент\n• кто может добавлять в наборы, ссылки для соавторов с их ограничениями и приглашённые @username (пока человек не воспользуется ботом, максимум 30 дней)\n• какие наборы открыты и что ботом пользовались в группе — чтобы /packs там их показывал: 90 дней с последнего использования там или до выхода из группы\n• время каждого использования бота — чтобы считать пользователей\n• дневное число нажатий кнопок по всему боту, не по людям\n• дневное число добавленных стикеров и созданных наборов, по видам, по всему боту, не по людям\n• пожертвования: сумма и ID платежа в Telegram\n• то, что бот сейчас делает в чате, пока это не закончится",
+        "privacy_stored": "• Telegram ID и язык\n• созданные наборы: имя, название, а также имя и username автора на тот момент\n• кто может добавлять в наборы, ссылки для соавторов с их ограничениями и приглашённые @username (пока человек не воспользуется ботом, максимум 30 дней)\n• какие наборы открыты и что ботом пользовались в группе — чтобы /packs там их показывал: 90 дней с последнего использования там или до выхода из группы\n• время каждого использования бота — чтобы считать пользователей\n• дневное число нажатий кнопок по всему боту, не по людям\n• дневное число добавленных стикеров и созданных наборов, по видам и наибольшее у одного аккаунта, по всему боту, без указания чей\n• пожертвования: сумма и ID платежа в Telegram\n• то, что бот сейчас делает в чате, пока это не закончится",
         "privacy_problems_heading": "Когда что-то ломается:",
         "privacy_problems": "Каждая ошибка записывается без чьих-либо данных: код, номер инцидента, время и версия бота.\n\nПод сбоем, неудавшимся /deletemydata или /feedback, или ошибкой, которая повторяется в одном чате снова и снова, «Отправить подробности» прикрепляет к этому инциденту Telegram ID, @username, язык и тип чата (личный или группа) — только после нажатия «Отправить». Сообщения и файлы — никогда. Это стирается через 30 дней или сразу через /deletemydata. Записи об ошибках удаляются через 180 дней.",
         "privacy_seen_by_heading": "Кто ещё это видит:",
@@ -849,7 +858,7 @@ STRINGS = {
             "• больше никто — стикеры делаются на сервере бота, внешние сервисы не используются"
         ),
         "privacy_kept_for_heading": "Сколько это хранится:",
-        "privacy_kept_for": "Настройки хранятся до удаления или до прекращения пользования ботом. Время использования удаляется примерно через три месяца, дневные счётчики сделанного (в них нет ничего о том, кто) — через 400 дней. Платёжные записи и ⚡ баланс хранятся дольше — на случай споров об оплате. Резервные копии базы хранятся только на случай аварии, и копия старше 30 дней никогда не используется. После /deletemydata отметка с ID хранится 30 дней, чтобы при восстановлении из копии данные снова были удалены.\n\nНичего не продаётся, не используется для рекламы и не передаётся никому, кроме названных выше.",
+        "privacy_kept_for": "Настройки хранятся до удаления или до прекращения пользования ботом. Время использования удаляется примерно через три месяца, дневные счётчики сделанного (в них нет ничего о том, кто) — через 400 дней. Платёжные записи и баланс MumuCredits хранятся дольше — на случай споров об оплате. Резервные копии базы хранятся только на случай аварии, и копия старше 30 дней никогда не используется. После /deletemydata отметка с ID хранится 30 дней, чтобы при восстановлении из копии данные снова были удалены.\n\nНичего не продаётся, не используется для рекламы и не передаётся никому, кроме названных выше.",
         "privacy_your_choices": (
             "Возможности:\n/deletemydata — удалить всё, что бот хранит об этом аккаунте\n/terms — правила\n\nБлокировка бота ничего не удаляет, поэтому сначала отправьте /deletemydata."
         ),
@@ -860,14 +869,14 @@ STRINGS = {
         "terms_specific": (
             "Стикеры: загружайте только то, на что у загружающего есть права, и ничего запрещённого правилами Telegram. Созданный набор живёт в Telegram — бот может его забыть, но удалить его там может только автор."
         ),
-        "terms_money": "Деньги: /donate добровольный и помогает оплачивать хостинг. Stars также дают ⚡ кредит для ConvertBot: 2 ⚡ за ⭐, или 6 за первые 500 Stars и 4 за следующие 500; всё сверх 2 — бонус, который сгорает через 90 дней после оплаты. Платежи окончательны: Stars НЕ возвращаются, кредит НЕЛЬЗЯ вывести — кроме платежа, который не удалось превратить в кредит, он возвращается автоматически. Платежи проводит Telegram; бот не видит номер карты. Проблемы: /paysupport",
+        "terms_money": "Деньги: /donate добровольный и помогает оплачивать хостинг. Любая сумма, один раз, навсегда делает премиум-пользователем: более высокое качество, более длинные видео и большие лимиты в DownloaderBot (к Telegram Premium это не относится). Stars также превращаются в ⚡MumuCredits: 2 ⚡ за ⭐, или 6 за первые 50 Stars. Купленные не сгорают, подаренные — сгорают. Платежи окончательны: Stars НЕ возвращаются, MumuCredits НЕЛЬЗЯ вывести — кроме платежа, который не удалось превратить в MumuCredits, он возвращается автоматически. Платежи проводит Telegram; бот не видит номер карты. Проблемы: /paysupport",
         "terms_no_warranty": (
             "Без гарантий: бота бесплатно ведёт один человек, он может тормозить, ошибаться или отключиться без предупреждения. Храните копии важного у себя."
         ),
         "policy_full_text": "Полный текст: {url}",
         "policy_contact": "Вопросы, жалобы или запрос по данным: {contact}",
         "delete_data_confirm": "⚠️ Будет стёрто всё, что бот хранит об этом аккаунте. Отменить будет нельзя.",
-        "delete_data_consequences": "Бот забудет наборы: перестанет их показывать и не сможет в них добавлять. Сами наборы продолжат работать в Telegram — удалить их можно там. Язык, ссылки для соавторов и доступ других к наборам тоже удалятся.\n\nПлатёжные записи останутся без username — на случай споров об оплате. ⚡ баланс тоже останется.",
+        "delete_data_consequences": "Бот забудет наборы: перестанет их показывать и не сможет в них добавлять. Сами наборы продолжат работать в Telegram — удалить их можно там. Язык, ссылки для соавторов и доступ других к наборам тоже удалятся.\n\nПлатёжные записи останутся без username — на случай споров об оплате. баланс MumuCredits тоже останется.",
         "delete_data_button_yes": "🗑 Стереть",
         "delete_data_button_no": "↩️ Оставить данные",
         "delete_data_kept": "Ничего не стёрто.",
@@ -919,7 +928,7 @@ STRINGS = {
         "start_intro": (
             "Здравствуйте! Этот бот превращает изображения, GIF, видео и стикеры в наборы стикеров Telegram.\n\n"
         ),
-        "help_text": "Команды:\n/newpack - новый набор стикеров\n/addsticker - добавить стикеры в существующий набор\n/mypacks - наборы: переименовать, поделиться, удалить\n/import <ссылка/имя набора> - (во время редактирования) скопировать стикеры из другого набора Telegram или отправить файл WhatsApp .zip/.wastickers\n/cancel - остановить текущее действие\n/feedback - написать оператору ботов (анонимно)\n/whomade <ссылка/имя набора> - кто создал набор (если через этого бота)\n/donate - помочь с хостингом (необязательно)\n/balance - ⚡ кредит\n/paysupport - проблема с оплатой\n/en, /uz, /rus - сменить язык (или /language)\n/privacy - что хранится\n/terms - для чего можно использовать бота\n/deletemydata - удалить все сохранённые данные\n/start - начать сначала\n/fullhelp - это руководство (/help - краткое)\n/convert - конвертация файлов в ConvertBot\n\nНаборы — на кнопках под полем ввода: ✏️ открывает набор для добавления, 👁 показывает его. Пока набор открыт, отправляйте картинки, GIF, видео или стикеры, чтобы добавить их, и эмодзи сразу после (или ответом на него), чтобы его поменять.\n\n⚠️ Платежи окончательны — Stars НЕ возвращаются, ⚡ кредит НЕЛЬЗЯ вывести.\n\n",
+        "help_text": "Команды:\n/newpack - новый набор стикеров\n/addsticker - добавить стикеры в существующий набор\n/mypacks - наборы: переименовать, поделиться, удалить\n/import <ссылка/имя набора> - (во время редактирования) скопировать стикеры из другого набора Telegram или отправить файл WhatsApp .zip/.wastickers\n/cancel - остановить текущее действие\n/feedback - написать оператору ботов (анонимно)\n/whomade <ссылка/имя набора> - кто создал набор (если через этого бота)\n/donate - помочь с хостингом (необязательно)\n/balance - ⚡MumuCredits\n/paysupport - проблема с оплатой\n/en, /uz, /rus - сменить язык (или /language)\n/privacy - что хранится\n/terms - для чего можно использовать бота\n/deletemydata - удалить все сохранённые данные\n/start - начать сначала\n/fullhelp - это руководство (/help - краткое)\n/convert - конвертация файлов в ConvertBot\n\nНаборы — на кнопках под полем ввода: ✏️ открывает набор для добавления, 👁 показывает его. Пока набор открыт, отправляйте картинки, GIF, видео или стикеры, чтобы добавить их, и эмодзи сразу после (или ответом на него), чтобы его поменять.\n\n⚠️ Платежи окончательны — Stars НЕ возвращаются, ⚡MumuCredits НЕЛЬЗЯ вывести.\n\n",
         "whomade_usage": "Использование: /whomade <имя набора или ссылка t.me/addstickers>",
         "whomade_not_found": (
             "Об этом наборе нет записи — он создан не через этого бота, или имя неверное."
@@ -1043,7 +1052,7 @@ STRINGS = {
             "⚠️ Telegram не подтвердил вовремя, но это могло сработать — проверьте набор перед повтором. Или /cancel."
         ),
         "restarting_send_again": "🔄 Бот обновляется — отправьте это снова через несколько секунд.",
-        "gift_granted": "🎁 У Mumu-ботов уже больше 100 пользователей — спасибо! Начислено {amount} ⚡ бесплатного кредита до {date}: это около {conversions} платных конвертаций в {convert} или больших загрузок в {download}. /balance",
+        "gift_granted": "🎁 У Mumu-ботов уже больше 100 пользователей — спасибо! Начислено {amount} бесплатных ⚡MumuCredits до {date}: это около {conversions} платных конвертаций в {convert} или больших загрузок в {download}. /balance",
         "credit_updated": "🎁 Баланс обновлён: было {before} ⚡, стало {after} ⚡!",
         "video_convert_ffmpeg_missing": (
             "На этом сервере не установлен ffmpeg, поэтому GIF/видео-стикеры нельзя "
@@ -1204,7 +1213,7 @@ COMMAND_MENU = {
         "cancel": "Joriy amalni to'xtatish",
         "help": "Bot nimalar qila oladi",
         "feedback": "Taklif yoki muammo haqida yozish",
-        "balance": "⚡ kredit balansi",
+        "balance": "⚡MumuCredits balansi",
         "donate": "Server xarajatlariga hissa qo'shish",
         "paysupport": "To'lov bilan muammo",
         "privacy": "Nimalar saqlanadi",
@@ -1222,7 +1231,7 @@ COMMAND_MENU = {
         "cancel": "Остановить текущее действие",
         "help": "Что умеет бот",
         "feedback": "Предложить идею или сообщить о проблеме",
-        "balance": "Баланс ⚡ кредита",
+        "balance": "Баланс ⚡MumuCredits",
         "donate": "Помочь с расходами на хостинг",
         "paysupport": "Проблема с оплатой",
         "privacy": "Что хранится",

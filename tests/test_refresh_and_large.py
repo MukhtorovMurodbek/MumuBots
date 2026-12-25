@@ -205,7 +205,7 @@ def test_what_cancelling_costs_is_said_while_it_runs(large):
             await super().set(_bot, text, **kwargs)
 
     asyncio.run(bot._large_download(update_for(), context_for(), Recording(""), "en", "tiktok", TIKTOK))
-    assert "/cancel stops it, but the ⚡ are not given back (at least ⚡19)." in said[0]
+    assert "/cancel stops it, but the ⚡MumuCredits are not given back (at least ⚡19)." in said[0]
 
 
 def test_a_shutdown_still_refunds_and_ends_the_task(large):
@@ -216,7 +216,7 @@ def test_a_shutdown_still_refunds_and_ends_the_task(large):
 
 def test_a_large_download_already_sent_is_not_cancelled(large):
     bot, ledger, _, gate = large
-    job = bot._LargeJob(None)
+    job = bot._Download(None)
     job.sent = True
     bot._large_jobs[4242] = [job]
     update, context = update_for(), context_for()

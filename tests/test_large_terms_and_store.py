@@ -1,7 +1,8 @@
-"""3.1.0: two free large downloads a week per person, a stored large file sent again for its
-price, and a file-id store that finds more posts sooner: share links followed to their post, videos
+"""3.1.0: free large downloads, so many a week and the unused ones kept, a stored large file sent for its
+price and to the same person again for nothing, and a file-id store that finds more posts sooner: share links followed to their post, videos
 without sound, and a quick question whether an old post is still there."""
 import asyncio
+import itertools
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -28,29 +29,36 @@ def free(large, db, monkeypatch):
     db.init_db()
     with connect() as conn:
         conn.execute(f"DELETE FROM {db.DB_SCHEMA}.settings")
+        conn.execute(f"DELETE FROM {db.DB_SCHEMA}.large_had")
         conn.execute(f"DELETE FROM {db.DB_SCHEMA}.large_free_days")
         conn.commit()
     monkeypatch.setattr(bot.large_files, "FREE_COUNT", 2)
+    monkeypatch.setattr(bot.large_files, "FREE_KEEP", 2)
     monkeypatch.setattr(bot, "get_large_files_enabled", db.get_large_files_enabled)
     return SimpleNamespace(bot=bot, db=db, ledger=ledger, stored=stored, gate=gate)
 
 
-def _download(bot, status=None):
+_posts = itertools.count(8800000000000000000)
+
+
+def _download(bot, status=None, url=None):
+    """Another post each time, unless one is named: the same one again is another matter (below)."""
     status = status or FakeLive("")
     user = update_for().effective_user.id
-    done = asyncio.run(bot._large_download(update_for(), context_for(), status, "en", "tiktok", TIKTOK))
+    url = url or f"https://www.tiktok.com/@name/video/{next(_posts)}"
+    done = asyncio.run(bot._large_download(update_for(), context_for(), status, "en", "tiktok", url))
     return done, status, user
 
 
 def test_the_first_two_are_free_without_a_switch_then_the_switch_is_offered(free):
     bot, db = free.bot, free.db
     done, status, user = _download(bot)
-    assert done and free.ledger == [] and "sent free" in status.text and status.text.endswith("this week: 1.")
+    assert done and free.ledger == [] and "sent free" in status.text and status.text.endswith("left: 1.")
     done, status, _ = _download(bot)
-    assert done and status.text.endswith("this week: 0.")
+    assert done and status.text.endswith("left: 0.")
     done, status, _ = _download(bot)
     assert not done and "Switch on large files" in status.text and free.ledger == []
-    assert db.free_large_left(user, 2) == 0 and db.free_large_mb_this_week() == 2
+    assert db.free_large_left(user, 2, 2) == 0 and db.free_large_mb_this_week() == 2
     # Switched on, the third costs its price.
     db.set_large_files_enabled(user, True)
     done, status, _ = _download(bot)
@@ -66,12 +74,12 @@ def test_one_that_is_not_delivered_is_not_used_up(free, monkeypatch):
     sender = bot._send_large
     monkeypatch.setattr(bot, "_send_large", broken)
     done, status, user = _download(bot)
-    assert not done and "still there" in status.text and db.free_large_left(user, 2) == 2
+    assert not done and "still there" in status.text and db.free_large_left(user, 2, 2) == 2
     monkeypatch.setattr(bot, "_send_large", sender)
     for where in ("fetch", "send"):
         free.gate.update(fetch=None, send=None, at=None)
         _, out = _cancel_while(bot, where, free.gate, shutdown=True)
-        assert out["result"] == "cancelled" and db.free_large_left(user, 2) == 2 and free.ledger == []
+        assert out["result"] == "cancelled" and db.free_large_left(user, 2, 2) == 2 and free.ledger == []
 
 
 def test_a_persons_own_cancel_uses_the_free_one_up(free):
@@ -80,8 +88,8 @@ def test_a_persons_own_cancel_uses_the_free_one_up(free):
     for where, left in (("fetch", 1), ("send", 0)):
         free.gate.update(fetch=None, send=None, at=None)
         status, out = _cancel_while(bot, where, free.gate)
-        assert out["result"] is False and f"The free one is used up; left this week: {left}." in status.text
-        assert db.free_large_left(user, 2) == left and free.ledger == []
+        assert out["result"] is False and f"The free one is used up; left: {left}." in status.text
+        assert db.free_large_left(user, 2, 2) == left and free.ledger == []
 
 
 def test_the_limit_for_everybody_stops_the_free_ones_until_monday(free, monkeypatch):
@@ -91,7 +99,7 @@ def test_the_limit_for_everybody_stops_the_free_ones_until_monday(free, monkeypa
     db.add_free_large_mb(40)
     done, status, user = _download(bot)
     assert not done and "used up" in status.text and "Monday" in status.text and "Switch on" in status.text
-    assert db.free_large_left(user, 2) == 2
+    assert db.free_large_left(user, 2, 2) == 2
     # What was sent before this Monday is last week's.
     with connect() as conn:
         conn.execute(f"UPDATE {db.DB_SCHEMA}.large_free_days SET day = {db._THIS_WEEK} - 1")
@@ -103,7 +111,7 @@ def test_the_free_ones_start_again_on_monday(free):
     bot, db = free.bot, free.db
     _download(bot)
     _, _, user = _download(bot)
-    assert db.free_large_left(user, 2) == 0
+    assert db.free_large_left(user, 2, 2) == 0
 
     def last_week():
         with connect() as conn:
@@ -111,11 +119,11 @@ def test_the_free_ones_start_again_on_monday(free):
             conn.commit()
 
     last_week()
-    assert db.free_large_left(user, 2) == 2
+    assert db.free_large_left(user, 2, 2) == 2
     # One from last week, given back now, adds nothing; and the next one taken is the first of two.
-    db.give_back_free_large(user)
-    assert db.free_large_left(user, 2) == 2
-    assert [db.take_free_large(user, 2) for _ in range(3)] == [1, 0, None]
+    db.give_back_free_large(user, 2, 2)
+    assert db.free_large_left(user, 2, 2) == 2
+    assert [db.take_free_large(user, 2, 2) for _ in range(3)] == [1, 0, None]
 
 
 def test_one_cancelled_while_it_is_sent_still_counts_against_the_week(free):
@@ -125,39 +133,57 @@ def test_one_cancelled_while_it_is_sent_still_counts_against_the_week(free):
     assert out["result"] is False and db.free_large_mb_this_week() == 1
 
 
-def test_one_over_a_gigabyte_uses_next_weeks_too(free, monkeypatch):
-    bot, db = free.bot, free.db
+def _weeks_on(db, weeks):
+    with connect() as conn:
+        conn.execute(f"UPDATE {db.DB_SCHEMA}.settings SET large_free_week = large_free_week - {7 * weeks}")
+        conn.commit()
+
+
+def test_an_unused_one_is_kept_for_the_next_weeks_three_at_a_time(free):
+    db, rule = free.db, (1, 3)
+    assert db.free_large_left(PERSON, *rule) == 1
+    assert db.take_free_large(PERSON, *rule) == 0 and db.take_free_large(PERSON, *rule) is None
+    for left in (1, 2, 3, 3):
+        _weeks_on(db, 1)
+        assert db.free_large_left(PERSON, *rule) == left
+    assert [db.take_free_large(PERSON, *rule) for _ in range(4)] == [2, 1, 0, None]
+    _weeks_on(db, 9)
+    assert db.free_large_left(PERSON, *rule) == 3, "never more than three"
+    db.take_free_large(PERSON, *rule)
+    db.give_back_free_large(PERSON, *rule)
+    db.give_back_free_large(PERSON, *rule)
+    assert db.free_large_left(PERSON, *rule) == 3
+
+
+def test_one_over_a_gigabyte_takes_two_the_second_from_next_week_if_need_be(free, monkeypatch):
+    bot, db, rule = free.bot, free.db, (1, 3)
     monkeypatch.setattr(bot.large_files, "FREE_COUNT", 1)
+    monkeypatch.setattr(bot.large_files, "FREE_KEEP", 3)
     monkeypatch.setattr(bot.large_files, "FREE_BIG_MB", 0.0001)
     done, status, user = _download(bot)
-    assert done and "next week's free download too" in status.text and db.free_large_left(user, 1) == 0
-
-    def weeks_on(weeks):
-        with connect() as conn:
-            conn.execute(f"UPDATE {db.DB_SCHEMA}.settings SET large_free_week = large_free_week - {7 * weeks}")
-            conn.commit()
-
-    weeks_on(1)
-    assert db.free_large_left(user, 1) == 0 and db.take_free_large(user, 1) is None
-    weeks_on(1)
-    assert db.free_large_left(user, 1) == 1
+    assert done and "takes two free downloads; left: 0." in status.text and db.free_large_left(user, *rule) == 0
+    _weeks_on(db, 1)
+    assert db.free_large_left(user, *rule) == 0 and db.take_free_large(user, *rule) is None
+    _weeks_on(db, 1)
+    assert db.free_large_left(user, *rule) == 1
+    _weeks_on(db, 2)
+    done, status, _ = _download(bot)
+    assert done and status.text.endswith("left: 1.") and db.free_large_left(user, *rule) == 1, "two of the three kept"
 
     # One that is not delivered gives both back.
     async def broken(*_a, **_k):
         raise RuntimeError("no")
 
     monkeypatch.setattr(bot, "_send_large", broken)
-    assert not _download(bot)[0] and db.free_large_left(user, 1) == 1
-    weeks_on(-1)
-    assert db.free_large_left(user, 1) == 1
+    assert not _download(bot)[0] and db.free_large_left(user, *rule) == 1
 
 
 def test_two_at_once_cannot_both_be_the_last(free):
     db = free.db
-    assert [db.take_free_large(PERSON, 2) for _ in range(3)] == [1, 0, None]
-    db.give_back_free_large(PERSON)
-    assert db.take_free_large(PERSON, 2) == 0
-    assert db.take_free_large(PERSON, 0) is None
+    assert [db.take_free_large(PERSON, 2, 2) for _ in range(3)] == [1, 0, None]
+    db.give_back_free_large(PERSON, 2, 2)
+    assert db.take_free_large(PERSON, 2, 2) == 0
+    assert db.take_free_large(PERSON, 0, 0) is None
 
 
 # ── a stored large file ──────────────────────────────────────────────────────
@@ -183,21 +209,104 @@ def again(free, store, monkeypatch):
     return SimpleNamespace(run=run, sent=sent, **vars(free))
 
 
-def test_a_stored_large_file_costs_its_price_or_a_free_one(again):
+def test_a_stored_large_file_costs_a_free_one_and_the_same_person_nothing_the_next_time(again):
     user = update_for().effective_user.id
-    again.db.set_large_files_enabled(user, True)
     done, status = again.run()
     assert done is True and again.ledger == [] and "397 MB, sent free" in status.text
     assert again.db.free_large_mb_this_week() == 0, "nothing left the server, so the week's limit is untouched"
-    again.run()
+    for _ in range(3):
+        done, status = again.run()
+        assert done is True and status.text == "📦 397 MB, sent again. Nothing has been consumed."
+    assert again.db.free_large_left(user, 2, 2) == 1 and again.ledger == [] and len(again.sent) == 4
+
+
+def test_to_somebody_new_a_stored_large_file_costs_its_price(again, store):
+    user = update_for().effective_user.id
+    again.db.set_large_files_enabled(user, True)
+    again.db.note_had_large(user + 1, store.refresh_key("tiktok", TIKTOK))
+    for _ in range(2):
+        again.db.take_free_large(user, 2, 2)
     done, status = again.run()
-    assert done is True and again.ledger == [(-19, "spend", "large download, 397 MB")]
-    assert "⚡19 for it" in status.text and len(again.sent) == 3
+    assert done is True and again.ledger == [(-19, "spend", "large download, 397 MB")] and "⚡19 for it" in status.text
+    assert again.run()[0] is True and len(again.ledger) == 1, "paid for once"
+
+
+def _tap(bot, context, answer, status):
+    """A tap on the question's button, and the job it starts, run to its end."""
+    (token, _), = context.user_data["again"].items()
+    shown, work = [], []
+
+    async def answered(text=None, show_alert=False):
+        shown.append(text)
+
+    async def say(message, _bot, text, **_k):
+        shown.append(text)
+
+    update = update_for()
+    update.callback_query = SimpleNamespace(data=f"again:{answer}:{token}", answer=answered, message="the question")
+
+    async def run():
+        await bot.again_callback(update, context)
+        for job in work:
+            await job()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(bot, "_spawn_download", lambda _context, _update, job, in_flight=None: work.append(job))
+        patch.setattr(bot.LiveMessage, "adopt", lambda message: status, raising=False)
+        patch.setattr(bot, "edit_in_place", say)
+        asyncio.run(run())
+    return shown
+
+
+def test_the_same_link_is_asked_about_before_it_is_fetched_and_paid_for_again(again, monkeypatch):
+    bot, db, user = again.bot, again.db, update_for().effective_user.id
+    assert _download(bot, url=TIKTOK)[0] and db.free_large_left(user, 2, 2) == 1
+    ran = []
+
+    async def resolve_and_send(update, context, platform, url, status=None, duration=None):
+        ran.append((platform, url, bot._AGREED.get(), duration))
+        return await bot._large_download(update, context, status, "en", platform, url)
+
+    async def no_refusal(*_a):
+        return None
+
+    monkeypatch.setattr(bot, "_resolve_and_send", resolve_and_send)
+    monkeypatch.setattr(bot, "refuse_new_work", no_refusal)
+
+    def ask():
+        context, status = context_for(), FakeLive("")
+        done = asyncio.run(bot._large_download(update_for(), context, status, "en", "tiktok", TIKTOK, duration=600))
+        assert not done and status.text == "⚠️ This action will consume a free download (left: 1)."
+        return context, status
+
+    context, status = ask()
+    assert _tap(bot, context, "no", status) == [None, "Nothing has been consumed."]
+    assert ran == [] and db.free_large_left(user, 2, 2) == 1 and context.user_data["again"] == {}
+    context, status = ask()
+    _tap(bot, context, "go", status)
+    assert ran == [("tiktok", TIKTOK, True, 600)] and "sent free" in status.text
+    assert db.free_large_left(user, 2, 2) == 0
+    # With no free one left it is the ⚡ that are asked about, and nothing at all with large files off.
+    db.set_large_files_enabled(user, True)
+    status = _download(bot, url=TIKTOK)[1]
+    assert status.text == "⚠️ This action will consume MumuCredits: at least ⚡19." and again.ledger == []
+    db.set_large_files_enabled(user, False)
+    assert "Switch on large files" in _download(bot, url=TIKTOK)[1].text
+
+
+def test_a_refresh_is_asked_about_too(again):
+    bot = again.bot
+    token = bot._REFRESH.set(bot._Refresh("tiktok", TIKTOK))
+    try:
+        status = _download(bot, url=TIKTOK)[1]
+    finally:
+        bot._REFRESH.reset(token)
+    assert "will consume a free download (left: 2)" in status.text and again.stored == []
 
 
 def test_a_stored_large_file_is_refused_like_a_new_one(again):
-    again.db.take_free_large(update_for().effective_user.id, 2)
-    again.db.take_free_large(update_for().effective_user.id, 2)
+    again.db.take_free_large(update_for().effective_user.id, 2, 2)
+    again.db.take_free_large(update_for().effective_user.id, 2, 2)
     done, status = again.run()
     assert done is False and "Switch on large files" in status.text and again.sent == []
 
@@ -211,7 +320,7 @@ def test_a_send_that_fails_gives_the_price_back(again, monkeypatch):
         raise Forbidden("blocked")
 
     monkeypatch.setattr(again.bot, "_send_media", blocked)
-    assert again.run()[0] is False and again.db.free_large_left(user, 2) == 2
+    assert again.run()[0] is False and again.db.free_large_left(user, 2, 2) == 2
     monkeypatch.setattr(again.bot.large_files, "FREE_COUNT", 0)
     assert again.run()[0] is False
     assert [row[0] for row in again.ledger] == [-19, 19]
@@ -394,4 +503,4 @@ def test_and_the_person_is_told_that_it_did_not_work(free, monkeypatch):
 
     monkeypatch.setattr(bot.resolvers, "download", nothing)
     done, status, user = _download(bot)
-    assert not done and "That didn't work" in status.text and db.free_large_left(user, 2) == 2
+    assert not done and "That didn't work" in status.text and db.free_large_left(user, 2, 2) == 2

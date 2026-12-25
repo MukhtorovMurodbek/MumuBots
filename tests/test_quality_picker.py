@@ -516,4 +516,4 @@ def test_the_sound_comes_as_an_audio_file_with_the_title_and_skips_the_caches(pi
                                              title="A short: the song", duration=59))
     name, args, kwargs = update.effective_message.calls[-1]
     assert name == "reply_audio" and kwargs["title"] == "A short: the song"
-    assert kwargs["filename"] == "A short the song.m4a" and kwargs["duration"] == 59
+    assert kwargs["filename"] == "MumuDownloader_A short the song.m4a" and kwargs["duration"] == 59

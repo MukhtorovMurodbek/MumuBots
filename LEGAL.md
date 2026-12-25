@@ -8,7 +8,7 @@ sections apply to all four; a bot's own section adds what is particular to it.
 
 **Operator contact:** mukhtorovmurodbek@gmail.com
 
-_Last reviewed: 24 December 2026._
+_Last reviewed: 25 December 2026._
 
 **Privacy:** [every bot](#privacy-every-bot) ·
 [StickerBot](#stickerbot-privacy) · [ConvertBot](#convertbot-privacy) ·
@@ -34,17 +34,19 @@ _Last reviewed: 24 December 2026._
 - **Button taps, counted.** How many times each button is tapped, per day for the whole bot. Nothing about who
   tapped it.
 - **What was done, counted.** Per day for the whole bot: how many links came from each site, which conversions
-  were made, how many stickers and packs, how many messages were relayed. For statistics. Nothing about who.
+  were made, how many stickers and packs, how many messages were relayed, how much was fetched and sent in private
+  chats and in groups, how big files were and how long they took. For statistics and for setting the limits. Also the
+  most any one account used in a day, as a number that does not say whose: who used how much is counted in the bot's
+  memory during the day and never written down.
 - **Payments and donations**, if any: the amount, the currency, what it was
   for, the status, and Telegram's payment id.
-- **A ⚡ credit balance, and its ledger**, once credit has been paid for or
+- **A balance of MumuCredits (⚡), and its ledger**, once some have been bought or
   given. One balance is shared by all four bots: the balance, and one row for
-  every top-up, bonus, conversion charge, credit returned and correction, with
+  every top-up, bonus, charge, return and correction, with
   the amount, which bot, and why. `/balance` and `/mystars` read it.
-- **Bonus credit, and when it expires** — for each payment that earned a
-  bonus and each gift: how much, how much of it is left, and the date it runs
-  out. Bonus that runs out unused is taken off the balance, and the ledger
-  says so.
+- **MumuCredits given as a gift, and when they expire** — for each gift: how many, how
+  many of them are left, and the date they run out. What runs out unused is taken off
+  the balance, and the ledger says so.
 - **Gifts given** — that a gift, by its name, was given to an id and
   when, so that it is given only once across the family. Kept like the ledger;
   `/deletemydata` does not remove it.
@@ -130,7 +132,7 @@ collected speculatively, and nothing is collected to be sold later.
 | details added to a problem report | 30 days |
 | problem records | 180 days |
 | payments and donations | kept, for accounts and payment disputes |
-| ⚡ credit balance and its ledger | kept, like the payments |
+| the balance of MumuCredits and its ledger | kept, like the payments |
 | gifts given (which gift was given to which id, and when) | kept, like the ledger |
 | feedback sent with `/feedback` | 30 days |
 | reserve copies of the database | see below; never used once older than 30 days |
@@ -156,10 +158,10 @@ What survives is the payment record, without the username on it. A payment
 record has to outlive the payer asking to be forgotten: it is what a payment
 dispute is settled against, and what the totals are counted from. The username
 is cleared because it is the one free-text identifier on the row; the numeric
-id stays, because a dispute cannot be settled with nobody. The ⚡ credit
-balance and its ledger survive for the same reason and hold no username at
-all. Erasing does not forfeit credit: it is still there for a person who comes
-back, and the operator removes it on request.
+id stays, because a dispute cannot be settled with nobody. The balance
+of MumuCredits and its ledger survive for the same reason and hold no username at
+all. Erasing does not forfeit MumuCredits: they are still there for a person who comes
+back, and the operator removes them on request.
 
 Blocking a bot in Telegram stops it from sending anything, but erases nothing —
 `/deletemydata` is the one that removes data. There is no separate export
@@ -274,9 +276,12 @@ Reddit or X and sends back the media behind it. Everything under
 [Privacy, every bot](#privacy-every-bot) applies. Also held:
 
 - **The caption, quality and large-file settings** that go with the chosen
-  language, and how many of a week's free large downloads have been used, with
-  the date of that week. For all of the free ones together, the megabytes sent
+  language, and how many free large downloads are left, with
+  the date of the week that was counted for. For all of the free ones together, the megabytes sent
   each day, which say nothing about who; kept 31 days.
+- **Which large files a person has had**, so that the same link sent again takes nothing: their Telegram ID,
+  the scrambled name of the post (below), and the day it was last sent to them. The name cannot be turned back into
+  the link. Kept 90 days from that day, or until `/deletemydata`.
 - **Whether the copyright note is off** in a chat, for a chat where it was
   turned off with `/disclaimer`: the chat, who confirmed it, and when. Removed
   when the note is turned back on, or with `/deletemydata` by the person who
@@ -463,37 +468,38 @@ set.
 
 ### Money
 
-A payment in Telegram Stars adds **⚡ credit** to one balance shared by all four
-bots. Credit pays for conversions in ConvertBot, where `/recharge` buys it,
+A payment in Telegram Stars adds **MumuCredits (⚡)** to one balance shared by all four
+bots. They pay for conversions in ConvertBot, where `/recharge` buys them,
 and for DownloaderBot's large files; in the other three, `/donate` is voluntary
 and goes towards what the bots cost to run. `/balance` shows the balance and everything it was spent on.
 
-How much credit a payment adds depends on how many Stars have been paid in
+**Anybody who has paid any amount, once, in any of the bots, is a premium user**, for as long
+as the bots run: DownloaderBot's limits without a donation do not hold for them (its terms, below),
+and its daily allowance is larger. Large files still cost MumuCredits or a free download.
+This has nothing to do with Telegram Premium.
+
+How many MumuCredits a payment adds depends on how many Stars have been paid in
 total, over every payment in every bot. The ordinary rate is two ⚡ for each
-Star. The first 500 Stars anybody pays earn three times that, six ⚡ each; the
-next 500 earn twice that, four ⚡ each; after 1,000 Stars each one earns the
-ordinary two. Paying in several small amounts earns exactly what paying once
+Star. The first 50 Stars anybody pays earn three times that, six ⚡ each. Paying in
+several small amounts earns exactly what paying once
 would. The bot says what the next Stars earn before payment.
 
-**The part above the ordinary rate is bonus credit, and it expires 90 days
-after the payment that earned it.** Ordinary credit does not expire.
-Conversions use bonus credit first, the soonest to expire first, so what
-expires is only bonus that went unused.
+**MumuCredits that were bought do not expire, the bonus on the first Stars included.**
 
-**Credit given free in a promotion (a gift) is bonus credit: it has no cash
-value, cannot be transferred to another account, is not refundable, and expires
-at the end of the last day stated when it is given (UTC).** Like other bonus
-credit it is spent first; ordinary credit does not expire.
+**MumuCredits given free in a promotion (a gift) have no cash
+value, cannot be transferred to another account, are not refundable, and expire
+at the end of the last day stated when they are given (UTC).** They are spent first, the
+soonest to expire first, so what expires is only what went unused.
 
-**Payments are final. Stars are not refunded, and credit is not money and it is
-not Stars: it cannot be withdrawn, turned back into Stars, or transferred.**
+**Payments are final. Stars are not refunded, and MumuCredits are not money and they are
+not Stars: they cannot be withdrawn, turned back into Stars, or transferred.**
 Every bot says so in `/help`, and ConvertBot again before a paid conversion.
-The one exception is a payment the bot could not turn into credit, because of a
+The one exception is a payment the bot could not turn into MumuCredits, because of a
 fault on its side: **it is refunded automatically, in full**, and the person who
 paid is told. If it cannot be refunded either, the person is told that too, and
-the operator adds the credit by hand. If a payment went wrong in any other way —
-charged with no credit to show for it, or charged twice — `/paysupport` says how
-to reach the operator, and it is put right with credit. Telegram processes every payment; the bots never see a card number.
+the operator adds the MumuCredits by hand. If a payment went wrong in any other way —
+charged with nothing to show for it, or charged twice — `/paysupport` says how
+to reach the operator, and it is put right with MumuCredits. Telegram processes every payment; the bots never see a card number.
 
 ### Availability
 
@@ -551,7 +557,7 @@ re-publishing the result is the sender's responsibility, not the operator's.
 
 **Price.** Conversions under 3 MB are free. Above that the price is set by the
 size of the file, what it is estimated to become, and how hard the conversion
-is to run -- from ⚡6, and never more than ⚡84 -- is shown in ⚡ credit
+is to run -- from ⚡6, and never more than ⚡84 -- is shown in MumuCredits
 before the conversion is confirmed, and is taken from the balance **when the
 conversion starts** — not when it is queued, so a conversion removed from the
 queue costs nothing. When the balance does not cover it, the bot asks only for
@@ -566,8 +572,8 @@ automatically**, to the balance, with the reason: it ran past its time limit
 sending it failed, or the bot was restarted in the middle of it. A file the bot
 cannot read gets its ⚡ back the same way. A picture too large to convert, or a
 format that would come out too large to send, is refused before anything is
-charged. Credit comes back as credit; the Stars paid for it are never refunded.
-Credit expected back that does not arrive is put right by hand, on request.
+charged. MumuCredits come back as MumuCredits; the Stars paid for them are never refunded.
+MumuCredits expected back that do not arrive are put right by hand, on request.
 
 ## DownloaderBot terms
 
@@ -616,9 +622,9 @@ per post. The DownloaderBot privacy section above has the details.
 cannot make the bot unusable or unaffordable for everyone else. Working around
 it, by any means, is grounds for being blocked.
 
-**Without a donation.** A video comes in up to 720p and up to 3 minutes long, from any
+**Premium users, and everybody else.** Without a donation a video comes in up to 720p and up to 3 minutes long, from any
 site; where a site offers one quality only, that one is sent. Any donation through
-`/donate`, once and of any size, opens 1080p and videos of up to 3 hours for good; it is
+`/donate`, once and of any size, makes a premium user, for whom 1080p and videos of up to 3 hours are open for good; it is
 still a voluntary contribution, and it is not refunded. In a group it is the person who
 posted the link whose donation counts, in a channel whoever added the bot. Without a
 donation, a video over these limits can be had in a private chat as a large download, on
@@ -627,19 +633,21 @@ the terms below, whatever its size. Photos and the sound alone are not limited.
 **Large files.** A download over 48 MB costs **⚡7 for the first 100 MB and less
 for each 100 MB after (⚡76 for 2000 MB)**.
 One large download a week is free for each account, up to 2000 MB, with
-nothing to switch on; one over 1024 MB uses the next week's too, and one that is not
+nothing to switch on. One that is not used is kept, up to three at a time; one over 1024 MB takes two,
+the second from the next week when there is no other; and one that is not
 delivered does not count. The week starts on
 Monday at 00:00 UTC. The free ones of all accounts together stop for the week once
-3 GB have been sent for them. Beyond the free ones
+3 GB have been sent for them; those left are kept. Beyond the free ones
 the bot fetches a large file only once large files have been switched on in
 `/settings` -- they are off until then -- says before it starts that it
-costs credit, and charges only once the file has arrived. A balance that does
+costs MumuCredits, and charges only once the file has arrived. A balance that does
 not cover it is charged nothing. A large file that fails for the bot's reasons costs
-nothing: its credit, or the free one it used, goes back.
+nothing: its MumuCredits, or the free one it used, go back.
 **Stopping one with `/cancel` does NOT give anything back:** the free one is used up, and
-credit already taken stays taken; stopped before the file has arrived, it costs the least
+MumuCredits already taken stay taken; stopped before the file has arrived, it costs the least
 a large file does (⚡7). The bot says so while the download runs. A large file the bot has already sent is sent again at once, from the copy
-Telegram keeps, and costs the same.
+Telegram keeps: to the same person for nothing, to anybody else for the same price. When it has to be
+fetched again -- with `/refresh`, or because that copy is gone -- it is paid for again, and the bot asks first.
 
 **In other chats.** What is typed after the bot's name in any chat is sent to the bot by
 Telegram, letter by letter, so that it can answer; the bot reads it for a link and keeps none

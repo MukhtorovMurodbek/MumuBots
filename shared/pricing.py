@@ -28,7 +28,7 @@
 # always is.
 #
 # IN WHAT MONEY. Credit (⚡), valued at the deepest rate a Star ever buys it:
-# somebody's first 500 Stars earn 6 ⚡ each (family_link.TOPUP_LADDER), so one ⚡
+# somebody's first 50 Stars earn 6 ⚡ each (family_link.TOPUP_LADDER), so one ⚡
 # may have brought in as little as a sixth of a Star. "Markup equal to cost" is
 # therefore true for the cheapest credit there is; for credit bought at the
 # ordinary rate it is three times that. That keeps the condition set on the
