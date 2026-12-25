@@ -114,7 +114,7 @@ from db import (
     take_free_large,
     give_back_free_large,
     free_large_left,
-    free_large_mb_today,
+    free_large_mb_this_week,
     add_free_large_mb,
     get_user_language,
     set_user_language,
@@ -490,7 +490,7 @@ def build_help_text(lang: str, full: bool = False) -> str:
 # number on a page is read from the module that owns it when the page is shown
 # -- by attribute, never copied -- so a page says what the code does now.
 # "download" is not a command: it is the page for sending a link.
-# " The first 2 large downloads are free...", or nothing when none are.
+# " 2 large downloads a week are free...", or nothing when none are.
 def _large_free_line(lang: str) -> str:
     if not large_files.FREE_COUNT:
         return ""
@@ -2582,10 +2582,10 @@ async def _large_terms(context, status, lang, chat_id: int, user_id: int,
         await status.set(context.bot, i18n.t(lang, "large_files_private_only", free=free))
         return None
     mb = max(1, round(size / large_files.MB)) if size else 0
-    day_note = ""
+    week_note = ""
     if large_files.FREE_COUNT:
-        # The day's limit is about what is fetched: sending a stored file costs nothing.
-        if size or await asyncio.to_thread(free_large_mb_today) < large_files.FREE_DAY_MB:
+        # The week's limit is about what this server sends: a stored file sent by its id costs nothing.
+        if size or await asyncio.to_thread(free_large_mb_this_week) < large_files.FREE_WEEK_MB:
             left = await _taken(take_free_large, user_id, large_files.FREE_COUNT,
                                 undo=lambda _left: give_back_free_large(user_id))
             if left is not None:
@@ -2593,11 +2593,11 @@ async def _large_terms(context, status, lang, chat_id: int, user_id: int,
                 terms.mb = mb
                 return terms
         elif await asyncio.to_thread(free_large_left, user_id, large_files.FREE_COUNT):
-            day_note = i18n.t(lang, "large_files_free_day") + "\n\n"
+            week_note = i18n.t(lang, "large_files_free_week") + "\n\n"
     if not await asyncio.to_thread(get_large_files_enabled, user_id):
         offer = InlineKeyboardMarkup([[InlineKeyboardButton(
             i18n.t(lang, "large_files_turn_on_button"), callback_data="large:offer")]])
-        await status.set(context.bot, day_note + i18n.t(lang, "large_files_off", free=free, per=per),
+        await status.set(context.bot, week_note + i18n.t(lang, "large_files_off", free=free, per=per),
                          reply_markup=offer)
         return None
     terms = _LargeTerms(False)
@@ -2608,14 +2608,14 @@ async def _large_terms(context, status, lang, chat_id: int, user_id: int,
                                                                         "large download not delivered"))
         if after is None:
             balance = await asyncio.to_thread(family_link.star_balance, user_id)
-            await status.set(context.bot, day_note + i18n.t(lang, "large_files_short", mb=mb, price=terms.price,
+            await status.set(context.bot, week_note + i18n.t(lang, "large_files_short", mb=mb, price=terms.price,
                                                             balance=balance))
             return None
         terms.after = after
         return terms
     balance = await asyncio.to_thread(family_link.star_balance, user_id)
     if balance < per:
-        await status.set(context.bot, day_note + i18n.t(lang, "large_files_no_credit", free=free, per=per,
+        await status.set(context.bot, week_note + i18n.t(lang, "large_files_no_credit", free=free, per=per,
                                                         balance=balance))
         return None
     return terms
@@ -2765,11 +2765,16 @@ async def _large_fetch_and_send(update, context, status, lang, platform: str, ur
                 logger.warning("couldn't remove %s", path)
 
 
-# The last part of a free one: sent, counted against the day, nothing charged. _large_download's
+# The last part of a free one: counted against the week, sent, nothing charged. Counted first, because
+# one that is cancelled halfway has left the server too, and is free to be asked for again. _large_download's
 # `finally` gives the free one back when this does not get as far as `terms.sent`.
 async def _large_send_free(update, context, status, lang, platform: str, post_url: str, terms: _LargeTerms,
                            job: "_LargeJob", items, size: int, best: bool) -> bool:
     user_id = update.effective_user.id
+    try:
+        await asyncio.to_thread(add_free_large_mb, terms.mb)
+    except Exception:
+        logger.warning("The week's free large downloads could not be counted", exc_info=True)
     try:
         await status.set(context.bot, i18n.t(lang, "large_files_sending", mb=terms.mb))
         details, stored = await _send_large(update, context, items, lang, status, as_file=best)
@@ -2783,10 +2788,6 @@ async def _large_send_free(update, context, status, lang, platform: str, post_ur
     await _refreshed(user_id)
     note_stat("link_site", platform)
     note_stat("link_extra", "large_file_free")
-    try:
-        await asyncio.to_thread(add_free_large_mb, terms.mb)
-    except Exception:
-        logger.warning("The day's free large downloads could not be counted", exc_info=True)
     await _store_large(user_id, platform, post_url, stored, size)
     row = _details_row(lang, details)
     await status.set(context.bot, terms.receipt(lang),

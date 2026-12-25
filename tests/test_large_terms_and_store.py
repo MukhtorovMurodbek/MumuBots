@@ -1,4 +1,4 @@
-"""3.1.0 (2026-12-24): two free large downloads per person, a stored large file sent again for its
+"""3.1.0: two free large downloads a week per person, a stored large file sent again for its
 price, and a file-id store that finds more posts sooner: share links followed to their post, videos
 without sound, and a quick question whether an old post is still there."""
 import asyncio
@@ -45,12 +45,12 @@ def _download(bot, status=None):
 def test_the_first_two_are_free_without_a_switch_then_the_switch_is_offered(free):
     bot, db = free.bot, free.db
     done, status, user = _download(bot)
-    assert done and free.ledger == [] and "sent free" in status.text and status.text.endswith("left: 1.")
+    assert done and free.ledger == [] and "sent free" in status.text and status.text.endswith("this week: 1.")
     done, status, _ = _download(bot)
-    assert done and status.text.endswith("left: 0.")
+    assert done and status.text.endswith("this week: 0.")
     done, status, _ = _download(bot)
     assert not done and "Switch on large files" in status.text and free.ledger == []
-    assert db.free_large_left(user, 2) == 0 and db.free_large_mb_today() == 2
+    assert db.free_large_left(user, 2) == 0 and db.free_large_mb_this_week() == 2
     # Switched on, the third costs its price.
     db.set_large_files_enabled(user, True)
     done, status, _ = _download(bot)
@@ -78,14 +78,46 @@ def test_one_that_is_not_delivered_is_not_used_up(free, monkeypatch):
     assert out["result"] == "cancelled" and db.free_large_left(user, 2) == 2 and free.ledger == []
 
 
-def test_the_days_limit_leaves_the_free_ones_for_another_day(free, monkeypatch):
+def test_the_limit_for_everybody_stops_the_free_ones_until_monday(free, monkeypatch):
     bot, db = free.bot, free.db
-    monkeypatch.setattr(bot.large_files, "FREE_DAY_MB", 100)
+    monkeypatch.setattr(bot.large_files, "FREE_WEEK_MB", 100)
     db.add_free_large_mb(60)
     db.add_free_large_mb(40)
     done, status, user = _download(bot)
-    assert not done and "used up" in status.text and "Switch on" in status.text
+    assert not done and "used up" in status.text and "Monday" in status.text and "Switch on" in status.text
     assert db.free_large_left(user, 2) == 2
+    # What was sent before this Monday is last week's.
+    with connect() as conn:
+        conn.execute(f"UPDATE {db.DB_SCHEMA}.large_free_days SET day = {db._THIS_WEEK} - 1")
+        conn.commit()
+    assert db.free_large_mb_this_week() == 0 and _download(bot)[0]
+
+
+def test_the_free_ones_start_again_on_monday(free):
+    bot, db = free.bot, free.db
+    _download(bot)
+    _, _, user = _download(bot)
+    assert db.free_large_left(user, 2) == 0
+
+    def last_week():
+        with connect() as conn:
+            conn.execute(f"UPDATE {db.DB_SCHEMA}.settings SET large_free_week = {db._THIS_WEEK} - 7")
+            conn.commit()
+
+    last_week()
+    assert db.free_large_left(user, 2) == 2
+    # One from last week, given back now, adds nothing; and the next one taken is the first of two.
+    db.give_back_free_large(user)
+    assert db.free_large_left(user, 2) == 2
+    assert [db.take_free_large(user, 2) for _ in range(3)] == [1, 0, None]
+
+
+def test_one_cancelled_while_it_is_sent_still_counts_against_the_week(free):
+    bot, db = free.bot, free.db
+    free.gate.update(fetch=None, send=None, at=None)
+    _, out = _cancel_while(bot, "send", free.gate)
+    user = update_for().effective_user.id
+    assert out["result"] is False and db.free_large_left(user, 2) == 2 and db.free_large_mb_this_week() == 1
 
 
 def test_two_at_once_cannot_both_be_the_last(free):
@@ -124,7 +156,7 @@ def test_a_stored_large_file_costs_its_price_or_a_free_one(again):
     again.db.set_large_files_enabled(user, True)
     done, status = again.run()
     assert done is True and again.ledger == [] and "397 MB, sent free" in status.text
-    assert again.db.free_large_mb_today() == 0, "nothing was fetched, so the day's limit is untouched"
+    assert again.db.free_large_mb_this_week() == 0, "nothing left the server, so the week's limit is untouched"
     again.run()
     done, status = again.run()
     assert done is True and again.ledger == [(-19, "spend", "large download, 397 MB")]

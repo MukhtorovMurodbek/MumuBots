@@ -322,11 +322,14 @@ def init_db(dsn: str = DATABASE_URL) -> None:
         # nobody spends credit without having said yes (large_files.py).
         if _column(conn, "settings", "large_files_enabled") is None:
             conn.execute("ALTER TABLE settings ADD COLUMN IF NOT EXISTS large_files_enabled INTEGER NOT NULL DEFAULT 0")
-        # How many of the free large downloads this person has used (3.1.0, large_files.FREE_COUNT).
+        # How many of the week's free large downloads this person has used, and which week that was (its
+        # Monday): a count from an earlier week is none (3.1.0, large_files.FREE_COUNT).
         if _column(conn, "settings", "large_free_used") is None:
             conn.execute("ALTER TABLE settings ADD COLUMN IF NOT EXISTS large_free_used INTEGER NOT NULL DEFAULT 0")
+        if _column(conn, "settings", "large_free_week") is None:
+            conn.execute("ALTER TABLE settings ADD COLUMN IF NOT EXISTS large_free_week DATE")
         # Megabytes fetched for everybody's free large downloads, by UTC day: the day's limit
-        # (large_files.FREE_DAY_MB). Nothing about who.
+        # (large_files.FREE_WEEK_MB). Nothing about who.
         conn.execute("CREATE TABLE IF NOT EXISTS large_free_days (day DATE PRIMARY KEY, mb BIGINT NOT NULL)")
         conn.execute(
             """
@@ -707,18 +710,26 @@ def set_large_files_enabled(user_id: int, enabled: bool) -> None:
 
 
 # ---- Free large downloads (3.1.0) ----
-# Take one of this person's `limit` free large downloads: how many are left after it, or None when
-# there is none. Taken before the fetch, so two at once cannot both be the last one, and given back
+# The Monday this week began on, in UTC: the free ones start again then.
+_THIS_WEEK = "date_trunc('week', now() AT TIME ZONE 'UTC')::date"
+
+
+# Take one of this person's `limit` free large downloads of the week: how many are left after it, or
+# None when there is none. Taken before the fetch, so two at once cannot both be the last one, and given back
 # (give_back_free_large) when nothing was delivered.
 def take_free_large(user_id: int, limit: int) -> "int | None":
     if limit <= 0:
         return None
     with pooled() as conn:
         row = conn.execute(
-            """
-            INSERT INTO settings (user_id, large_free_used) VALUES (%s, 1)
-            ON CONFLICT (user_id) DO UPDATE SET large_free_used = settings.large_free_used + 1
-                WHERE settings.large_free_used < %s
+            f"""
+            INSERT INTO settings (user_id, large_free_used, large_free_week) VALUES (%s, 1, {_THIS_WEEK})
+            ON CONFLICT (user_id) DO UPDATE SET
+                large_free_used = CASE WHEN settings.large_free_week = EXCLUDED.large_free_week
+                                       THEN settings.large_free_used + 1 ELSE 1 END,
+                large_free_week = EXCLUDED.large_free_week
+                WHERE settings.large_free_week IS DISTINCT FROM EXCLUDED.large_free_week
+                   OR settings.large_free_used < %s
             RETURNING large_free_used
             """,
             (user_id, limit),
@@ -727,24 +738,26 @@ def take_free_large(user_id: int, limit: int) -> "int | None":
     return limit - row[0] if row else None
 
 
+# One taken before Monday and given back after it changes nothing: the new week has all of them.
 def give_back_free_large(user_id: int) -> None:
     with pooled() as conn:
-        conn.execute("UPDATE settings SET large_free_used = greatest(0, large_free_used - 1) WHERE user_id = %s",
-                     (user_id,))
+        conn.execute("UPDATE settings SET large_free_used = greatest(0, large_free_used - 1) "
+                     f"WHERE user_id = %s AND large_free_week = {_THIS_WEEK}", (user_id,))
         conn.commit()
 
 
 def free_large_left(user_id: int, limit: int) -> int:
     with pooled_read() as conn:
-        row = conn.execute("SELECT large_free_used FROM settings WHERE user_id = %s", (user_id,)).fetchone()
+        row = conn.execute(f"SELECT large_free_used FROM settings WHERE user_id = %s AND large_free_week = {_THIS_WEEK}",
+                           (user_id,)).fetchone()
     return max(0, limit - (row[0] if row else 0))
 
 
-# Megabytes of free large downloads fetched today (UTC), for everybody together.
-def free_large_mb_today() -> int:
+# Megabytes of free large downloads sent this week, for everybody together.
+def free_large_mb_this_week() -> int:
     with pooled_read() as conn:
-        row = conn.execute("SELECT mb FROM large_free_days WHERE day = (now() AT TIME ZONE 'UTC')::date").fetchone()
-    return int(row[0]) if row else 0
+        row = conn.execute(f"SELECT coalesce(sum(mb), 0) FROM large_free_days WHERE day >= {_THIS_WEEK}").fetchone()
+    return int(row[0])
 
 
 def add_free_large_mb(mb: int) -> None:

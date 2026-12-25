@@ -274,9 +274,9 @@ Reddit or X and sends back the media behind it. Everything under
 [Privacy, every bot](#privacy-every-bot) applies. Also held:
 
 - **The caption, quality and large-file settings** that go with the chosen
-  language, and how many of the free large downloads have been used. For all
-  of the free ones together, the megabytes fetched each day, which say nothing
-  about who; kept 31 days.
+  language, and how many of a week's free large downloads have been used, with
+  the date of that week. For all of the free ones together, the megabytes sent
+  each day, which say nothing about who; kept 31 days.
 - **Whether the copyright note is off** in a chat, for a chat where it was
   turned off with `/disclaimer`: the chat, who confirmed it, and when. Removed
   when the note is turned back on, or with `/deletemydata` by the person who
@@ -609,10 +609,10 @@ it, by any means, is grounds for being blocked.
 
 **Large files.** A download over 48 MB costs **⚡7 for the first 100 MB and less
 for each 100 MB after (⚡76 for 2000 MB)**.
-The first two large downloads of each account are free, up to 2000 MB each, with
-nothing to switch on; one that is not delivered does not count. The free ones of all
-accounts together stop for the day once 5 GB have been fetched for them, and go on at
-00:00 UTC. After that
+Two large downloads a week are free for each account, up to 2000 MB each, with
+nothing to switch on; one that is not delivered does not count. The week starts on
+Monday at 00:00 UTC. The free ones of all accounts together stop for the week once
+10 GB have been sent for them. Beyond the free ones
 the bot fetches a large file only once large files have been switched on in
 `/settings` -- they are off until then -- says before it starts that it
 costs credit, and charges only once the file has arrived. A balance that does
