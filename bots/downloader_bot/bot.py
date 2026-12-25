@@ -3484,8 +3484,9 @@ def _within_free(found: "resolvers.Choices") -> "resolvers.Choices":
         best = (quality, 0, size, False)
     if best is not None:
         best = (*best[:3], best[3] and best[0] <= free_limits.HEIGHT and not long)
-    qualities = [(quality, size, free and not long) for quality, size, free in found.qualities
-                 if quality <= free_limits.HEIGHT]
+    # 720p first, right under Best available
+    qualities = sorted(((quality, size, free and not long) for quality, size, free in found.qualities
+                        if quality <= free_limits.HEIGHT), reverse=True)
     if not large_files.CONFIGURED:
         # nothing is sold here, so nothing is offered that could not be had
         qualities = [each for each in qualities if each[2]]

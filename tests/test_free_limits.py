@@ -277,7 +277,7 @@ def test_the_card_marks_what_is_over_them(free, resolvers, monkeypatch):
     relays = bot._within_free(dataclasses.replace(found, best=None))
     assert relays.qualities == [(720, MB, True)] and relays.best == (1080, 0, 2 * MB, False)
     long = bot._within_free(resolvers.Choices("A", 600, None, [(360, MB, True), (720, MB, True)], MB))
-    assert not any(q[2] for q in long.qualities)
+    assert [q[0] for q in long.qualities] == [720, 360] and not any(q[2] for q in long.qualities)
     for lang in ("en", "uz", "ru"):
         assert "720p" in bot._pick_caption(lang, card, True) and "/donate" in bot._pick_caption(lang, card, True)
     monkeypatch.setattr(bot.large_files, "CONFIGURED", False)
