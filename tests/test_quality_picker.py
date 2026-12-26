@@ -316,6 +316,12 @@ def found_card(resolvers, paid=False):
 def test_a_link_gets_a_card_and_nothing_is_counted_yet(picker, resolvers, monkeypatch):
     bot, seen = picker
     offered(bot, monkeypatch, found_card(resolvers))
+
+    # A premium user's order: somebody without a donation gets 720p first (test_free_limits.py).
+    async def not_limited(_user_id):
+        return False
+
+    monkeypatch.setattr(bot, "_limited", not_limited)
     update, context = update_for(), context_for()
     asyncio.run(bot._offer_choices(update, context, SITE, LINK))
     name, args, kwargs = update.effective_message.calls[-1]

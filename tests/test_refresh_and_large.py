@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import load
+from conftest import connect, load
 from test_quality_picker import LINK, SITE, FakeLive, context_for, picker, update_for
 from test_sent_files import VIDEO_ID
 
@@ -138,6 +138,12 @@ def large(picker, monkeypatch, tmp_path):
     monkeypatch.setattr(bot, "_store_sent_files", store)
     monkeypatch.setattr(bot, "note_job", lambda *a, **k: None)
     monkeypatch.setattr(bot, "note_stat", lambda *a, **k: None)
+
+    # Everybody here is 4242 with the same link, and the database is one for the whole run: what an earlier
+    # test had would make the next one ask before it takes anything.
+    with connect() as conn:
+        if conn.execute("SELECT to_regclass('downloader_bot.large_had')").fetchone()[0] is not None:
+            conn.execute("DELETE FROM downloader_bot.large_had WHERE user_id = 4242")
     bot._large_jobs.clear()
     return bot, ledger, stored, gate
 
