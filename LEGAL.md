@@ -8,7 +8,7 @@ sections apply to all four; a bot's own section adds what is particular to it.
 
 **Operator contact:** mukhtorovmurodbek@gmail.com
 
-_Last reviewed: 25 December 2026._
+_Last reviewed: 26 December 2026._
 
 **Privacy:** [every bot](#privacy-every-bot) ·
 [StickerBot](#stickerbot-privacy) · [ConvertBot](#convertbot-privacy) ·
@@ -176,9 +176,8 @@ hold one, and have no way of telling how old anyone is.
 
 ### Changes and contact
 
-Material changes are announced in the bots before they take effect. The date at
-the top of this file is when it was last reviewed. Questions, complaints and
-data requests go to the operator contact at the top.
+The date at the top of this file is when it was last reviewed. Questions,
+complaints and data requests go to the operator contact at the top.
 
 ---
 
@@ -518,8 +517,7 @@ the operator's discretion.
 
 ### Changes and contact
 
-Material changes are announced in the bots before they take effect. Questions
-and complaints go to the operator contact at the top.
+Questions and complaints go to the operator contact at the top.
 
 ## StickerBot terms
 
