@@ -1410,11 +1410,15 @@ async def bar_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     if not barred:
         return
-    lang = await i18n.get_lang(user.id, context)
-    if message is not None:
-        await message.reply_text(i18n.t(lang, "banned_notice"))
-    elif query is not None:
-        await query.answer(i18n.t(lang, "banned_notice"), show_alert=True)
+    # The answer may fail (a burst of messages meets Telegram's limit); the update stops here all the same.
+    try:
+        lang = await i18n.get_lang(user.id, context)
+        if message is not None:
+            await message.reply_text(i18n.t(lang, "banned_notice"))
+        elif query is not None:
+            await query.answer(i18n.t(lang, "banned_notice"), show_alert=True)
+    except Exception as exc:
+        logger.info("A barred account could not be told so (%s)", type(exc).__name__)
     raise ApplicationHandlerStop
 
 

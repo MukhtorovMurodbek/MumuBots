@@ -279,7 +279,7 @@ Reddit or X and sends back the media behind it. Everything under
   the date of the week that was counted for. For all of the free ones together, the megabytes sent
   each day, which say nothing about who; kept 31 days.
 - **Which large files a person has had**, so that the same link sent again takes nothing: their Telegram ID,
-  the scrambled name of the post (below), and the day it was last sent to them. The name cannot be turned back into
+  the scrambled name of the post and its quality (below), and the day it was last sent to them. The name cannot be turned back into
   the link. Kept 90 days from that day, or until `/deletemydata`.
 - **Whether the copyright note is off** in a chat, for a chat where it was
   turned off with `/disclaimer`: the chat, who confirmed it, and when. Removed

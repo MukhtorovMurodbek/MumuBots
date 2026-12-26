@@ -2507,10 +2507,18 @@ async def _resend_by_file_id(update, context, lang, status, platform: str, url: 
                                        beyond=size <= large_files.FREE_MAX_MB * large_files.MB)
             if terms is None:
                 return False
+        # One that costs something is stopped like any large download: /cancel asks first and gives nothing back,
+        # since Telegram may already have the file on its way.
+        job = None
+        if terms is not None and not terms.again:
+            job = _Download(asyncio.current_task())
+            _large_jobs.setdefault(user_id, []).append(job)
         token = _remember_delivery(context, platform, sent_url or url, lossless)
         try:
             await _send_media(update, context, [(file, None) for file in sent_files.stored_files(pairs)], lang,
                               lossless=lossless, redeliver_token=token)
+            if job is not None:
+                job.sent = True
             if terms is not None:
                 terms.settled = True
                 note_stat("link_extra", "large_file_again")
@@ -2522,8 +2530,15 @@ async def _resend_by_file_id(update, context, lang, status, platform: str, url: 
             note_stat("link_site", platform)
             _note_sent(user_id, "stored")
         except asyncio.CancelledError:
-            await _large_undo(user_id, terms)
-            raise
+            if job is None or not job.by_person:
+                await _large_undo(user_id, terms)
+                raise
+            terms.settled = True
+            if hasattr(job.task, "uncancel"):
+                job.task.uncancel()
+            note_tap("large.cancelled")
+            await status.set(context.bot, await _large_stopped(lang, user_id, terms))
+            return False
         except Exception as exc:
             await _large_undo(user_id, terms)
             if isinstance(exc, BadRequest):
@@ -2551,6 +2566,11 @@ async def _resend_by_file_id(update, context, lang, status, platform: str, url: 
                              i18n.t(lang, "download_failed", error=type(exc).__name__),
                              **NO_PREVIEW)
             return False
+        finally:
+            if job is not None:
+                _large_jobs[user_id].remove(job)
+                if not _large_jobs[user_id]:
+                    del _large_jobs[user_id]
     try:
         # Used today. Seen public just now only if a lookup said so: a fresh row is
         # trusted, not renewed, which is what makes "gone within 12 hours" true.
@@ -2568,10 +2588,10 @@ async def _resend_by_file_id(update, context, lang, status, platform: str, url: 
 
 # The whole download path: pick a route that is working, fetch, send.
 #
-# Returns True if something was delivered. On failure the user has already
-# been told, with one exception: `quiet_if_missing` says the caller has a
-# better answer than an error for a post with no media in it -- a text
-# tweet, which becomes a card instead.
+# Returns True if something was delivered, False if not and the person has been told: a failure, a refusal, a
+# question with buttons, a stop by /cancel. With `quiet_if_missing` the caller has a better answer than an
+# error for a post no route found media in (a text tweet, which becomes a card), and None says that is
+# the case; any other False must be left standing.
 #
 # Reuses an existing status message if one is passed in, instead of stacking
 # a second "Fetching..." on top of whatever the caller already showed.
@@ -2587,7 +2607,7 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                             lossless_override: bool | None = None,
                             from_redo: bool = False,
                             title: "str | None" = None, duration: "int | None" = None,
-                            seen_public: bool = False) -> bool:
+                            seen_public: bool = False) -> "bool | None":
     lang = await i18n.get_lang(update.effective_user.id, context)
     _, best, best_paid = _split_best(url)
     fetch_url, height, exact, sound = _split_choice(url)
@@ -2627,8 +2647,10 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
     resent = None if sound or refreshing else await _resend_by_file_id(
         update, context, lang, status, platform, post_url, lossless_override, sent_url=url,
         seen_public=seen_public, **({"beyond": True} if beyond else {}))
-    if resent is None and post_url != plain_post and not refreshing:
-        # Sent before as a large download? Then that is what it is for this person too.
+    # A large copy somebody else had: sent at once to a person who has had it before (it takes nothing). For
+    # anybody else a route is asked first, since the post may have a version within the free limits.
+    large_copy = not sound and not refreshing and post_url != plain_post
+    if resent is None and large_copy and await _had_before(update.effective_user.id, platform, plain_post):
         resent = await _resend_by_file_id(
             update, context, lang, status, platform, plain_post, lossless_override, sent_url=url,
             seen_public=seen_public, beyond=True)
@@ -2677,6 +2699,18 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await _after_send(update, context, lang)
         return True
 
+    # Over the free limits after all: the stored large copy if there is one (the post has just been seen), else
+    # fetched as a large download.
+    async def as_large(**how) -> bool:
+        if large_copy:
+            sent = await _resend_by_file_id(update, context, lang, status, platform, plain_post, lossless_override,
+                                            sent_url=url, seen_public=True, beyond=True)
+            if sent is not None:
+                if sent:
+                    await _after_send(update, context, lang)
+                return sent
+        return await _large_download(update, context, status, lang, platform, url, plain_post, duration=duration, **how)
+
     if _slots().locked() or _user_slots_full(update.effective_user.id):
         await status.set(context.bot, i18n.t(lang, "queued"))
 
@@ -2701,13 +2735,11 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
             logger.info("no route worked for %s: %s", platform, exc)
             note_stat("failed", f"{platform}:{exc.kind}")
             if exc.kind == "missing" and quiet_if_missing:
-                return False
+                return None
             if exc.kind == "too_long":
-                return await _large_download(update, context, status, lang, platform, url, plain_post, beyond=True,
-                                             duration=duration)
+                return await as_large(beyond=True)
             if exc.kind == "too_big" and large_files.CONFIGURED and not sound:
-                return await _large_download(update, context, status, lang, platform, url, plain_post,
-                                             duration=duration)
+                return await as_large()
             if exc.kind not in ("missing", "too_big"):
                 note_job(False)
             key = {
@@ -2716,7 +2748,7 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 "too_big": "download_too_big",
             }.get(exc.kind, "download_all_routes_failed")
             await status.set(context.bot, i18n.t(lang, key), **NO_PREVIEW)
-            return False
+            return None if quiet_if_missing and exc.kind != "too_big" else False
 
         held = _hold_disk(video.MAX_DOWNLOAD_MB)
         try:
@@ -2735,8 +2767,7 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
             if limited and await _too_long_here(items, paths):
                 _remove_files(paths)
                 paths.clear()
-                return await _large_download(update, context, status, lang, platform, url, plain_post, beyond=True,
-                                             duration=duration)
+                return await as_large(beyond=True)
             if lossless_override is None:
                 delivered_lossless = await asyncio.to_thread(
                     get_lossless_enabled, update.effective_user.id)
@@ -2770,7 +2801,7 @@ async def _resolve_and_send(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 if path and os.path.exists(path):
                     os.remove(path)
             paths.clear()
-            return await _large_download(update, context, status, lang, platform, url, plain_post, duration=duration)
+            return await as_large()
         except net.FetchError as exc:
             note_job(False)
             note_stat("failed", f"{platform}:fetch")
@@ -2888,7 +2919,7 @@ async def _had_before(user_id: int, platform: str, post_url: str) -> bool:
     if not sent_files.usable(user_id):
         return False
     try:
-        return await asyncio.to_thread(had_large, user_id, sent_files.refresh_key(platform, post_url))
+        return await asyncio.to_thread(had_large, user_id, sent_files.had_key(platform, post_url))
     except Exception as exc:
         logger.warning("Whether a large file was had before could not be read (%s)", type(exc).__name__)
         return False
@@ -2898,7 +2929,7 @@ async def _note_had(user_id: int, platform: str, post_url: str) -> None:
     if not sent_files.usable(user_id):
         return
     try:
-        await asyncio.to_thread(note_had_large, user_id, sent_files.refresh_key(platform, post_url))
+        await asyncio.to_thread(note_had_large, user_id, sent_files.had_key(platform, post_url))
     except Exception as exc:
         logger.warning("A large file somebody has had could not be noted (%s)", type(exc).__name__)
 
@@ -3371,8 +3402,9 @@ async def _handle_twitter(update: Update, context: ContextTypes.DEFAULT_TYPE, ur
                           lossless: bool | None = None):
     lang = await i18n.get_lang(update.effective_user.id, context)
     status = await _open_status(update, context, i18n.t(lang, "fetching"))
+    # None only: a refusal, a question or the word on a stopped download is the answer, not a card.
     if await _resolve_and_send(update, context, "twitter", url, status=status,
-                               quiet_if_missing=True, lossless_override=lossless):
+                               quiet_if_missing=True, lossless_override=lossless) is not None:
         return
 
     tweet = await platforms.fetch_tweet_syndication(url)

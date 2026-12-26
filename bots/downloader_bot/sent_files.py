@@ -190,6 +190,13 @@ def refresh_key(platform: str, url: str) -> uuid.UUID:
     return uuid.UUID(bytes=hmac.new(_key, message, hashlib.sha256).digest()[:16])
 
 
+# What a person has had (db.large_had): the post in the quality it was had in, since another quality is another
+# file with another price. Whether it was fetched within the free limits says nothing about the file.
+def had_key(platform: str, url: str) -> uuid.UUID:
+    message = f"{STORE_VERSION}|{platform}|{post_identity(platform, url.removesuffix('#free'))}|had".encode("utf-8")
+    return uuid.UUID(bytes=hmac.new(_key, message, hashlib.sha256).digest()[:16])
+
+
 # Every row a refresh replaces: the post in both forms, plain and with each quality mark the bot
 # writes (`marks`, from bot.py, which owns their spelling). A height nobody picks from the usual
 # ladder is missed, and that row is used until its own confirmation runs out.

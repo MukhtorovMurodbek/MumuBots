@@ -223,7 +223,7 @@ def test_a_stored_large_file_costs_a_free_one_and_the_same_person_nothing_the_ne
 def test_to_somebody_new_a_stored_large_file_costs_its_price(again, store):
     user = update_for().effective_user.id
     again.db.set_large_files_enabled(user, True)
-    again.db.note_had_large(user + 1, store.refresh_key("tiktok", TIKTOK))
+    again.db.note_had_large(user + 1, store.had_key("tiktok", TIKTOK))
     for _ in range(2):
         again.db.take_free_large(user, 2, 2)
     done, status = again.run()
