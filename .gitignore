@@ -1,4 +1,4 @@
-# Secrets: never commit these.
+# Secrets
 .env
 .env.*
 !.env.example
@@ -6,7 +6,7 @@
 data_key
 cookies*.txt
 
-# Runtime data: per-bot logs, per-bot .env files, downloads, uploads.
+# Runtime data
 data/
 
 # Python
@@ -24,10 +24,8 @@ venv/
 .DS_Store
 Thumbs.db
 
-# Private notes: the security notes, runbooks and release lists. Kept out of the public
-# repository; shared/security/README.md is the public summary.
+# Private notes and Claude Code's files
 private/
-# Claude Code's local files; only the project notes (.claude/CLAUDE.md) are shared.
-.claude/*
-!.claude/CLAUDE.md
+.claude/
+CLAUDE.md
 CLAUDE.local.md

@@ -1,12 +1,4 @@
-# AnonBot's reports as the operator sees them, for both bots that show them: ManagerBot, where they
-# belong (the operator, 2026-12-25), and AnonBot itself while ManagerBot is not running.
-#
-# Neither account is ever shown. The operator asked for that (2026-12-25): a side is barred by its
-# button, which carries the report's number and the side, and AnonBot looks the account up.
-#
-# A report travels as parts: the card, then with the whole conversation chosen its text and files, in
-# order. A part is a dict: "report" (its number), "text" (HTML), "kind" (a file's kind, or None) and
-# "barred" (the sides barred now, for the card; None for a part without buttons).
+# AnonBot's reports as the operator sees them, without either account.
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, LinkPreviewOptions
 from telegram.constants import ParseMode
 
@@ -30,16 +22,14 @@ def keyboard(report_id: int, barred) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-# (barring, the report's number, the side) of a pressed button or a bus command's fields; None when
-# they are not that: callback data comes from the client.
+# (barring, the report's number, the side) of a pressed button or a bus command's fields.
 def pressed(action: str, report_id: str, side: str) -> "tuple[bool, int, str] | None":
     if action not in ("ban", "unban") or not report_id.isdigit() or side not in SIDES:
         return None
     return action == "ban", int(report_id), side
 
 
-# `file` is a file id in the bot that has it, or its bytes in the other one. A file that does not come
-# with the part leaves the text, which says what it was.
+# `file` is a file id in the bot that has it, or its bytes in the other one.
 async def show(bot, chat_id: int, part: dict, file=None, file_name: "str | None" = None) -> None:
     kind, text = part.get("kind"), part["text"]
     markup = keyboard(part["report"], part["barred"]) if part.get("barred") is not None else None

@@ -273,3 +273,17 @@ def decrypt(blob: bytes, identity: str) -> bytes:
         out.append(chunk)
         counter += 1
     return b"".join(out)
+
+
+# python main.py --module offline_key                   a new key pair
+# python main.py --module offline_key --public-of FILE  the public half of the private key in FILE
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:2] == ["--public-of"]:
+        with open(sys.argv[2], encoding="ascii") as key_file:
+            print(recipient_of(key_file.read()))
+    else:
+        identity, public = new_identity()
+        print(f"A new offline key.\n\n1. Save this PRIVATE key in a password manager, and only there:\n\n   {identity}\n\n"
+              f"2. Set this PUBLIC key as BACKUP_PUBLIC_KEY on every service:\n\n   {public}\n\n"
+              f"Then clear this terminal.")

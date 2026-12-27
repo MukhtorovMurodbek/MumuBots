@@ -26,8 +26,8 @@ def journal_path() -> "Path | None":
     return Path(RESERVE_DIR) / JOURNAL_NAME if RESERVE_DIR else None
 
 
-# The id encrypted to the offline key while backups are (BACKUP_PUBLIC_KEY), else None: the note then
-# keeps the plain id (3.1.0; until then it was sealed with the data key).
+# The id encrypted to the offline key while backups are (BACKUP_PUBLIC_KEY), else None: the note then keeps the plain
+# id.
 def _encrypted_id(user_id: int) -> "bytes | None":
     try:
         public = offline_key.recipient()

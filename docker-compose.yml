@@ -1,12 +1,5 @@
-# A local Postgres for development: one database for all five bots, as in production
-# (each bot makes its own schema in it).
-#
-#   docker compose up -d       start it (data persists in the pg-data volume)
-#   docker compose down        stop it (the data is still there next time)
-#   docker compose down -v     stop it and wipe the local data
-#
-# Local .env:  DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
-# Tests use the same server by default (TEST_ADMIN_URL); they make and drop their own database.
+# A local Postgres: DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
+# docker compose up -d starts it, down stops it, down -v also wipes its data.
 services:
   postgres:
     image: postgres:17

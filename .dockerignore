@@ -9,10 +9,8 @@ data
 .venv
 venv
 tests
-scripts
-docs
+scan_secrets.py
 **/*.md
-.railway
 .pytest_cache
 private
 .claude

@@ -6,7 +6,7 @@ import platform
 import struct
 import sys
 
-SETTING = "MUMU_SANDBOX"
+SETTING = "SANDBOX"
 
 PR_SET_DUMPABLE = 4
 PR_SET_SECCOMP = 22
@@ -209,11 +209,6 @@ def restrict(read_write=(), read=(), sockets=()) -> "list[str]":
     for wall in (_landlock(readable, read_write, sockets), _seccomp()):
         if wall:
             walls.append(wall)
-    key = os.environ.get("DATA_KEY_FILE")
-    if key and walls and walls[0].startswith("Landlock"):
-        real = os.path.realpath(key)
-        if any(real == p or real.startswith(p.rstrip("/") + "/") for p in (*readable, *read_write)):
-            walls.append("but the data key is inside a readable folder")
     return walls
 
 

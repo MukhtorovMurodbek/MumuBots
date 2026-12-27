@@ -378,9 +378,6 @@ applies. Also held:
   answers. Deleted 30 days after a conversation's last message, which closes
   that conversation.
 - **A block list** — who an inbox holder has blocked.
-- **Announcements shown** — that this bot showed a person a one-time
-  announcement (the 220 ⚡ gift), so that it is shown to them only once. Kept
-  until erased; `/deletemydata` removes it.
 - **Reports** — when a message is reported to the operator (with the ⚠️ Report
   button under it, or `/report` sent as a reply to it): the reported message
   (its text, or the file Telegram holds for a picture, video or voice message),

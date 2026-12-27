@@ -1,35 +1,5 @@
-# Surviving a restart or a redeploy without anybody noticing.
-#
-# A redeploy replaces the running container. The old one keeps running while the new one builds; once
-# the new one has started, Railway keeps the old one for the service's overlap time, then sends it SIGTERM
-# and allows up to its draining time (120 s) before SIGKILL. Railway's docs say a service with a volume
-# never has two deployments mounted at once, but on 2026-11-10 production (MumuCombined, which had a
-# volume) showed a new container starting while the old one still polled, so the code does not count on
-# it: on SIGTERM a bot stops polling at once (_drain_and_stop), and an overlap of 0 keeps the two from
-# ever polling together. Telegram keeps the updates sent in any gap (24 h) and hands them over on the
-# next getUpdates, so a gap costs latency and nothing else -- as long as nothing calls
-# run_polling(drop_pending_updates=True).
-#
-# What this file is for, then, is what a restart would otherwise lose:
-#   1. Everything the bot was in the middle of. user_data and every ConversationHandler state live in
-#      the process's memory; PostgresPersistence writes both to the bot's own schema, so the new
-#      process picks a conversation up mid-sentence.
-#   2. Work in flight. An encode or a download running at SIGTERM is waited for (up to
-#      SIGTERM_WAIT_SECONDS); whoever is still waiting after that is told, in their own chat, that an
-#      update interrupted them, instead of watching "converting..." forever. busy() marks that work.
-#   3. The operator being paged for a deploy done on purpose: mark_expected_restart() leaves a note
-#      that ManagerBot's watchdog reads.
-# And, at the end, the soft stop behind ManagerBot's /shutdown and /restart.
-#
-# Until 3.0.0 a lease row (family.poll_lease) made a new process wait for the old one to stop polling,
-# and ManagerBot's /pause, /warn and /resume announced an update and kept a waitlist of people to tell
-# when it was over. Both went in 3.1.0 (the operator's call, 2026-12-17): Railway starts the new
-# container only once its build is done, and the old one now stops polling the moment it is told to stop.
-# drop_retired_tables() removes their tables.
-#
-# Copied byte-identically into every bot, like shared_features.py, family_link.py and live_message.py.
-# Everything here is opt-out with one setting (DEPLOY_SAFETY=off), and every piece degrades to "the way
-# it worked before" rather than to a bot that will not start.
+# What a restart would otherwise lose: conversations (saved in the bot's schema) and work in flight (waited for, then
+# announced). At the end, the soft stop behind ManagerBot's /shutdown and /restart.
 from __future__ import annotations
 
 import asyncio
@@ -47,12 +17,10 @@ logger = logging.getLogger(__name__)
 
 ENABLED = os.environ.get("DEPLOY_SAFETY", "on").lower() not in ("off", "0", "false", "no")
 
-# Saved state older than this is not loaded at startup, and is deleted when noticed. Matches
-# shared_features' USER_DATA_TTL_HOURS: a conversation nobody has touched for half a day is over.
+# Saved state older than this is not loaded at startup, and is deleted when noticed.
 STATE_TTL_HOURS = int(os.environ.get("DEPLOY_STATE_TTL_HOURS", "12"))
 
-# How often in-memory state is written out besides at shutdown: insurance against the ways a process
-# dies without warning (an OOM kill, a host failure). One small upsert per changed user per pass.
+# How often in-memory state is written out besides at shutdown.
 PERSIST_SECONDS = float(os.environ.get("DEPLOY_PERSIST_SECONDS", "180"))
 
 _app = None
@@ -63,25 +31,8 @@ _bot_id: str | None = None
 
 STATE_TABLE = "runtime_state"
 
-# ---- 2. State that outlives the process ----
-# One table in the bot's own schema (search_path is already pointed there by
-# db.py, so this needs no qualification and cannot collide with a sibling's).
-#
-# JSONB rather than pickle, on purpose. It is readable from ManagerBot's /sql,
-# it can be pruned by age with plain SQL, and it cannot execute anything on
-# the way back in. The price is that values which are not JSON -- notably
-# whole telegram.Message objects -- are dropped instead of stored; every
-# caller in this family already treats those as in-memory-only, and the one
-# place that keeps one (AnonBot's held message) has said "expired" when it is
-# missing since the day it was written.
-#
-# Rows are stored as they are since 3.1.0: the key (a user id, or name|chat:user) and the value. From
-# 2.1.2CHL to 3.0.0 each row was sealed with the data key under pseudonymised ids; unseal.py opens such
-# rows at the first start of 3.1.0, and a row still in that form is skipped here, never read as data.
-def _still_sealed(value) -> bool:
-    return isinstance(value, dict) and set(value) == {"sealed"} and isinstance(value["sealed"], str)
-
-
+# ---- State that outlives the process ----
+# JSONB, not pickle: readable with SQL, and it cannot execute anything.
 def init_state_table() -> None:
     with db.pooled() as conn:
         conn.execute(
@@ -102,13 +53,8 @@ def init_state_table() -> None:
         conn.commit()
 
 
-# `value` if it survives a JSON round trip unchanged, else None.
-#
-# Tuples are the one thing deliberately *not* accommodated: JSON has no
-# tuple, so one would come back as a list and quietly change type under
-# code that unpacked it. Nothing in this family keeps a tuple in user_data
-# that has to survive a restart, so refusing them is safer than converting
-# them.
+# `value` if it survives a JSON round trip unchanged, else None. Nothing in this family keeps a tuple in user_data that
+# has to survive a restart, so refusing them is safer than converting them.
 def _json_safe(value):
     import json
 
@@ -164,9 +110,7 @@ def _delete_state(rows: list[tuple[str, str]]) -> None:
         conn.commit()
 
 
-# Everything of one kind that is still young enough to mean something,
-# deleting the rest on the way past -- the only pruning this table needs,
-# and it happens once per process start. (key, value) as they were saved.
+# Everything of one kind that is still young enough to mean something, deleting the rest on the way past.
 def _read_state(kind: str) -> list[tuple[str, dict]]:
     with db.pooled() as conn:
         conn.execute(
@@ -176,13 +120,7 @@ def _read_state(kind: str) -> list[tuple[str, dict]]:
         cur = conn.execute(f"SELECT key, value FROM {STATE_TABLE} WHERE kind = %s", (kind,))
         rows = cur.fetchall()
         conn.commit()
-    kept = []
-    for key, value in rows:
-        if _still_sealed(value):
-            logger.warning("%s: a saved %s row is still sealed -- skipping it.", STATE_TABLE, kind)
-            continue
-        kept.append((key, value))
-    return kept
+    return rows
 
 
 def forget_user(user_id: int) -> int:
@@ -208,23 +146,13 @@ except ImportError:  # pragma: no cover -- only if PTB is missing entirely
 
 
 # user_data and conversation states, in the bot's own Postgres schema.
-#
-# Written at shutdown (python-telegram-bot calls flush() there) and every
-# PERSIST_SECONDS in between, not on every update: the point is to survive
-# a restart, and a restart gives ample warning. Conversation states are the
-# exception -- they are single small rows, they change rarely, and being
-# one state behind is the difference between picking a conversation up and
-# dropping it, so those are written as they happen.
 class PostgresPersistence(BasePersistence):
     def __init__(self):
         super().__init__(
             store_data=PersistenceInput(
                 bot_data=False, chat_data=False, user_data=True, callback_data=False
             ),
-            # python-telegram-bot's own timer only *collects* changes (it
-            # calls update_user_data and stops there); the writing is driven
-            # from install()'s job below, so PTB's pass is pushed far out
-            # rather than doing the same deep copies twice a period.
+            # python-telegram-bot's own timer does not write anything.
             update_interval=max(PERSIST_SECONDS * 10, 600),
         )
         self._user_data: dict[int, dict] = {}
@@ -232,7 +160,6 @@ class PostgresPersistence(BasePersistence):
         self._dropped_users: set[int] = set()
         self._conversations: dict[str, dict] = {}
         self._conversations_loaded = False
-
 
     # ---- loading, once, at startup ----
     async def get_user_data(self) -> dict[int, dict]:
@@ -263,10 +190,7 @@ class PostgresPersistence(BasePersistence):
             for key, value in rows:
                 handler, _, pair = key.partition("|")
                 try:
-                    # Rebuilt with the same arity it was stored with: a
-                    # ConversationHandler's key is (chat, user) by default but
-                    # (user,) with per_chat=False, and handing back the wrong
-                    # shape would silently match nothing.
+                    # Rebuilt with the same arity it was stored with.
                     conv_key = tuple(int(part) for part in pair.split(":"))
                 except ValueError:
                     continue
@@ -284,7 +208,6 @@ class PostgresPersistence(BasePersistence):
 
     async def get_callback_data(self):
         return None
-
 
     # ---- collecting changes ----
     async def update_user_data(self, user_id: int, data: dict) -> None:
@@ -333,7 +256,6 @@ class PostgresPersistence(BasePersistence):
     async def refresh_bot_data(self, bot_data) -> None:
         return None
 
-
     # ---- writing them out ----
     async def flush(self) -> None:
         dirty, dropped = set(self._dirty_users), set(self._dropped_users)
@@ -343,9 +265,6 @@ class PostgresPersistence(BasePersistence):
             if kept:
                 writes.append(("user", str(user_id), kept))
             else:
-                # Their state emptied out -- a /cancel, a /done, or nothing
-                # worth keeping in the first place. Without this the row
-                # would be restored as an empty dict forever.
                 deletes.append(("user", str(user_id)))
         self._dirty_users.clear()
         self._dropped_users.clear()
@@ -356,50 +275,25 @@ class PostgresPersistence(BasePersistence):
             await asyncio.to_thread(_delete_state, deletes)
         except Exception:
             logger.warning("Could not save in-progress state.", exc_info=True)
-            # Nothing that was in this pass is known to be saved, so it is all
-            # still to do: kept for the next pass rather than forgotten until
-            # the person next does something. Anyone who changed, or was
-            # dropped, while the write was failing is as they now are, not as
-            # they were.
+            # Nothing that was in this pass is known to be saved, so it is all still to do.
             self._dirty_users |= dirty - self._dropped_users
             self._dropped_users |= dropped - self._dirty_users
 
 
-# ---- 3. Work that is in flight when the platform says stop ----
-# python-telegram-bot already waits for running handlers before it shuts down,
-# so short work finishes on its own. The problem is the long kind: a video
-# encode or a download can outlast whatever grace period the platform allows
-# before SIGKILL, and the user is left watching a "converting..." that will
-# never change.
-#
-# There is no way to make that work survive. There is a way to make sure the
-# user hears about it, which is all busy() does: it keeps a note of who is
-# waiting on what, and the stop handler answers all of them at once.
-#
-# chat id -> the message to send there if this work does not survive. The
-# message rather than a label, because this file is byte-identical in five
-# bots and four of them are trilingual: the caller has the user's language in
-# hand and this file has no business importing i18n to go and find it.
+# ---- Work that is in flight when the platform says stop ----
+# python-telegram-bot already waits for running handlers before it shuts down, so short work finishes on its own.
 _in_flight: dict[int, tuple[int, str]] = {}
 # When each stretch began, so a soft stop that finds one can say how long it has run.
 _in_flight_since: dict[int, float] = {}
 _next_ticket = 0
 
 
-# True once a stop signal has arrived. Check it before starting
-# anything slow -- see the guard in each bot's media handlers.
+# True once a stop signal has arrived.
 def is_draining() -> bool:
     return _draining
 
 
-# Mark a stretch of slow work, so a redeploy in the middle of it ends
-# with an explanation rather than with silence.
-#
-# async with lifecycle.busy(chat_id, i18n.t(lang, "restarting_send_again")):
-#     ...
-#
-# `if_interrupted` is the finished, translated message to send if a stop
-# signal arrives while this is running -- and nothing at all otherwise.
+# Mark a stretch of slow work, so a redeploy in the middle of it ends with an explanation rather than with silence.
 @asynccontextmanager
 async def busy(chat_id: int, if_interrupted: str):
     global _next_ticket
@@ -414,9 +308,7 @@ async def busy(chat_id: int, if_interrupted: str):
         _in_flight_since.pop(ticket, None)
 
 
-# One message each, to everyone who was mid-something. Best-effort and
-# strictly time-boxed: this runs inside the platform's shutdown grace
-# period, and holding that up to retry a send helps nobody.
+# One message each, to everyone who was mid-something.
 async def _tell_the_interrupted(bot) -> None:
     waiting = list(_in_flight.values())
     if not waiting:
@@ -452,31 +344,17 @@ def mark_expected_restart(bot_id: str) -> None:
         logger.debug("Could not leave a redeploy note", exc_info=True)
 
 
-# True when nothing slow should be *started*: a stop signal has arrived, or a soft stop is checking
-# whether anybody is using the bot. The check every long handler makes (refuse_new_work).
+# True when nothing slow should be *started*.
 def is_paused() -> bool:
     return _draining or _closing
 
 
-# ---- 4. A deploy is not a crash ----
-# ManagerBot calls a bot down when its heartbeat goes stale, which is exactly
-# what a redeploy does to it. Leaving a note in the shared settings table
-# lets the watchdog tell "this was on purpose" from "something is wrong"
-# -- see ManagerBot's watchdog.
-#
-# Who is mid-something right now, as (chat_id, the message they would
-# get if it were interrupted) -- one entry per stretch of slow work. The
-# same registry the shutdown path reads; the data-key recheck waits for it
-# to empty before it restarts the bot.
+# ---- A deploy is not a crash ----
 def in_flight() -> "list[tuple[int, str]]":
     return list(_in_flight.values())
 
 
 # ---- Wiring ----
-#
-# Pass to ApplicationBuilder().persistence(). None when deploy safety is
-# off, in which case every ConversationHandler must also drop
-# persistent=True -- which is what persistent() below is for.
 def persistence():
     if not ENABLED:
         return None
@@ -494,9 +372,7 @@ def persistence():
 _persistence_on = False
 
 
-# For ConversationHandler(persistent=..., name=...). Adding a persistent
-# handler to an Application that has no persistence is an error, so the two
-# have to agree.
+# For ConversationHandler(persistent=..., name=...).
 def persistent() -> bool:
     return _persistence_on
 
@@ -516,19 +392,13 @@ def _on_stop_signal(sig: int) -> None:
 
 
 async def _drain_and_stop(app) -> None:
-    # Stop taking updates first, before waiting for the work in flight: the new container may already be
-    # polling (Railway's overlap), and Telegram hands each update to one poller only. Updates already
-    # fetched are still handled (Application.stop() queues its stop signal behind them), and the work
-    # in flight carries on below. Without the poll lease this is what keeps two copies from sharing a
-    # token for the whole drain.
+    # Stop taking updates first, before waiting for the work in flight.
     try:
         if app.updater is not None and app.updater.running:
             await app.updater.stop()
     except Exception:
         logger.debug("Could not stop polling ahead of the drain", exc_info=True)
-    # Off the event loop: this is a database write, and the signal handler
-    # that led here runs *in* the loop -- blocking it would hold up the
-    # very shutdown it is announcing.
+    # Off the event loop: this is a database write, and the signal handler that led here runs *in* the loop.
     if _bot_id:
         try:
             await asyncio.to_thread(mark_expected_restart, _bot_id)
@@ -545,9 +415,7 @@ async def _drain_and_stop(app) -> None:
     try:
         app.stop_running()
     except RuntimeError:
-        # A stop signal that arrived before run_polling() had finished
-        # starting. Nothing is serving anyone yet, so there is nothing to
-        # drain gracefully -- just go.
+        # A stop signal that arrived before run_polling() had finished starting.
         logger.info("Stopped before startup finished; exiting.")
         os._exit(0)
 
@@ -574,22 +442,13 @@ def can_handle_signals() -> bool:
 
 
 # Wrap each bot's run_polling() arguments.
-#
-# Where the stop signals can be taken here, they are, because
-# python-telegram-bot's own handler goes straight to shutdown and there is
-# no way to get a word in before it -- and the word is the whole point:
-# an update interrupted the work, send it again. Where they cannot (Windows has
-# no loop.add_signal_handler), the key is simply left out and PTB's own
-# default handling stands.
 def polling_kwargs(**extra) -> dict:
     if ENABLED and can_handle_signals():
         extra["stop_signals"] = ()
     return extra
 
 
-# Collect what changed and write it out. Both halves are needed: PTB's
-# update_persistence() is what copies live user_data into the persistence
-# object, and flush() is what puts it in Postgres.
+# Collect what changed and write it out.
 async def _persist_job(context) -> None:
     app = _app
     if app is None or app.persistence is None:
@@ -602,11 +461,6 @@ async def _persist_job(context) -> None:
 
 
 # One line in each bot's main(), next to family_link.attach().
-#
-# Everything it wires is best-effort: a bot whose database is unreachable
-# keeps running exactly as it did before any of this existed. `admin_ids`
-# are the operator's accounts, whose own messages do not count as somebody using the bot
-# when a soft stop asks.
 def install(app, bot_id: str, admin_ids=()) -> None:
     global _app, _bot_id, _persistence_on, _admins
     _app, _bot_id = app, bot_id
@@ -623,8 +477,7 @@ def install(app, bot_id: str, admin_ids=()) -> None:
                 STATE_TABLE)
 
 
-# Register as (part of) each bot's post_init, before it starts polling:
-# it takes the stop signals so a redeploy can say goodbye properly.
+# Register as (part of) each bot's post_init, before it starts polling.
 async def on_start(bot_id: str) -> None:
     global _bot_id
     _bot_id = bot_id
@@ -636,14 +489,7 @@ async def on_start(bot_id: str) -> None:
     except Exception:
         logger.debug("Could not clear the stopped-on-purpose note", exc_info=True)
 
-    try:
-        await asyncio.to_thread(drop_retired_tables)
-    except Exception:
-        logger.debug("Could not drop the retired tables; the next start tries again", exc_info=True)
-
-    # polling_kwargs() has told python-telegram-bot not to install its own handlers, so if none of
-    # these land the process would be deaf to SIGTERM and the host would go straight to SIGKILL. The
-    # plain signal.signal() fallback exists for that case alone.
+    # Without a handler here SIGTERM would go unheard: polling_kwargs() turns the library's own off.
     if not can_handle_signals():
         return
 
@@ -665,14 +511,7 @@ async def on_start(bot_id: str) -> None:
             logger.warning("Nothing could take signal %s -- shutdown will not be graceful.", sig)
 
 
-# Register as the *first* thing in each bot's post_stop -- before
-# flush_on_shutdown(), which closes the connection pool these writes go
-# through.
-#
-# python-telegram-bot flushes persistence itself a moment later, during
-# shutdown(). Doing it here as well is what makes the ordering explicit
-# instead of load-bearing: by the time the pool closes, the state is
-# already written.
+# Register as the *first* thing in each bot's post_stop.
 async def on_stop(application) -> None:
     if application.persistence is not None:
         try:
@@ -683,40 +522,7 @@ async def on_stop(application) -> None:
             logger.warning("Could not save in-progress state on the way out.", exc_info=True)
 
 
-RETIRED_TABLES = ("poll_lease", "update_waitlist")
-
-
-# The tables of the poll lease and of /pause's waitlist, and /pause's flags, removed in 3.1.0. The
-# waitlist held sealed ids of people turned away during an update, so it must not be left behind with
-# nothing pruning it. Five services start at once: whichever gets here first does it, and a short lock
-# timeout keeps a start from ever waiting on it. A rollback to 3.0.0 makes both tables again, empty.
-def drop_retired_tables() -> None:
-    import family_link
-
-    with db.pooled() as conn:
-        conn.execute("SET LOCAL lock_timeout = '5s'")
-        for table in RETIRED_TABLES:
-            conn.execute(f"DROP TABLE IF EXISTS {family_link.FAMILY_SCHEMA}.{table}")
-        if conn.execute("SELECT to_regclass(%s)", (f"{family_link.FAMILY_SCHEMA}.settings",)).fetchone()[0]:
-            conn.execute(f"DELETE FROM {family_link.FAMILY_SCHEMA}.settings WHERE key LIKE %s", ("maintenance:%",))
-        conn.commit()
-
-
-# --- Soft stop -------------------------------------------------------------------------------------
-# The only way a service is meant to go down: ManagerBot's /shutdown (exit 0, it stays down) or
-# /restart (exit 1, the host starts it again). It first closes the door -- every bot in the process
-# declines new slow work, with no await in between -- then looks for anybody using any of them, and
-# reopens and refuses if it finds one. "In use", for one bot (usage_here):
-#   - slow work in progress: a busy() stretch (StickerBot, DownloaderBot) or a registered work source
-#     (ConvertBot's conversions, queued or running);
-#   - updates received and not yet handled;
-#   - somebody other than the admins sent it anything -- a message, a button, a payment -- in the
-#     last QUIET_MINUTES;
-#   - somebody other than the admins is part-way through a conversation (a pack being built, a reply
-#     being written) and took a step in the last CONVERSATION_MINUTES;
-# and, for the process, a bus command still running on any of its bots (a broadcast, a gift, a dump).
-# A stop signal from the host (a deploy, Railway's Restart/Remove) cannot be refused; it waits up to
-# SIGTERM_WAIT_SECONDS for work in progress instead, inside the host's draining window.
+# ---- Soft stop ----
 QUIET_MINUTES = float(os.environ.get("SOFTSTOP_QUIET_MINUTES", "5"))
 CONVERSATION_MINUTES = float(os.environ.get("SOFTSTOP_CONVERSATION_MINUTES", "20"))
 STOP_REQUEST_MAX_AGE_SECONDS = 300
@@ -778,7 +584,7 @@ def _conversation_users(app) -> "list[tuple]":
     return keys
 
 
-# Why this bot counts as in use right now, as short phrases about how many and how long ago, never who; empty when it does not.
+# Why this bot counts as in use right now, as short phrases about how many and how long ago, never who.
 def usage_here() -> "list[str]":
     reasons = []
     now = time.monotonic()
@@ -821,7 +627,6 @@ def usage_here() -> "list[str]":
     return reasons
 
 
-# The lifecycle of every bot still running in this process (each bot has its own copy of this module); a bot stopped on its own is no longer one of them.
 def _peers() -> list:
     found = [module for name, module in list(sys.modules.items())
              if (name == "lifecycle" or name.endswith(".lifecycle"))
@@ -847,7 +652,7 @@ def _set_note(key: str, value: str) -> None:
         conn.commit()
 
 
-# (bot, command, seconds running) for family commands still running on these bots, apart from stops and restarts (the one asking among them).
+# (bot, command, seconds running) for family commands still running on these bots.
 def _running_bus_commands(bot_ids: list) -> "list[tuple[str, str, float]]":
     import family_link
 
@@ -878,7 +683,7 @@ def _issued_too_long_ago(issued: "str | None") -> "str | None":
     return None
 
 
-# Stop this whole process -- every bot in it -- if nobody is using any of them; otherwise say why not. exit_code 0: stay down; 1: the host restarts it.
+# Stop this whole process if nobody is using any of them; otherwise say why not. exit_code 0: stay down.
 async def soft_stop(exit_code: int, issued: "str | None" = None) -> str:
     stale = _issued_too_long_ago(issued)
     if stale:
@@ -933,7 +738,7 @@ async def soft_stop(exit_code: int, issued: "str | None" = None) -> str:
             f"It stays down until the host starts it again (a deploy, or Redeploy on the host).")
 
 
-# Stop only this bot, if nobody is using it; the other bots of its process carry on. It comes back when the process next starts.
+# Stop only this bot, if nobody is using it; the other bots of its process carry on.
 async def soft_stop_bot(issued: "str | None" = None) -> str:
     global _closing, _stop_requested
     stale = _issued_too_long_ago(issued)
