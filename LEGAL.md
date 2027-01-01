@@ -8,7 +8,7 @@ sections apply to all four; a bot's own section adds what is particular to it.
 
 **Operator contact:** mukhtorovmurodbek@gmail.com
 
-_Last reviewed: 26 December 2026._
+_Last reviewed: 1 January 2027._
 
 **Privacy:** [every bot](#privacy-every-bot) ·
 [StickerBot](#stickerbot-privacy) · [ConvertBot](#convertbot-privacy) ·
@@ -88,10 +88,13 @@ that one succeeded, and its id.
 
 - **Telegram.** Every message in either direction passes through Telegram,
   which is a separate company operating under its own terms and privacy
-  policy. Nothing reaches a bot that Telegram has not already handled.
+  policy. Nothing reaches a bot that Telegram has not already handled, except a
+  file chosen on [ConvertBot's tools page](#convertbot-privacy).
 - **The hosting provider.** The bots run on a commercial host and write to a
   managed Postgres database. Both are operated by third parties under their own
-  terms; neither is given access for any purpose beyond running the bots.
+  terms; neither is given access for any purpose beyond running the bots. A page
+  opened inside Telegram is loaded from that host, which sees the IP address it is
+  opened from, as the host of any website does; the bots neither read nor keep it.
 
 Anything beyond those two is named in the bot's own section. Nothing is sold,
 rented, shared for advertising, or used to build a profile of anybody. There is
@@ -208,6 +211,10 @@ Everything under [Privacy, every bot](#privacy-every-bot) applies. Also held:
   with an emoji changes the right sticker; and, while the bot waits for an answer to
   "add it again, or remove it?" (a sticker sent that is already in the pack), who
   was asked and which sticker, for an hour at most. In memory only: gone on every restart.
+- **A clip open on the trimming page** — opening ✂️ Trim makes a silent copy of that clip for the page to play. It
+  is deleted when the sticker is made, on every restart, and at the latest about half an hour after it was last
+  played. Only the person who sent the clip can open it: Telegram tells the page who that is. The page keeps
+  nothing on the device and counts nobody; it loads one script from Telegram, as every page inside Telegram does.
 - **Work in progress** — a pack half-built when the bot restarts.
 
 Not held: the images, videos and stickers sent in (they are handed to
@@ -246,6 +253,12 @@ text in a picture or a scanned PDF. Everything under
   Uzbek — that choice is remembered too, for the next file. Until one is picked
   it follows the language the bot is used in; it is about the language, never
   about what the text says.
+- **A file chosen on the tools page** — the page behind the menu button sends the chosen file, with its name, straight
+  to the bot, not through Telegram's servers. An upload that breaks off is deleted within minutes. Once it is
+  complete it is held and deleted exactly as a file sent to the chat
+  is. What the page shows is the file on the device; nothing is sent back to be shown. Telegram tells the page who
+  opened it. The page keeps nothing on the device and counts nobody; it loads one script from Telegram, as every page
+  inside Telegram does.
 - **Work in progress** — a conversion waiting on a format choice; and, while
   a paid conversion runs, who it is for, its price and its formats, so that its
   ⚡ can be given back even if the bot is stopped in the middle of it. That

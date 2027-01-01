@@ -52,6 +52,7 @@ import live_message
 import names
 import shared_features
 import sticker_ops
+import trim_app
 import video_sticker
 from live_message import LiveMessage, edit_in_place
 from db import (
@@ -1601,7 +1602,7 @@ async def _add_and_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE, l
     context.user_data["sticker_count"] = context.user_data.get("sticker_count", 0) + 1
     note_stat("sticker", "video" if getattr(input_sticker, "format", None) == "video" else "picture")
     note_account(update.effective_user.id, "stickers")
-    for choice in ("speed", "res", "fps"):
+    for choice in ("cut", "speed", "res", "fps"):
         if (fit or {}).get(choice):
             note_stat("video_fit", choice)
     pack_name = context.user_data["target_pack"]
@@ -1919,7 +1920,7 @@ async def _make_video_sticker(update: Update, context: ContextTypes.DEFAULT_TYPE
     try:
         async with lifecycle.busy(item["chat"], i18n.t(lang, "restarting_send_again")):
             input_sticker = await sticker_ops.video_sticker(raw, lang, fit.get("speed") or 1.0,
-                                                            bool(fit.get("res")), bool(fit.get("fps")))
+                                                            bool(fit.get("res")), bool(fit.get("fps")), fit.get("cut"))
     except TooBig:
         if await _offer_video_fit(context, lang, item, answer, fit, "heavy", None):
             context.user_data["batch_handled"] = True
@@ -2063,7 +2064,7 @@ async def _add_held(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: st
 
 
 # ---- a clip that does not fit a video sticker ----
-# Too long (over MAX_DURATION_S): speeds that fit it, never above video_sticker.MAX_SPEED.
+# Too long (over MAX_DURATION_S): the trim page, and speeds that fit it, never above video_sticker.MAX_SPEED.
 VIDEO_FIT_KEY = "video_fit"
 VIDEO_FIT_KEEP = 10
 
@@ -2072,23 +2073,27 @@ VIDEO_FIT_KEEP = 10
 async def _offer_video_fit(context, lang: str, item: dict, edit, fit: dict,
                            why: str, duration: "float | None") -> bool:
     token = secrets.token_hex(4)
-    rows = []
+    trim = trim_app.button(lang, item["chat"], token)
+    rows = [[trim]] if trim else []
     note_stat("video_fit_offered", why)
     if why == "long":
         speeds = video_sticker.speed_choices(duration)
         seconds = f"{duration:.1f}"
         if speeds:
-            text = i18n.t(lang, "video_too_long", seconds=seconds, limit=video_sticker.MAX_DURATION_S)
+            text = i18n.t(lang, "video_too_long_trim" if trim else "video_too_long", seconds=seconds,
+                          limit=video_sticker.MAX_DURATION_S)
             for i, speed in enumerate(speeds):
                 key = "btn_speed_fit" if i == 0 else "btn_speed"
                 rows.append([InlineKeyboardButton(i18n.t(lang, key, speed=f"{speed:g}"),
                                                   callback_data=f"vfit:{token}:s{speed:g}")])
+        elif trim:
+            text = i18n.t(lang, "video_too_long_only_trim", seconds=seconds, limit=video_sticker.MAX_DURATION_S)
         else:
             text = i18n.t(lang, "video_too_long_no_speed", seconds=seconds,
                           limit=video_sticker.MAX_DURATION_S, speed=f"{video_sticker.MAX_SPEED:g}",
                           longest=f"{video_sticker.MAX_DURATION_S * video_sticker.MAX_SPEED:g}")
     elif fit.get("res") and fit.get("fps"):
-        text = i18n.t(lang, "video_too_heavy_last", kb=video_sticker.MAX_BYTES // 1024)
+        text = i18n.t(lang, "video_too_heavy_last_trim" if trim else "video_too_heavy_last", kb=video_sticker.MAX_BYTES // 1024)
     else:
         text = i18n.t(lang, "video_too_heavy", kb=video_sticker.MAX_BYTES // 1024)
         if not fit.get("res"):
@@ -2104,9 +2109,11 @@ async def _offer_video_fit(context, lang: str, item: dict, edit, fit: dict,
             waiting.pop(old, None)
     markup = InlineKeyboardMarkup(rows) if rows else None
     if edit is not None:
-        await _say(context, item, edit, text, reply_markup=markup)
+        offer = await _say(context, item, edit, text, reply_markup=markup)
     else:
-        await _reply_to_item(context, item, text, reply_markup=markup)
+        offer = await _reply_to_item(context, item, text, reply_markup=markup)
+    if rows:
+        waiting[token]["offer"] = offer.message_id
     return bool(rows)
 
 
@@ -2137,6 +2144,15 @@ async def video_fit_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE):
             fit["speed"] = float(choice[1:])
         except ValueError:
             return EDITING
+    elif choice.startswith("t"):
+        # From the trim page (trim_app).
+        cut = trim_app.checked_cut(*choice[1:].partition("-")[::2])
+        if cut is None:
+            return EDITING
+        fit["cut"], speed = cut, video_sticker.cut_speed(cut)
+        fit.pop("speed", None)
+        if speed > 1:
+            fit["speed"] = speed
     elif choice == "res":
         fit["res"] = True
     elif choice == "fps":
@@ -2163,6 +2179,8 @@ async def video_fit_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def _fit_label(fit: "dict | None", lang: str) -> str:
     fit = fit or {}
     parts = []
+    if fit.get("cut"):
+        parts.append("✂️ {}–{}".format(*(f"{int(at // 60)}:{at % 60:04.1f}" for at in fit["cut"])))
     if fit.get("speed"):
         parts.append(f"{fit['speed']:g}×")
     if fit.get("res"):
@@ -2517,9 +2535,11 @@ async def _post_init(application):
     await lifecycle.optional("command menu", publish_commands(application, BOT_COMMANDS, ADMIN_COMMANDS, ADMIN_IDS,
                                                                group=group_mode.GROUP_COMMANDS))
     await lifecycle.optional("profile text", publish_profile(application))
+    await lifecycle.optional("trim page", trim_app.start(application, VIDEO_FIT_KEY))
 
 
 async def _post_stop(application):
+    await trim_app.stop()
     await lifecycle.on_stop(application)
     await flush_on_shutdown(application)
 

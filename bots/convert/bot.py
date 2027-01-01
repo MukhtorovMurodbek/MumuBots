@@ -4,6 +4,7 @@ import logging
 import math
 import os
 import re
+import sys
 import tempfile
 import time
 import uuid
@@ -18,7 +19,10 @@ try:
 except ImportError:
     pass
 
-from telegram import BotCommand, Update, InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice
+from telegram import (
+    BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice, MenuButtonDefault, MenuButtonWebApp, Update,
+    WebAppInfo,
+)
 from telegram.constants import ParseMode
 from telegram.ext import (
     ApplicationBuilder,
@@ -52,6 +56,7 @@ import raw_convert
 import ocr_convert
 import formats
 import jobs
+import tools_app
 from convert_runner import ConvertRunner, download_card
 from convert_utils import (
     BOT_API_MAX_MB,
@@ -249,6 +254,8 @@ def build_help_text(lang: str, full: bool = False) -> str:
         text = i18n.t(lang, "help_brief").rstrip("\n")
     else:
         text = i18n.t(lang, "help_text", pricing=price_tiers_text(lang)).rstrip("\n")
+    if tools_app.url():
+        text += "\n\n" + i18n.t(lang, "help_tools", button=i18n.t("en", "tools_button"))
     blurb = sibling_bots_blurb(BOT.key, lang)
     return text + "\n\n" + blurb if blurb else text
 
@@ -748,6 +755,17 @@ async def _download_big(context, msg, path, declared_size: int, status, lang: st
                                   minutes=big_files.transfer_limit_s(declared_size) // 60)) from None
 
 
+# Room on disk, checked against the size stated, before a byte is written: (reservation, None) or (None, why not).
+async def _promise_room(user_id: int, size: int, lang: str) -> tuple:
+    async with jobs.storage_gate():
+        problem = await asyncio.to_thread(jobs.storage_problem, user_id, size, UPLOAD_DIR)
+        if problem is None:
+            return jobs.reserve_storage(user_id, size), None
+    which, used, limit = problem
+    key = "storage_full_user" if which == "user" else "storage_full_global"
+    return None, i18n.t(lang, key, used=used, limit=limit)
+
+
 async def convert_receive_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lang = await i18n.get_lang(update.effective_user.id, context)
     msg = update.message
@@ -792,16 +810,9 @@ async def convert_receive_file(update: Update, context: ContextTypes.DEFAULT_TYP
         await msg.reply_text(_too_large_text(lang, declared_size, limit_mb))
         return
 
-    # Room on disk, checked against the size Telegram declares, before a byte is written.
-    async with jobs.storage_gate():
-        problem = await asyncio.to_thread(
-            jobs.storage_problem, update.effective_user.id, declared_size, UPLOAD_DIR)
-        reservation = None if problem is not None else jobs.reserve_storage(
-            update.effective_user.id, declared_size)
-    if problem is not None:
-        which, used, limit = problem
-        key = "storage_full_user" if which == "user" else "storage_full_global"
-        await msg.reply_text(i18n.t(lang, key, used=used, limit=limit))
+    reservation, refusal = await _promise_room(update.effective_user.id, declared_size, lang)
+    if refusal:
+        await msg.reply_text(refusal)
         return
     try:
         await _receive_with_room(update, context, msg, file_obj, ext, lang, declared_size, reservation)
@@ -1055,32 +1066,23 @@ def _ocr_row(context: ContextTypes.DEFAULT_TYPE, lang: str, state: dict, shown) 
     return None
 
 
-async def _present_conversion_options(
-    message, context: ContextTypes.DEFAULT_TYPE, user, paths, src_ext: str,
-    group_id: str | None = None,
-):
-    lang = await i18n.get_lang(user.id, context)
+# Why a file can't be converted, in the person's language.
+class Refused(Exception):
+    pass
+
+
+# Everything the format menu and the tools page need to know about what arrived, or Refused.
+async def look_at(lang: str, paths, src_ext: str, chat_id: int, group_id: str | None = None) -> dict:
     src_ext = formats.normalise(src_ext)
     animated = gif_is_animated(paths[0]) if src_ext in formats.ANIMATED_CAPABLE else None
     if not formats.is_supported_source(src_ext):
-        for path in paths:
-            _unlink(path)
-        await message.reply_text(
-            i18n.t(lang, "unsupported_format", ext=src_ext),
-            reply_markup=_what_formats_keyboard(lang),
-        )
-        return
+        raise Refused(i18n.t(lang, "unsupported_format", ext=src_ext))
 
     size = sum(Path(path).stat().st_size for path in paths)
     price = price_for_size(size)
     if price is None:
-        for path in paths:
-            _unlink(path)
-        await message.reply_text(
-            i18n.t(lang, "file_too_large_convert", size=f"{size / 1024 / 1024:.1f}",
-                   max_mb=convert_utils.MAX_FILE_MB)
-        )
-        return
+        raise Refused(i18n.t(lang, "file_too_large_convert", size=f"{size / 1024 / 1024:.1f}",
+                             max_mb=convert_utils.MAX_FILE_MB))
 
     megapixels = None
     raw_info = None
@@ -1090,21 +1092,14 @@ async def _present_conversion_options(
         if raw_info is not None:
             megapixels = raw_info.out_megapixels
             if raw_info.megapixels > raw_convert.MAX_MP:
-                for path in paths:
-                    _unlink(path)
-                await message.reply_text(i18n.t(lang, "raw_too_big", mp=f"{raw_info.megapixels:.0f}",
-                                                max=f"{raw_convert.MAX_MP:.0f}"))
-                return
+                raise Refused(i18n.t(lang, "raw_too_big", mp=f"{raw_info.megapixels:.0f}",
+                                     max=f"{raw_convert.MAX_MP:.0f}"))
     elif len(paths) == 1 and formats.category_of(src_ext, animated) == formats.IMAGE:
         # In a child process too (jobs.describe_image): some of Pillow's header reads decode, and this is the bot's own
         # process.
         megapixels = await jobs.describe_image(paths[0])
         if megapixels is not None and megapixels > jobs.MAX_MEGAPIXELS:
-            for path in paths:
-                _unlink(path)
-            await message.reply_text(i18n.t(lang, "too_many_megapixels",
-                                            mp=f"{megapixels:.0f}", max=jobs.MAX_MEGAPIXELS))
-            return
+            raise Refused(i18n.t(lang, "too_many_megapixels", mp=f"{megapixels:.0f}", max=jobs.MAX_MEGAPIXELS))
 
     # How many pages a document has, read from its index rather than by rendering it.
     pages = None
@@ -1126,11 +1121,7 @@ async def _present_conversion_options(
     if animated and src_ext in formats.ANIMATED_CAPABLE:
         frames = max([await asyncio.to_thread(convert_utils.animation_frames, path) for path in paths])
         if frames > convert_utils.MAX_FRAMES:
-            for path in paths:
-                _unlink(path)
-            await message.reply_text(i18n.t(lang, "animation_too_many_frames", frames=frames,
-                                            max=convert_utils.MAX_FRAMES))
-            return
+            raise Refused(i18n.t(lang, "animation_too_many_frames", frames=frames, max=convert_utils.MAX_FRAMES))
 
     too_long, no_picture, unmeasured = [], [], []
     lengths = None
@@ -1164,14 +1155,14 @@ async def _present_conversion_options(
         "lengths": lengths,
     }
     every_target = _offered_targets(state)
-    blocked = jobs.unsendable_targets(megapixels, every_target, size, message.chat_id,
+    blocked = jobs.unsendable_targets(megapixels, every_target, size, chat_id,
                                       raw=raw_info is not None)
     state["blocked"] = blocked
     notes = []
     if blocked:
         notes.append(i18n.t(lang, "too_big_to_send_note",
                             formats=", ".join(target.upper() for target in blocked),
-                            mp=f"{megapixels:.0f}", limit=jobs.send_ceiling_mb(message.chat_id)))
+                            mp=f"{megapixels:.0f}", limit=jobs.send_ceiling_mb(chat_id)))
     if too_long:
         notes.append(i18n.t(lang, "animation_too_long_note",
                             formats=", ".join(target.upper() for target in too_long),
@@ -1200,18 +1191,32 @@ async def _present_conversion_options(
 
     targets = _offered_targets(state)
     if not targets:
+        key = "nothing_sendable" if blocked else "no_target_formats"
+        raise Refused(i18n.t(lang, key, limit=jobs.send_ceiling_mb(chat_id)))
+
+    return state
+
+
+async def _present_conversion_options(
+    message, context: ContextTypes.DEFAULT_TYPE, user, paths, src_ext: str,
+    group_id: str | None = None,
+):
+    lang = await i18n.get_lang(user.id, context)
+    try:
+        state = await look_at(lang, paths, src_ext, message.chat_id, group_id)
+    except Refused as refusal:
         for path in paths:
             _unlink(path)
-        key = "nothing_sendable" if blocked else "no_target_formats"
-        await message.reply_text(i18n.t(lang, key, limit=jobs.send_ceiling_mb(message.chat_id)))
+        known = formats.is_supported_source(src_ext)
+        await message.reply_text(str(refusal), reply_markup=None if known else _what_formats_keyboard(lang))
         return
-
     context.user_data["convert"] = state
+    src_ext, animated, targets = state["src_ext"], state["animated"], _offered_targets(state)
     keep = bool(context.user_data.get("keep_files"))
     shown = formats.popular_targets(src_ext, animated)
     shown = [target for target in shown if target in targets] or targets
     await message.reply_text(
-        _options_text(lang, paths, src_ext, size, animated, notes),
+        _options_text(lang, paths, src_ext, state["size"], animated, state["notes"]),
         reply_markup=InlineKeyboardMarkup(_format_rows(lang, shown, False, len(targets), keep=keep,
                                                        ocr=_ocr_row(context, lang, state, shown))),
     )
@@ -1356,7 +1361,8 @@ async def _enqueue(context: ContextTypes.DEFAULT_TYPE, message, user, lang: str,
                                              paid=conv_state["price"] > 0, pages=conv_state.get("pages"))
     else:
         time_limit = jobs.time_limit_for(
-            convert_utils.billable_bytes(conv_state["size"], conv_state.get("est_out") or 0),
+            convert_utils.billable_bytes(conv_state.get("part_size") or conv_state["size"],
+                                         conv_state.get("est_out") or 0),
             convert_utils.work_factor(conv_state["src_ext"], target_ext),
             paid=conv_state["price"] > 0)
     job = jobs.Job(
@@ -1368,7 +1374,7 @@ async def _enqueue(context: ContextTypes.DEFAULT_TYPE, message, user, lang: str,
                                        message.chat_id),
         time_limit=time_limit,
         ocr_lang=_ocr_choice(context, lang) if reading else "", ocr_pages=reading,
-        lengths=conv_state.get("lengths"),
+        lengths=conv_state.get("lengths"), edit=conv_state.get("edit"),
     )
     ahead = jobs.ahead_of(job)
     if ahead:
@@ -1452,6 +1458,8 @@ async def convert_format_chosen(update: Update, context: ContextTypes.DEFAULT_TY
         await query.answer(i18n.t(lang, "conversion_expired"), show_alert=True)
         return
 
+    # A kept file may have been edited on the tools page before.
+    conv_state["edit"] = conv_state["part_size"] = None
     # The price, at last: both sizes and how hard the pair is to run.
     price, est_out = price_for_job(src_ext, target_ext, conv_state["size"],
                                    conv_state.get("pages"), conv_state.get("ocr_pages") or 0,
@@ -1720,6 +1728,13 @@ async def _check_big_files() -> None:
 _background: set = set()
 
 
+# The button beside the message box opens the tools page; without one it lists the commands, which "/" does either way.
+async def _publish_menu_button(application) -> None:
+    await application.bot.set_chat_menu_button(menu_button=(
+        MenuButtonWebApp(i18n.t("en", "tools_button"), WebAppInfo(tools_app.url())) if tools_app.url()
+        else MenuButtonDefault()))
+
+
 async def _post_init(application):
     await tune_runtime(application)
     # Before the first getUpdates -- see lifecycle.py: two containers polling one token is 409 Conflict and split
@@ -1727,6 +1742,8 @@ async def _post_init(application):
     await lifecycle.on_start(BOT.bus_id)
     await lifecycle.optional("command menu", publish_commands(application, BOT_COMMANDS, ADMIN_COMMANDS, ADMIN_IDS))
     await lifecycle.optional("profile text", publish_profile(application))
+    await lifecycle.optional("tools page", tools_app.start(application, sys.modules[__name__]))
+    await lifecycle.optional("menu button", _publish_menu_button(application))
     if big_files.CONFIGURED:
         task = asyncio.get_running_loop().create_task(_check_big_files())
         _background.add(task)
@@ -1734,6 +1751,7 @@ async def _post_init(application):
 
 
 async def _post_stop(application):
+    await tools_app.stop()
     # Before flush_on_shutdown, which closes the pool lifecycle writes through.
     await lifecycle.on_stop(application)
     await big_files.close()

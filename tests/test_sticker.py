@@ -1,14 +1,20 @@
 # StickerBot.
 import asyncio
+import hashlib
+import hmac
 import json
 import os
+import shutil
+import socket
 import subprocess
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlencode, urlsplit
 
+import httpx
 import pytest
 from telegram import Animation, CallbackQuery, Chat, Document, Message, PhotoSize, Update, User
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError, TimedOut
@@ -1329,7 +1335,8 @@ def test_every_language_has_the_new_words():
     keys = ("btn_kb_edit", "btn_kb_view", "pack_view", "packs_keyboard_note", "pack_button_gone", "held_offer",
             "btn_held_discard", "held_expired", "held_discarded", "held_full", "held_already_in_pack",
             "video_too_long", "video_too_long_no_speed", "video_too_heavy", "video_too_heavy_last",
-            "btn_speed_fit", "btn_speed", "btn_lower_res", "btn_lower_fps", "btn_skip_clip", "video_fit_expired",
+            "video_too_long_trim", "video_too_long_only_trim", "video_too_heavy_last_trim", "btn_trim",
+            *load("sticker", "trim_app").PAGE_TEXTS, "btn_speed_fit", "btn_speed", "btn_lower_res", "btn_lower_fps", "btn_skip_clip", "video_fit_expired",
             "video_fit_skipped", "fit_lower_res", "fit_lower_fps", "session_lost", "sticker_added_to_fit",
             "sticker_added_unnumbered_fit")
     for lang in ("en", "uz", "ru"):
@@ -1470,7 +1477,7 @@ def test_too_heavy_offers_resolution_then_frame_rate_then_trim(packs_buttons, mo
     packs_buttons.raw = clip(2.5)
     calls = []
 
-    async def heavy(raw, lang, speed=1.0, low_detail=False, low_fps=False):
+    async def heavy(raw, lang, speed=1.0, low_detail=False, low_fps=False, cut=None):
         calls.append((speed, low_detail, low_fps))
         raise vs.TooBig("too big")
     monkeypatch.setattr(bot.sticker_ops, "video_sticker", heavy)
@@ -1510,6 +1517,93 @@ def test_a_choice_whose_clip_is_gone_is_answered_and_adds_nothing(packs_buttons)
     assert run(bot.video_fit_chosen(tap(fake, "vfit:abcd:s2"), editing(fake))) == bot.EDITING  # no such offer
     run(bot.video_fit_stale(tap(fake, "vfit:abcd:s2"), Context(fake, lang="en")))  # after the session
     assert not packs_buttons
+
+
+# ── the trim page ──
+trim_app = load("sticker", "trim_app")
+mini_app = load("sticker", "mini_app")
+
+
+def signed(token="1:x", user_id=CHAT, age=0, **more):
+    fields = {"auth_date": str(int(time.time()) - age), "user": json.dumps({"id": user_id, "first_name": "T"}), **more}
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    lines = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
+    return urlencode({**fields, "hash": hmac.new(secret, lines.encode(), hashlib.sha256).hexdigest()})
+
+
+def test_only_telegram_can_say_who_opened_the_page():
+    assert mini_app.signed_in(signed(), "1:x").id == CHAT
+    assert mini_app.signed_in(signed(), "2:y") is None and mini_app.signed_in("", "1:x") is None
+    assert mini_app.signed_in(signed(age=90000), "1:x") is None
+    assert mini_app.signed_in(signed().replace("first_name", "last_name"), "1:x") is None
+
+
+def test_a_part_must_fit():
+    assert trim_app.checked_cut("4", "7") == [4, 7] and trim_app.checked_cut(0, 12) == [0, 12]
+    for start, end in ((0, 12.5), (3, 3.1), (5, 2), (-1, 2), ("nan", 3), (0, "inf"), (None, 3), ("x", 3)):
+        assert trim_app.checked_cut(start, end) is None, (start, end)
+
+
+def test_a_clip_is_trimmed_on_the_page_and_added(packs_buttons, monkeypatch):
+    packs_buttons.raw = clip(20)
+    fake = FakeBot()
+    fake.token = "1:x"
+    ctx = editing(fake)
+    ctx.application.bot, ctx.application.user_data = fake, {CHAT: ctx.user_data}
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    monkeypatch.setenv("MINI_APP_URL", "https://trim.example")
+    monkeypatch.setattr(mini_app, "PORT", port)
+    monkeypatch.setattr(mini_app, "HOST", "127.0.0.1")
+
+    async def through():
+        await trim_app.start(ctx.application, bot.VIDEO_FIT_KEY)
+        await bot.receive_video_media(gif(fake), ctx)
+        offer = fake.sent[-1]
+        first = offer["markup"].inline_keyboard[0][0]
+        assert offer["text"] == bot.i18n.t("en", "video_too_long_only_trim", seconds="20.0", limit=3)
+        page = urlsplit(first.web_app.url)
+        token = parse_qs(page.query)["clip"][0]
+        json.dumps(ctx.user_data)
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=60) as web:
+            shown = await web.get(f"{page.path}?{page.query}")
+            assert shown.status_code == 200 and "__" not in shown.text
+            assert "frame-ancestors" in shown.headers["Content-Security-Policy"]
+
+            async def ask(what, who, **body):
+                return await web.post(f"/trim/{what}", json={"clip": token, **body},
+                                      headers={"Authorization": f"tma {who}"})
+            assert (await ask("open", signed("2:y"))).status_code == 401
+            assert (await ask("open", signed(user_id=11))).status_code == 410  # somebody else's clip
+            found = (await ask("open", signed())).json()
+            assert found["duration"] == pytest.approx(20, abs=0.2) and found["tiles"] == 20
+            part = await web.get(found["video"], headers={"Range": "bytes=0-99"})
+            assert part.status_code == 206 and len(part.content) == 100
+            assert (await web.get(found["strip"])).content[:2] == b"\xff\xd8"
+            assert (await web.get("/trim/other/clip.mp4")).status_code == 404
+            assert (await ask("make", signed(), start=0, end=19)).status_code == 400
+            assert (await ask("make", signed(), start=10, end=16)).json() == {"ok": True}
+            assert (await ask("make", signed(), start=1, end=2)).json() == {"ok": True}  # a second tap
+            assert (await web.get(found["video"])).status_code == 404
+        assert ctx.application.update_queue.qsize() == 1
+        await bot.video_fit_chosen(ctx.application.update_queue.get_nowait(), ctx)
+        await trim_app.stop()
+        assert trim_app.button("en", CHAT, token) is None
+    run(through())
+    sticker = packs_buttons[0].sticker
+    assert 2.9 <= probe(getattr(sticker, "input_file_content", sticker))["duration"] <= 3.05
+    assert "(✂️ 0:10.0–0:16.0, 2×)" in fake.edits[-1]["text"]
+
+
+def test_a_clip_other_apps_cannot_play_is_made_playable():
+    webm = vs.to_video_sticker_webm(clip(2.0), "en")
+    made = trim_app.prepare(webm)
+    try:
+        assert probe((Path(made.folder) / "clip.mp4").read_bytes())["codec"] == "h264"
+        assert sorted(os.listdir(made.folder)) == ["clip.mp4", "strip.jpg"]
+    finally:
+        shutil.rmtree(made.folder)
 
 
 # ── a run of stickers ──

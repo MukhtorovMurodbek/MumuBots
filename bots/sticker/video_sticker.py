@@ -112,6 +112,12 @@ def speed_choices(duration: "float | None") -> list[float]:
     return choices[:SPEED_CHOICES]
 
 
+# What a trimmed part needs to fit: 1.0 when it is short enough already.
+def cut_speed(cut) -> float:
+    length = cut[1] - cut[0]
+    return min(fit_speed(length), MAX_SPEED) if is_too_long(length) else 1.0
+
+
 def _ffmpeg_available() -> bool:
     return shutil.which("ffmpeg") is not None
 
@@ -130,12 +136,13 @@ def _next_crf(crf: int, size: int, fps: int) -> tuple[int, int]:
     return _MAX_CRF, 15 if fps <= 24 else 24
 
 
-def _encode(in_path: str, out_path: str, crf: int, fps: int,
-            vf: str = _SCALE_FILTER) -> subprocess.CompletedProcess:
+def _encode(in_path: str, out_path: str, crf: int, fps: int, vf: str = _SCALE_FILTER,
+            cut: "list | None" = None) -> subprocess.CompletedProcess:
     cmd = [
         "ffmpeg", "-nostdin", "-y",
         # Before -i, where it also caps the decoder.
         "-threads", _THREADS, "-filter_threads", _THREADS, "-filter_complex_threads", _THREADS,
+        *(["-ss", f"{cut[0]:g}", "-t", f"{cut[1] - cut[0]:g}"] if cut else []),
         "-i", in_path,
         "-t", str(MAX_DURATION_S),
         # video stickers must have no audio track
@@ -159,7 +166,7 @@ def _encode(in_path: str, out_path: str, crf: int, fps: int,
 # Takes raw bytes of a GIF, video, or video sticker and returns bytes of a compliant WEBM/VP9 video sticker. Raises
 # ConversionError on failure, TooBig when every attempt stayed over MAX_BYTES.
 def to_video_sticker_webm(input_bytes: bytes, lang: str = "en", speed: float = 1.0,
-                          low_detail: bool = False, low_fps: bool = False) -> bytes:
+                          low_detail: bool = False, low_fps: bool = False, cut: "list | None" = None) -> bytes:
     if not _ffmpeg_available():
         raise ConversionError(i18n.t(lang, "video_convert_ffmpeg_missing"))
     if not input_bytes:
@@ -178,7 +185,7 @@ def to_video_sticker_webm(input_bytes: bytes, lang: str = "en", speed: float = 1
         for attempt in range(_MAX_ATTEMPTS):
             out_path = os.path.join(tmp, f"out_{attempt}.webm")
             try:
-                proc = _encode(in_path, out_path, crf, fps, vf)
+                proc = _encode(in_path, out_path, crf, fps, vf, cut)
             except subprocess.TimeoutExpired:
                 raise ConversionError(
                     i18n.t(lang, "video_convert_too_big", note=f"encoding timed out after {_TIMEOUT_S}s")

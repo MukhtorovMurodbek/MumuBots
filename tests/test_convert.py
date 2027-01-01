@@ -1,17 +1,23 @@
 # ConvertBot.
 import asyncio
+import hashlib
+import hmac
 import json
 import shutil
+import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from urllib.parse import quote, urlencode
 
+import httpx
 import pytest
 from PIL import Image
-from telegram.error import BadRequest, TimedOut
+from telegram import Chat, Message
+from telegram.error import BadRequest, Forbidden, TimedOut
 
 from conftest import ROOT, load
 
@@ -1016,3 +1022,142 @@ def test_through_the_worker_process_tables(tmp_path, target):
     assert outcome.ok, (outcome.kind, outcome.message, done.stderr[-2000:])
     assert Path(outcome.path).name == f"marks.{target}" and outcome.bytes > 0
     assert b"pymupdf_layout" not in done.stdout
+
+
+# ── the tools page ──
+edits = load("convert", "edits")
+tools_app = load("convert", "tools_app")
+mini_app = load("convert", "mini_app")
+
+
+def test_an_edit_is_checked():
+    assert edits.read(None, "video") == edits.read({"cut": [0, 9.99], "crop": [0, 0, 1, 1]}, "video", 10) == edits.NONE
+    assert edits.read({"cut": [2, 99], "speed": 2}, "audio", 10).seconds(10) == 4
+    for sent in ({"cut": [3, 3]}, {"cut": [-1, 3]}, {"cut": [0, "nan"]}, {"cut": 5}, {"crop": [0.5, 0, 0.6, 1]},
+                 {"crop": [0, 0, 0, 1]}, {"speed": 3}, {"turn": "x"}, "text"):
+        with pytest.raises(ValueError):
+            edits.read(sent, "video", 10)
+    for sent, kind in (({"cut": [0, 1]}, "image"), ({"turn": 1}, "audio"), ({"mute": True}, "audio"),
+                       ({"turn": 1}, None)):
+        with pytest.raises(ValueError):
+            edits.read(sent, kind, 10)
+
+
+@needs("libx264", "aac", "gif")
+@pytest.mark.parametrize("target", ["mp4", "gif", "mp3", "jpg"])
+def test_an_edited_clip(tmp_path, target):
+    src = tmp_path / "in.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=6", "-f", "lavfi", "-i",
+                    "sine=d=6", "-pix_fmt", "yuv420p", str(src)], check=True)
+    edit = edits.read({"cut": [1, 5], "turn": 1, "crop": [0, 0.5, 1, 0.5], "speed": 2, "mute": target == "mp4"}, "video", 6)
+    out = convert_utils.convert([src], "mp4", target, tmp_path, "out", edit=edit).path
+    probe = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(out)],
+                                      capture_output=True, text=True).stdout)
+    kinds = [stream["codec_type"] for stream in probe["streams"]]
+    assert kinds == (["audio"] if target == "mp3" else ["video"])
+    if target != "mp3":
+        assert (probe["streams"][0]["width"], probe["streams"][0]["height"]) == (180, 160)
+    if target != "jpg":
+        assert float(probe["format"]["duration"]) == pytest.approx(2, abs=0.15)
+
+
+def test_an_edited_picture(tmp_path):
+    img = Image.new("RGB", (40, 20), "red")
+    img.paste("blue", (0, 0, 20, 20))
+    img.save(tmp_path / "in.png")
+    edit = edits.read({"turn": 1, "crop": [0, 0, 1, 0.5]}, "image")
+    with Image.open(convert_utils.convert([tmp_path / "in.png"], "png", "png", tmp_path, "out", edit=edit).path) as out:
+        # turned clockwise, the left half is on top
+        assert out.size == (20, 20) and out.convert("RGB").getpixel((10, 10)) == (0, 0, 255)
+
+
+def _signed(user_id, token="1:x"):
+    fields = {"auth_date": str(int(time.time())), "user": json.dumps({"id": user_id, "first_name": "T"})}
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    lines = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
+    return urlencode({**fields, "hash": hmac.new(secret, lines.encode(), hashlib.sha256).hexdigest()})
+
+
+@needs("libx264")
+def test_a_file_is_uploaded_edited_and_handed_to_the_bot(tmp_path, monkeypatch):
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    monkeypatch.setattr(mini_app, "PORT", port)
+    monkeypatch.setattr(mini_app, "HOST", "127.0.0.1")
+    monkeypatch.setattr(bot, "UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setenv("MINI_APP_URL", "https://tools.example")
+    sent = []
+
+    async def send_message(chat_id, text, **kwargs):
+        if len(sent) == 0:
+            sent.append(None)
+            raise Forbidden("bot can't initiate conversation with a user")
+        if len(sent) == 1:
+            sent.append(None)
+            raise TimedOut
+        sent.append((chat_id, text))
+        return Message(5, None, Chat(chat_id, "private"), text=text)
+    user_data = {7: {"lang": "en"}, 8: {"lang": "en"}}
+    application = SimpleNamespace(
+        bot=SimpleNamespace(token="1:x", first_name="Mumu Convert", username="convert", send_message=send_message),
+        update_queue=asyncio.Queue(), context_types=SimpleNamespace(
+            context=lambda app, chat_id, user_id: SimpleNamespace(user_data=user_data[user_id], bot=app.bot)))
+    monkeypatch.setattr(tools_app, "NEXT_PIECE_S", 0.1)
+    _mp4(tmp_path / "in.mp4", 4)
+    raw = (tmp_path / "in.mp4").read_bytes()
+
+    async def through():
+        await tools_app.start(application, bot)
+        assert tools_app.url() == "https://tools.example/tools" and "Tools button" in bot.build_help_text("en")
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=60) as web:
+            page = await web.get("/tools")
+            assert page.status_code == 200 and "__" not in page.text
+
+            async def ask(what, who=7, content=None, name="my clip.MP4", more=None, **body):
+                headers = {"Authorization": f"tma {_signed(who)}", "X-File-Name": quote(name),
+                           "X-File-Size": str(len(content or b"")), **(more or {})}
+                return await web.post(f"/tools/{what}", headers=headers, **(
+                    {"content": content} if content is not None else {"json": body}))
+            assert (await web.post("/tools/hello")).status_code == 401
+            assert (await ask("hello")).json()["bot"] == "Mumu Convert"
+            assert (await ask("file", content=raw, name="a.exe")).status_code == 415
+            assert (await ask("file", content=b"")).status_code == 400
+            assert not list((tmp_path / "uploads").glob("*"))
+            # one that breaks off gives its room back
+            assert (await ask("file", content=raw[:9], more={"X-File-Size": str(len(raw))})).status_code == 200
+            await asyncio.sleep(0.3)
+            assert not jobs._reserved and not list((tmp_path / "uploads").glob("*"))
+            monkeypatch.setattr(tools_app, "NEXT_PIECE_S", 60)
+            # in pieces: one sent twice changes nothing, one out of turn is refused, and only its sender goes on with it
+            size, half = {"X-File-Size": str(len(raw))}, len(raw) // 2
+            begun = (await ask("file", content=raw[:half], more=size)).json()
+            assert begun["got"] == half
+            size["X-Upload"] = begun["upload"]
+            assert (await ask("file", content=raw[:half], more={**size, "X-At": "0"})).json() == begun
+            assert (await ask("file", content=b"x", more={**size, "X-At": str(half + 1)})).status_code == 400
+            assert (await ask("file", who=8, content=raw[half:], more={**size, "X-At": str(half)})).status_code == 410
+            found = (await ask("file", content=raw[half:], more={**size, "X-At": str(half)})).json()
+            assert len(list((tmp_path / "uploads").glob("*"))) == 1 and not jobs._reserved
+            assert Path(user_data[7]["convert"]["paths"][0]).read_bytes() == raw
+            assert found["kind"] == "video" and found["seconds"] == pytest.approx(4, abs=0.2)
+            assert found["targets"][0] == {"ext": "mp4", "label": "MP4", "edits": True}
+            what = {"file": found["file"], "target": "mp4", "edit": {"cut": [1, 3], "turn": 1}}
+            assert (await ask("quote", who=8, **what)).status_code == 410  # somebody else's file
+            assert (await ask("quote", **{**what, "edit": {}})).status_code == 409  # nothing to do
+            assert (await ask("quote", **{**what, "edit": {"speed": 9}})).status_code == 400
+            price = (await ask("quote", **what)).json()["price"]
+            assert (await ask("convert", **what, price=price + 1)).status_code == 409
+            refused = await ask("convert", **what, price=price)
+            assert refused.status_code == 403 and refused.json()["write"]
+            assert (await ask("convert", **what, price=price)).status_code == 500
+            for _ in range(2):  # a second tap changes nothing
+                assert (await ask("convert", **what, price=price)).json() == {"ok": True}
+        await tools_app.stop()
+        assert tools_app.url() == ""
+    run(through())
+    assert sent[2:] == [(7, "my clip.MP4 → MP4")] and application.update_queue.qsize() == 1
+    update = application.update_queue.get_nowait()
+    assert update.callback_query.data == "convgo" and update.effective_user.id == 7
+    state = user_data[7]["convert"]
+    assert state["target_ext"] == "mp4" and state["edit"]["cut"] == (1, 3) and Path(state["paths"][0]).exists()

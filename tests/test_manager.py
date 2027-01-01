@@ -12,11 +12,38 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from telegram import InlineKeyboardMarkup
+from telegram.error import TimedOut
 from telegram.ext import ApplicationHandlerStop
 
 from conftest import DATABASE_URL, connect, load
+
+
+# ── an alert when Telegram cannot be reached ──
+
+def test_an_alert_goes_again_only_when_it_never_left(monkeypatch):
+    manager = load("manager", "bot")
+    monkeypatch.setattr(manager, "ADMIN_IDS", [1, 2])
+    monkeypatch.setattr(manager, "ALERT_RETRY_WAITS", (0, 0, 0))
+    sent, failures = [], {}
+
+    async def send_message(chat_id, text, **_):
+        if failures.get(chat_id):
+            raise TimedOut() from failures[chat_id].pop()
+        sent.append((chat_id, text))
+    context = SimpleNamespace(bot=SimpleNamespace(send_message=send_message))
+
+    failures[1] = [httpx.ConnectTimeout("")]
+    assert asyncio.run(manager.notify_owner(context, "report"))
+    assert sent == [(2, "report"), (1, "report\n\n<i>Sent after the 2nd try.</i>")]
+    sent.clear()
+    failures[1] = [httpx.ReadTimeout("")]  # it may have arrived: never sent twice
+    assert asyncio.run(manager.notify_owner(context, "report")) and sent == [(2, "report")]
+    sent.clear()
+    failures.update({1: [httpx.ConnectError("")] * 9, 2: [httpx.ConnectError("")] * 9})
+    assert not asyncio.run(manager.notify_owner(context, "report")) and len(failures[1]) == 5
 
 
 # ── the contact bot ──

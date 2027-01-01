@@ -65,6 +65,10 @@ def _convert_bot_name() -> str:
     return _bot_name(names.CONVERT)
 
 
+def sibling_username(key: str) -> str:
+    return next((sibling["username"] for sibling in _parse_sibling_bots() if sibling["id"] == key), "")
+
+
 def _bot_name(bot) -> str:
     return next(("@" + sibling["username"] for sibling in _parse_sibling_bots() if sibling["id"] == bot.key), bot.title)
 

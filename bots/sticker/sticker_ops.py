@@ -207,8 +207,8 @@ async def static_sticker(raw: bytes) -> InputSticker:
 # Raises video_sticker.ConversionError when the clip cannot fit Telegram's limits (video_sticker.TooBig when only its
 # size is in the way).
 async def video_sticker(raw: bytes, lang: str, speed: float = 1.0, low_detail: bool = False,
-                        low_fps: bool = False) -> InputSticker:
-    webm = await asyncio.to_thread(to_video_sticker_webm, raw, lang, speed, low_detail, low_fps)
+                        low_fps: bool = False, cut: "list | None" = None) -> InputSticker:
+    webm = await asyncio.to_thread(to_video_sticker_webm, raw, lang, speed, low_detail, low_fps, cut)
     return InputSticker(sticker=webm, emoji_list=[DEFAULT_EMOJI], format="video")
 
 

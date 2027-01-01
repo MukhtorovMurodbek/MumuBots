@@ -22,6 +22,7 @@ try:
 except ImportError:
     pass
 
+import httpx
 from telegram import (
     BotCommand, BotCommandScopeChat, InlineKeyboardButton,
     InlineKeyboardMarkup, LinkPreviewOptions, ReplyParameters, Update,
@@ -194,18 +195,47 @@ async def strangers_stop_here(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 # ---- Sending ----
-# Never raises. True if at least one admin got it -- a caller that must not lose the message (the 220 gift's one notice)
-# tries again on False.
-async def notify_owner(context: ContextTypes.DEFAULT_TYPE, text: str) -> bool:
-    delivered = False
-    text = redact.redact(text)
-    for admin_id in ADMIN_IDS:
-        try:
-            await context.bot.send_message(chat_id=admin_id, text=text, parse_mode=ParseMode.HTML)
-            delivered = True
-        except Exception:
-            logger.exception("Couldn't deliver an alert to %s", admin_id)
+# Seconds before each new try.
+ALERT_RETRY_WAITS = (3, 15, 60)
+_ORDINALS = {2: "2nd", 3: "3rd"}
+
+
+# The connection to Telegram never opened, so sending again cannot make a second copy.
+def _never_left(exc: Exception) -> bool:
+    return isinstance(exc.__cause__, (httpx.ConnectError, httpx.ConnectTimeout))
+
+
+# `send(admin_id, note)` for every admin; `note` says so when it took more than one try. Never raises. True if at least
+# one admin got it.
+async def _to_every_admin(send) -> bool:
+    delivered, waiting = False, list(ADMIN_IDS)
+    for attempt in range(1, len(ALERT_RETRY_WAITS) + 2):
+        note = f"Sent after the {_ORDINALS.get(attempt, f'{attempt}th')} try." if attempt > 1 else ""
+        again = []
+        for admin_id in waiting:
+            try:
+                await send(admin_id, note)
+                delivered = True
+            except Exception as exc:
+                if _never_left(exc) and attempt <= len(ALERT_RETRY_WAITS):
+                    logger.warning("No connection to Telegram for an alert (try %d); trying again", attempt)
+                    again.append(admin_id)
+                else:
+                    logger.exception("Couldn't deliver an alert to %s", admin_id)
+        if not again:
+            break
+        waiting = again
+        await asyncio.sleep(ALERT_RETRY_WAITS[attempt - 1])
     return delivered
+
+
+async def notify_owner(context: ContextTypes.DEFAULT_TYPE, text: str) -> bool:
+    text = redact.redact(text)
+
+    async def send(admin_id: int, note: str) -> None:
+        await context.bot.send_message(chat_id=admin_id, text=f"{text}\n\n<i>{note}</i>" if note else text,
+                                       parse_mode=ParseMode.HTML)
+    return await _to_every_admin(send)
 
 
 # Anything past Telegram's message ceiling goes as a file instead of being silently cut in half.
@@ -2475,13 +2505,11 @@ async def _nightly_report(context: ContextTypes.DEFAULT_TYPE) -> None:
     # A very bad day can outgrow one message.
     await notify_owner(context, text[:TELEGRAM_MAX_CHARS])
     plain = re.sub(r"<[^>]+>", "", text)
-    for admin_id in ADMIN_IDS:
-        try:
-            await context.bot.send_document(
-                chat_id=admin_id, document=BytesIO(plain.encode("utf-8")),
-                filename="problems.txt")
-        except Exception:
-            logger.exception("Couldn't deliver the nightly report file to %s", admin_id)
+
+    async def send_file(admin_id: int, note: str) -> None:
+        await context.bot.send_document(chat_id=admin_id, document=BytesIO(plain.encode("utf-8")),
+                                        filename="problems.txt", caption=note or None)
+    await _to_every_admin(send_file)
 
 
 FEEDBACK_READ_ONLY = "read only: it names nobody, so there is nobody to answer"
@@ -3262,7 +3290,7 @@ Example: /balance 123456789 +50
 
 
 def _help_page_addcredit() -> str:
-    return """➕ /addcredit — put ⚡ into one account
+    return f"""➕ /addcredit — put ⚡ into one account
 
 /addcredit <id> <amount>
 • id: the person's numeric Telegram id. amount: a whole number above 0.

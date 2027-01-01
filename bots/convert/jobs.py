@@ -229,6 +229,8 @@ class Job:
     ocr_lang: str = ""
     ocr_pages: int = 0
     lengths: list | None = None
+    # edits.Edit as a dict
+    edit: dict | None = None
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:10])
     # queued | running | done
     state: str = "queued"
@@ -479,6 +481,7 @@ async def run_worker(job: Job, work_dir, stem: str, time_limit: int) -> Outcome:
         "ocr_lang": job.ocr_lang,
         "ocr_pages": job.ocr_pages,
         "lengths": job.lengths,
+        "edit": job.edit,
     }
     proc = await _start_worker(payload)
     job.proc = proc

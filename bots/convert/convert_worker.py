@@ -207,6 +207,7 @@ def main(argv) -> int:
             job["in_paths"], job["src_ext"], job["target_ext"],
             job["work_dir"], job.get("stem") or "converted",
             ocr_lang=job.get("ocr_lang") or "", ocr_pages=int(job.get("ocr_pages") or 0),
+            edit=convert_utils.edits.Edit(**(job.get("edit") or {})),
         )
     except convert_utils.OutOfMemory as exc:
         _emit(False, kind="no_memory", message=str(exc))

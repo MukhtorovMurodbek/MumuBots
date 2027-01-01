@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Mumu</title>
+<link rel="stylesheet" href="/tools/style.css">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body data-state="loading">
+<main id="stage">
+  <div id="frame">
+    <video id="video" muted playsinline preload="auto" disablepictureinpicture hidden></video>
+    <img id="image" alt="" hidden>
+    <div id="crop"><i data-corner="nw"></i><i data-corner="ne"></i><i data-corner="sw"></i><i data-corner="se"></i></div>
+  </div>
+  <div id="card"><b id="card-ext"></b><span id="card-name"></span></div>
+  <button id="play" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12.5-7.5z"/></svg></button>
+  <button id="another" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+</main>
+<section id="start">
+  <button id="choose" type="button"></button>
+  <p id="about"></p>
+</section>
+<section id="notice" role="status"><i id="spinner"></i><p id="says"></p><button id="retry" type="button"></button></section>
+<section id="tools">
+  <div id="tabs">
+    <button type="button" data-tool="trim"></button>
+    <button type="button" data-tool="crop"></button>
+    <button type="button" data-tool="turn"></button>
+    <button type="button" data-tool="speed"></button>
+    <button type="button" data-tool="sound"></button>
+  </div>
+  <div class="panel" id="trim">
+    <div id="timeline">
+      <canvas id="strip"></canvas>
+      <div class="dim" id="dim-left"></div>
+      <div class="dim" id="dim-right"></div>
+      <div id="part">
+        <div id="head"></div>
+        <div class="edge" id="edge-start"></div>
+        <div class="edge" id="edge-end"></div>
+      </div>
+    </div>
+    <div id="times">
+      <span><button type="button" data-step="start-">−</button><output id="from"></output><button type="button" data-step="start+">+</button></span>
+      <output id="length"></output>
+      <span><button type="button" data-step="end-">−</button><output id="to"></output><button type="button" data-step="end+">+</button></span>
+    </div>
+  </div>
+  <div class="panel chips" id="shapes"></div>
+  <div class="panel chips" id="speeds"></div>
+  <div id="formats"><span id="save-as"></span><div class="chips" id="targets"></div></div>
+  <p id="line"></p>
+  <button id="go" type="button"></button>
+</section>
+<input id="file" type="file" hidden>
+<script type="application/json" id="texts">__TEXTS__</script>
+<script src="/tools/app.js"></script>
+</body>
+</html>

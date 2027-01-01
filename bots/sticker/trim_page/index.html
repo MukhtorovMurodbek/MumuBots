@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="__LANG__">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>__TITLE__</title>
+<link rel="stylesheet" href="/trim/style.css">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body data-state="loading">
+<main id="stage">
+  <video id="video" muted playsinline preload="auto" disablepictureinpicture></video>
+  <button id="play" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12.5-7.5z"/></svg></button>
+  <div id="notice" role="status"><i id="spinner"></i><p id="says"></p><button id="retry" type="button"></button></div>
+</main>
+<section id="tools">
+  <div id="times"><output id="from"></output><output id="length"></output><output id="to"></output></div>
+  <div id="timeline">
+    <canvas id="strip"></canvas>
+    <div class="dim" id="dim-left"></div>
+    <div class="dim" id="dim-right"></div>
+    <div id="part" role="slider" tabindex="0">
+      <div id="head"></div>
+      <div class="edge" id="edge-start" role="slider" tabindex="0"></div>
+      <div class="edge" id="edge-end" role="slider" tabindex="0"></div>
+    </div>
+  </div>
+  <div id="whole" aria-hidden="true"><div id="whole-part"></div></div>
+  <p id="hint"></p>
+  <button id="make" type="button"></button>
+  <button id="advanced" type="button" hidden></button>
+</section>
+<script type="application/json" id="texts">__TEXTS__</script>
+<script src="/trim/app.js"></script>
+</body>
+</html>

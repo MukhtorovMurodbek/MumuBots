@@ -19,6 +19,7 @@ from typing import NamedTuple
 from PIL import Image
 
 import big_files
+import edits
 import formats
 
 logger = logging.getLogger(__name__)
@@ -310,6 +311,9 @@ def estimate_output_bytes(src_ext: str, target_ext: str, in_bytes: int,
         return max(1, int(pages * _BYTES_PER_PAGE[target_ext]))
     category = formats.CATEGORY_OF.get(src_ext)
     ratio = _RAW_RATIO.get(target_ext) if src_ext in formats.RAW_FORMATS else None
+    if src_ext == target_ext:
+        # edited, not converted
+        ratio = 1.0
     if ratio is None:
         ratio = _RATIO_BY_PAIR.get((src_ext, target_ext))
     if ratio is None:
@@ -426,7 +430,7 @@ def price_tiers_text(lang: str = "en") -> str:
     import pricing
 
     example_mb = min(100, MAX_FILE_MB)
-    example, _ = price_for_job("mp4", "mp4", example_mb * _MB)
+    example, _ = price_for_job("mkv", "mp4", example_mb * _MB)
     most = pricing.price(pricing.cost(jobs.TIME_LIMIT_S, jobs.big_send_limit(MAX_FILE_MB * _MB)))
     lines = [
         "  " + i18n.t(lang, "price_free_upto", mb=FREE_UNDER_MB) + i18n.t(lang, "price_free"),
@@ -519,6 +523,9 @@ _IMAGE_TARGETS = {
 }
 
 
+WRITABLE_IMAGES = frozenset(_IMAGE_TARGETS)
+
+
 def _flatten_onto_white(img: Image.Image) -> Image.Image:
     background = Image.new("RGB", img.size, (255, 255, 255))
     rgba = img.convert("RGBA")
@@ -526,11 +533,11 @@ def _flatten_onto_white(img: Image.Image) -> Image.Image:
     return background
 
 
-def convert_image(in_path, target_ext: str, out_path) -> None:
+def convert_image(in_path, target_ext: str, out_path, edit: edits.Edit = edits.NONE) -> None:
     target_ext = formats.normalise(target_ext)
     if target_ext not in _IMAGE_TARGETS:
         raise ConversionError(f"Unsupported image target format: {target_ext}")
-    save_image(_open_image(in_path), target_ext, out_path)
+    save_image(edits.picture(_open_image(in_path), edit), target_ext, out_path)
 
 
 # Write a picture that is already open as `target_ext`, by the table above, and close it.
@@ -565,11 +572,11 @@ def save_image(img: Image.Image, target_ext: str, out_path) -> None:
 
 
 # Every picture given, in order, one to a page.
-def images_to_pdf(in_paths, out_path) -> int:
+def images_to_pdf(in_paths, out_path, edit: edits.Edit = edits.NONE) -> int:
     pages: list[Image.Image] = []
     try:
         for path in in_paths:
-            img = _open_image(path)
+            img = edits.picture(_open_image(path), edit)
             try:
                 # A PDF page is RGB.
                 if img.mode in ("RGBA", "LA", "P"):
@@ -649,6 +656,9 @@ _FFMPEG_ARGS = {
     "png":  ["-frames:v", "1", "-an"],
     "jpg":  ["-frames:v", "1", "-q:v", "2", "-an"],
 }
+
+
+WRITABLE_MEDIA = frozenset(_FFMPEG_ARGS) - {"srt", "vtt", "ass"}
 
 
 def _ffmpeg_available() -> bool:
@@ -798,7 +808,8 @@ def video_fit_note(in_path) -> "tuple[str, int, int, int, int] | None":
     return (which, width, height, fw, fh)
 
 
-def convert_media_ffmpeg(in_path, target_ext: str, out_path, limit_seconds: "float | None" = None) -> None:
+def convert_media_ffmpeg(in_path, target_ext: str, out_path, limit_seconds: "float | None" = None,
+                         edit: edits.Edit = edits.NONE) -> None:
     target_ext = formats.normalise(target_ext)
     args = _FFMPEG_ARGS.get(target_ext)
     if args is None:
@@ -815,13 +826,21 @@ def convert_media_ffmpeg(in_path, target_ext: str, out_path, limit_seconds: "flo
         args = _tonemapped(args, target_ext)
     if target_ext in _SDR_VIDEO and FIT_PIXELS:
         geometry = video_geometry(in_path)
-        if geometry and video_needs_fit(geometry[0], geometry[1], hdr or geometry[2], target_ext):
+        if geometry and video_needs_fit(*edit.size(geometry[0], geometry[1]), hdr or geometry[2], target_ext):
             args = _fitted(args)
+    args = edits.ffmpeg_args(args, edit, target_ext)
 
-    before_input = ["-t", f"{limit_seconds:g}"] if limit_seconds else []
+    # limit_seconds is of the result, these are of the file
+    longest = [limit_seconds * edit.speed] if limit_seconds else []
+    before_input = []
+    if edit.cut:
+        before_input += ["-ss", f"{edit.cut[0]:g}"]
+        longest.append(edit.cut[1] - edit.cut[0])
+    if longest:
+        before_input += ["-t", f"{min(longest):g}"]
     duration = _media_duration(in_path) if PROGRESS is not None else None
-    if duration and limit_seconds:
-        duration = min(duration, limit_seconds)
+    if duration:
+        duration = min([duration, *longest]) / edit.speed
     if duration:
         _ffmpeg_with_progress(in_path, args, out_path, duration, before_input)
         return
@@ -1080,7 +1099,7 @@ def _out(work_dir, stem: str, ext: str) -> Path:
 
 # Everything the bot converts, dispatched by what the source is.
 def convert(in_paths, src_ext: str, target_ext: str, work_dir, stem: str = "converted",
-            ocr_lang: str = "", ocr_pages: int = 0) -> Result:
+            ocr_lang: str = "", ocr_pages: int = 0, edit: edits.Edit = edits.NONE) -> Result:
     in_paths = [str(path) for path in in_paths]
     if not in_paths:
         raise ConversionError("Nothing to convert.")
@@ -1124,9 +1143,9 @@ def convert(in_paths, src_ext: str, target_ext: str, work_dir, stem: str = "conv
 
     if category == formats.IMAGE and src_ext != "svg":
         if target_ext == "pdf":
-            images_to_pdf([in_path], out_path)
+            images_to_pdf([in_path], out_path, edit)
         elif target_ext in _IMAGE_TARGETS:
-            convert_image(in_path, target_ext, out_path)
+            convert_image(in_path, target_ext, out_path, edit)
         else:
             convert_media_ffmpeg(in_path, target_ext, out_path)
         return Result(out_path)
@@ -1143,7 +1162,7 @@ def convert(in_paths, src_ext: str, target_ext: str, work_dir, stem: str = "conv
                 raise ConversionError(
                     "That file has sound only, no picture, so it can't become an animation. "
                     "Choose a sound format.")
-            if length.seconds is not None and length.seconds > ANIMATION_MAX_SECONDS:
+            if length.seconds is not None and edit.seconds(length.seconds) > ANIMATION_MAX_SECONDS:
                 raise ConversionError(
                     f"That video is too long to become an animation (over "
                     f"{ANIMATION_MAX_SECONDS:.0f} seconds). Trim it, or choose a video format.")
@@ -1152,7 +1171,7 @@ def convert(in_paths, src_ext: str, target_ext: str, work_dir, stem: str = "conv
             import data_convert
             data_convert.subtitle_to_text(in_path, src_ext, out_path)
             return Result(out_path)
-        convert_media_ffmpeg(in_path, target_ext, out_path, limit_seconds)
+        convert_media_ffmpeg(in_path, target_ext, out_path, limit_seconds, edit)
         return Result(out_path)
 
     if category == formats.DOCUMENT or src_ext == "svg":
