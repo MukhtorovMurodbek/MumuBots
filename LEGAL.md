@@ -8,7 +8,7 @@ sections apply to all four; a bot's own section adds what is particular to it.
 
 **Operator contact:** mukhtorovmurodbek@gmail.com
 
-_Last reviewed: 1 January 2027._
+_Last reviewed: 2 January 2027._
 
 **Privacy:** [every bot](#privacy-every-bot) ·
 [StickerBot](#stickerbot-privacy) · [ConvertBot](#convertbot-privacy) ·
@@ -98,8 +98,8 @@ that one succeeded, and its id.
 
 Anything beyond those two is named in the bot's own section. Nothing is sold,
 rented, shared for advertising, or used to build a profile of anybody. There is
-no analytics service, no advertising identifier and no tracking of any kind — a
-Telegram bot has no browser to put one in.
+no analytics service, no advertising identifier and no tracking of any kind,
+neither in the bots nor on the pages they open.
 
 ### How it is protected
 
